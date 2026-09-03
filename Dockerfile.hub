@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Dockerfile.hub — image for the `openusage hub` aggregation server.
+# Dockerfile.hub — image for the `agentusage hub` aggregation server.
 #
 # Scope: this image is intentionally narrow. It bundles the binary with
 # `hub --headless` as its entrypoint, suitable for `docker run` or a
@@ -16,7 +16,7 @@
 FROM golang:1.25-alpine3.21 AS builder
 
 # CGO is required for mattn/go-sqlite3 (Cursor provider + telemetry store).
-RUN apk add --no-cache gcc musl-dev
+RUN apk add --no-cache gcc musl-dev git
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -33,34 +33,41 @@ RUN CGO_ENABLED=1 GOOS=linux go build \
       -X 'github.com/nurulislamz/agentusage/internal/version.Version=${VERSION}' \
       -X 'github.com/nurulislamz/agentusage/internal/version.CommitHash=${COMMIT_HASH}' \
       -X 'github.com/nurulislamz/agentusage/internal/version.BuildDate=${BUILD_DATE}'" \
-    -o /openusage ./cmd/openusage
+    -o /agentusage ./cmd/agentusage
 
 # ── runtime ───────────────────────────────────────────────────────────────────
 FROM alpine:3.21
 
 # ca-certificates: HTTPS calls to provider APIs (worker mode reuse).
-# wget: minimal HTTP client for HEALTHCHECK.
-RUN apk add --no-cache ca-certificates wget
+# tzdata: timezone handling in logs and timestamps.
+# wget, curl: minimal HTTP clients for HEALTHCHECK.
+RUN apk add --no-cache ca-certificates tzdata wget curl
 
-COPY --from=builder /openusage /usr/local/bin/openusage
+COPY --from=builder /agentusage /usr/local/bin/agentusage
 
 # OCI image labels. Values are filled by the release pipeline build args.
 ARG VERSION=dev
 ARG COMMIT_HASH=unknown
 ARG BUILD_DATE=unknown
-LABEL org.opencontainers.image.title="openusage-hub" \
-      org.opencontainers.image.description="OpenUsage hub server for multi-machine usage aggregation." \
+LABEL org.opencontainers.image.title="agentusage-hub" \
+      org.opencontainers.image.description="agentUsage hub server for multi-machine usage aggregation." \
       org.opencontainers.image.source="https://github.com/nurulislamz/agentusage" \
       org.opencontainers.image.url="https://github.com/nurulislamz/agentusage" \
-      org.opencontainers.image.documentation="https://agentusage.sh/guides/multi-machine" \
+      org.opencontainers.image.documentation="https://github.com/nurulislamz/agentusage" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${COMMIT_HASH}" \
       org.opencontainers.image.created="${BUILD_DATE}"
 
-# Run as the alpine `nobody` user (UID 65534) — no shell, no home, no
-# privileges. The hub only needs to bind a port and keep state in memory.
-USER 65534:65534
+# Create unprivileged agentusage user (UID 1000).
+RUN addgroup -g 1000 agentusage && \
+    adduser -u 1000 -G agentusage -h /home/agentusage -s /bin/sh -D agentusage && \
+    mkdir -p /home/agentusage/.config/agentusage && \
+    chown -R agentusage:agentusage /home/agentusage
+
+ENV HOME=/home/agentusage
+USER 1000:1000
+WORKDIR /home/agentusage
 
 EXPOSE 9190
 
@@ -70,4 +77,4 @@ EXPOSE 9190
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget --quiet --tries=1 --spider http://127.0.0.1:9190/healthz || exit 1
 
-ENTRYPOINT ["openusage", "hub", "--headless"]
+ENTRYPOINT ["agentusage", "hub", "--headless"]
