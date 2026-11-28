@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -229,5 +230,77 @@ func TestReadUsageAPI_AgentOAuthRenewsOn401(t *testing.T) {
 	}
 	if m := snap.Metrics["usage_five_hour"]; m.Used == nil || *m.Used != 42 {
 		t.Errorf("usage_five_hour = %+v", m)
+	}
+}
+
+func TestHasChangedPollsWhenAgentOAuthConfigured(t *testing.T) {
+	path := useAgentOAuthFixture(t, nil)
+	saveAgentToken(t, path, config.OAuthToken{
+		AccessToken:  "acc-live",
+		RefreshToken: "rt-live",
+		ExpiresAt:    time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	})
+
+	// Future cutoff would otherwise make every local path look unchanged.
+	changed, err := New().HasChanged(core.AccountConfig{
+		ID:       "claude-code",
+		Provider: "claude_code",
+	}, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("HasChanged() error: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected HasChanged=true when agentusage Claude sign-in is present")
+	}
+}
+
+func TestHasChangedIgnoresStaleLocalPathsWithoutSignIn(t *testing.T) {
+	useAgentOAuthFixture(t, nil) // empty credentials store → not signed in
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(filepath.Join(claudeDir, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Touch a local path older than `since` so HasChanged should stay false.
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(claudeDir, "projects"), past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := New().HasChanged(core.AccountConfig{
+		ID:       "claude-code",
+		Provider: "claude_code",
+	}, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("HasChanged() error: %v", err)
+	}
+	if changed {
+		t.Fatal("expected HasChanged=false with no sign-in and stale local paths")
+	}
+}
+
+func TestHasChangedDetectsCredentialsFileWrite(t *testing.T) {
+	path := useAgentOAuthFixture(t, nil)
+	since := time.Now().Add(-time.Minute)
+
+	// Login writes the OAuth entry after the last Fetch — HasChanged must
+	// notice even before agentOAuthConfigured flips true on a later poll.
+	saveAgentToken(t, path, config.OAuthToken{
+		AccessToken:  "acc-after-login",
+		RefreshToken: "rt-after-login",
+		ExpiresAt:    time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	})
+
+	changed, err := New().HasChanged(core.AccountConfig{
+		ID:       "claude-code",
+		Provider: "claude_code",
+	}, since)
+	if err != nil {
+		t.Fatalf("HasChanged() error: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected HasChanged=true after credentials.json login write")
 	}
 }
