@@ -338,12 +338,27 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 	}
 
 	normalizeLegacyPaths(&acct)
+
+	// Live 5h/7d quota comes from the remote usage API and can change with no
+	// local Claude Code file writes. When agentusage has its own Claude
+	// sign-in, keep polling — otherwise `agentusage login claude` only
+	// updates credentials.json and skipUnchangedProvider would replay the
+	// pre-login snapshot until some other local path moves (Codex uses the
+	// same always-poll pattern when auth.json exists).
+	if agentOAuthConfigured() {
+		return true, nil
+	}
+
 	return shared.AnyPathModifiedAfter([]string{
 		filepath.Join(claudeDir, "projects"),
 		filepath.Join(home, ".config", "claude", "projects"),
 		acct.Path("stats_cache", ""),
 		acct.Path("account_config", filepath.Join(home, ".claude.json")),
 		filepath.Join(claudeDir, "settings.json"),
+		// Detect login/logout even before the next always-poll check runs,
+		// and pick up Claude Code CLI credential refreshes.
+		agentOAuthCredsPath(),
+		filepath.Join(claudeDir, ".credentials.json"),
 	}, since), nil
 }
 

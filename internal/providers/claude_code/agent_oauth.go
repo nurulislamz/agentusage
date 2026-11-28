@@ -219,6 +219,15 @@ func truncateBody(b []byte, n int) string {
 	return s
 }
 
+// agentOAuthConfigured reports whether agentusage has a stored Claude
+// sign-in (access token present). Used by HasChanged to keep polling the
+// remote usage API after `agentusage login claude`, and by Fetch once the
+// org-UUID gate is relaxed for agent OAuth.
+func agentOAuthConfigured() bool {
+	tok, ok, err := config.LoadOAuthTokenFrom(agentOAuthCredsPath(), AgentOAuthAccountID)
+	return err == nil && ok && tok.AccessToken != ""
+}
+
 // agentOAuthNeedsRefresh reports whether the token is expired or about to be.
 // A token with no recorded expiry is used until the API refuses it.
 func agentOAuthNeedsRefresh(t config.OAuthToken, now time.Time) bool {
