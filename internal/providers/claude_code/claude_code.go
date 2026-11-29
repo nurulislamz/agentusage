@@ -548,18 +548,22 @@ func oauthAuthHeaders(token string) func(*http.Request) {
 	}
 }
 
-// isFatalOAuthError returns true if the OAuth failure is a network error or
-// rate limit (429), in which case probing fallback cookie auth is disallowed.
+// isFatalOAuthError returns true if the usage-API GET itself failed with a
+// rate limit (429) or transport error, in which case probing further auth
+// sources (CLI OAuth, cookies) is disallowed — they hit the same endpoint.
+//
+// Credential-prepare failures must NOT match: a hung/refused token refresh
+// for agent-oauth still leaves a valid Claude Code CLI access token (or
+// cookies) usable, and those errors often contain "timeout" /
+// "deadline exceeded" / "connection refused" without ever reaching the
+// usage API.
 func isFatalOAuthError(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "API returned 429") ||
-		strings.Contains(msg, "API request failed") ||
-		strings.Contains(msg, "connection refused") ||
-		strings.Contains(msg, "timeout") ||
-		strings.Contains(msg, "deadline exceeded")
+		strings.Contains(msg, "API request failed")
 }
 
 // readUsageAPI resolves usage data through one of usageAuthSources. Once a
