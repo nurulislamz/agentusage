@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
@@ -458,5 +459,68 @@ func TestReadUsageAPI_NoCookieFallbackOnNetworkError(t *testing.T) {
 	// Network error MUST NOT fallback to cookie source
 	if strings.Contains(err.Error(), "cookie:") {
 		t.Fatalf("did not expect cookie fallback on network error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "API request failed") {
+		t.Fatalf("expected usage-API transport error, got %v", err)
+	}
+}
+
+// TestReadUsageAPI_FallsBackWhenAgentOAuthRefreshTimesOut covers the case
+// where agentusage's own sign-in needs a refresh that fails with a transport
+// / deadline error. That must not abort the source loop: a still-valid Claude
+// Code CLI access token should still populate the gauges.
+func TestReadUsageAPI_FallsBackWhenAgentOAuthRefreshTimesOut(t *testing.T) {
+	usageHits := 0
+	usageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		usageHits++
+		auth := r.Header.Get("Authorization")
+		if auth != "Bearer cli-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"wrong token"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"five_hour":{"utilization":42,"resets_at":"2999-01-01T00:00:00Z"}}`))
+	}))
+	defer usageSrv.Close()
+
+	oldUsage := oauthUsageURL
+	oauthUsageURL = usageSrv.URL
+	defer func() { oauthUsageURL = oldUsage }()
+
+	// Token endpoint never accepts connections → refresh fails with
+	// "token request failed: ... connection refused" (contains the same
+	// substrings the old isFatalOAuthError over-matched).
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	tokenURL := tokenSrv.URL
+	tokenSrv.Close()
+
+	path := useAgentOAuthFixture(t, nil)
+	oldTokenURL := claudeOAuthTokenURL
+	claudeOAuthTokenURL = tokenURL
+	t.Cleanup(func() { claudeOAuthTokenURL = oldTokenURL })
+
+	saveAgentToken(t, path, config.OAuthToken{
+		AccessToken:  "expired-agent",
+		RefreshToken: "rt-agent",
+		ExpiresAt:    time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+		Scope:        claudeOAuthScope,
+	})
+
+	futureMs := strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)
+	writeCredentials(t, `{"claudeAiOauth":{"accessToken":"cli-tok","expiresAt":`+futureMs+`}}`)
+
+	p := &Provider{}
+	snap := core.NewUsageSnapshot("claude_code", "acct")
+	if err := p.readUsageAPI(context.Background(), "org-uuid", &snap); err != nil {
+		t.Fatalf("expected CLI oauth fallback after agent refresh failure, got: %v", err)
+	}
+	if usageHits != 1 {
+		t.Fatalf("usage API hits = %d, want 1 (CLI bearer)", usageHits)
+	}
+	if got := p.getLastUsageAuthSource(); got != "oauth" {
+		t.Fatalf("pinned source = %q, want oauth", got)
+	}
+	if snap.Raw["usage_api_source"] != "oauth" {
+		t.Fatalf("usage_api_source = %q, want oauth", snap.Raw["usage_api_source"])
 	}
 }
