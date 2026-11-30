@@ -388,6 +388,132 @@ func TestPhysicsAndNurulzMultiAccountIsolation(t *testing.T) {
 	}
 }
 
+func TestFetch_BoxAccountReadsPerBoxStatusFileNotSharedDefault(t *testing.T) {
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "cursor-status.json")
+	t.Setenv(statusFilePathEnvVar, shared)
+
+	sibling := `{
+		"session_id": "physics-session",
+		"email": "physics@example.com",
+		"context_window": {"used_percentage": 99.0, "remaining_percentage": 1.0},
+		"quota": {"pro": {"remaining_fraction": 0.01}}
+	}`
+	own := `{
+		"session_id": "nurulz-session",
+		"email": "nurulz@example.com",
+		"context_window": {"used_percentage": 45.0, "remaining_percentage": 55.0},
+		"quota": {"pro": {"remaining_fraction": 0.55}}
+	}`
+	if err := os.WriteFile(shared, []byte(sibling), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cursor-nurulz-status.json"), []byte(own), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := New().Fetch(context.Background(), core.AccountConfig{
+		ID:       "cursor-nurulz",
+		Provider: "cursor",
+		ProviderPaths: map[string]string{
+			"state_db": filepath.Join(t.TempDir(), "missing.vscdb"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Fetch() error = %v", err)
+	}
+	if snap.Attributes["account_email"] != "nurulz@example.com" {
+		t.Fatalf("account_email = %q, want nurulz@example.com from per-box status file", snap.Attributes["account_email"])
+	}
+	if got := metricRemaining(t, snap, "context_window"); got != 55.0 {
+		t.Fatalf("context remaining = %.2f, want 55 from per-box file (not sibling 1)", got)
+	}
+}
+
+func TestFetch_BoxAccountDoesNotFallBackToSharedSiblingStatusFile(t *testing.T) {
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "cursor-status.json")
+	t.Setenv(statusFilePathEnvVar, shared)
+
+	sibling := `{
+		"session_id": "physics-session",
+		"email": "physics@example.com",
+		"context_window": {"used_percentage": 99.0, "remaining_percentage": 1.0},
+		"quota": {"pro": {"remaining_fraction": 0.01}}
+	}`
+	if err := os.WriteFile(shared, []byte(sibling), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configDir := filepath.Join(home, ".agent-containers", "nurulz", ".cursor")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "cli-config.json"), []byte(`{"authInfo":{"email":"nurulz@example.com","authId":"box"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := New().Fetch(context.Background(), core.AccountConfig{
+		ID:       "cursor-nurulz",
+		Provider: "cursor",
+		ProviderPaths: map[string]string{
+			"config_dir": configDir,
+			"state_db":   filepath.Join(t.TempDir(), "missing.vscdb"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Fetch() error = %v", err)
+	}
+	if snap.Attributes["account_email"] == "physics@example.com" {
+		t.Fatal("box Fetch leaked sibling status-line email from shared cursor-status.json")
+	}
+	if _, ok := snap.Metrics["context_window"]; ok {
+		if got := metricRemaining(t, snap, "context_window"); got == 1.0 {
+			t.Fatal("box Fetch leaked sibling context_window from shared cursor-status.json")
+		}
+	}
+}
+
+func TestCollect_BoxAccountReadsPerBoxStatusFile(t *testing.T) {
+	dir := t.TempDir()
+	sharedPath := filepath.Join(dir, "cursor-status.json")
+	t.Setenv(statusFilePathEnvVar, sharedPath)
+
+	if err := os.WriteFile(sharedPath, []byte(`{
+		"session_id": "physics-session",
+		"context_window": {"current_usage": {"input_tokens": 9, "output_tokens": 1}}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cursor-nurulz-status.json"), []byte(`{
+		"session_id": "nurulz-session",
+		"context_window": {"current_usage": {"input_tokens": 100, "output_tokens": 47}}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	events, err := New().Collect(context.Background(), shared.TelemetryCollectOptions{
+		Paths: map[string]string{
+			"account_id":  "cursor-nurulz",
+			"status_file": sharedPath,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("Collect() returned %d events, want 1", len(events))
+	}
+	if events[0].SessionID != "nurulz-session" {
+		t.Fatalf("session_id = %q, want nurulz-session from per-box file", events[0].SessionID)
+	}
+	if events[0].InputTokens == nil || *events[0].InputTokens != 100 {
+		t.Fatalf("input tokens = %v, want 100 from per-box file", events[0].InputTokens)
+	}
+}
+
 func TestFetchLivePlanFillsAutoAndAPI(t *testing.T) {
 	ts := startNestedPlanUsageServer(t)
 	defer ts.Close()

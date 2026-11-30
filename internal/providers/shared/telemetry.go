@@ -78,6 +78,15 @@ type TelemetrySource interface {
 	ParseHookPayload(raw []byte, opts TelemetryCollectOptions) ([]TelemetryEvent, error)
 }
 
+// CollectOptionsRefiner lets a TelemetrySource rewrite per-account collect
+// paths after defaults and account hints are merged. Cursor uses this so
+// box accounts get distinct status_file paths; otherwise daemon collector
+// grouping (which ignores account_id) collapses every box onto the shared
+// cursor-status.json and sibling token events overwrite each other.
+type CollectOptionsRefiner interface {
+	RefineCollectOptions(accountID string, opts TelemetryCollectOptions) TelemetryCollectOptions
+}
+
 type TelemetryEvent struct {
 	SchemaVersion string
 	Channel       TelemetryChannel

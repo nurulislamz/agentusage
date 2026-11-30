@@ -29,13 +29,25 @@ func (p *Provider) DefaultCollectOptions() shared.TelemetryCollectOptions {
 	}
 }
 
+// RefineCollectOptions pins box accounts onto cursor-<box>-status.json so
+// daemon collector grouping (signature ignores account_id) does not collapse
+// every cursor-* account onto the shared default file.
+func (p *Provider) RefineCollectOptions(accountID string, opts shared.TelemetryCollectOptions) shared.TelemetryCollectOptions {
+	if opts.Paths == nil {
+		opts.Paths = make(map[string]string)
+	}
+	opts.Paths["status_file"] = resolveStatusFilePath(accountID, opts.Paths["status_file"])
+	return opts
+}
+
 // Collect reads the latest status-line state. The existing telemetry store
 // deduplicates the stable revision ID, so polling this file is cheap and safe.
 func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOptions) ([]shared.TelemetryEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	path := opts.Path("status_file", DefaultStatusFilePath())
+	accountID := opts.Path("account_id", defaultAccountID)
+	path := resolveStatusFilePath(accountID, opts.Path("status_file", ""))
 	if path == "" {
 		return nil, nil
 	}
@@ -50,7 +62,7 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 	if err != nil {
 		return nil, err
 	}
-	event := statusLineTelemetryEvent(payload, opts.Path("account_id", defaultAccountID), shared.TelemetryChannelHook, path)
+	event := statusLineTelemetryEvent(payload, accountID, shared.TelemetryChannelHook, path)
 	return []shared.TelemetryEvent{event}, nil
 }
 
