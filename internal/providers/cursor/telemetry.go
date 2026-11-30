@@ -35,7 +35,8 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	path := opts.Path("status_file", DefaultStatusFilePath())
+	accountID := opts.Path("account_id", defaultAccountID)
+	path := resolveStatusFilePath(accountID, opts.Path("status_file", ""))
 	if path == "" {
 		return nil, nil
 	}
@@ -50,7 +51,7 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 	if err != nil {
 		return nil, err
 	}
-	event := statusLineTelemetryEvent(payload, opts.Path("account_id", defaultAccountID), shared.TelemetryChannelHook, path)
+	event := statusLineTelemetryEvent(payload, accountID, shared.TelemetryChannelHook, path)
 	return []shared.TelemetryEvent{event}, nil
 }
 

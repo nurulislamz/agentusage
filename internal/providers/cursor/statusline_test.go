@@ -75,6 +75,25 @@ func TestCaptureStatusLine_AutoRouting(t *testing.T) {
 	}
 }
 
+func TestCaptureStatusLine_DoesNotAliasUnrelatedSlugOntoBoxName(t *testing.T) {
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "cursor-status.json")
+	payload := `{
+		"email": "nurulislamz2600@gmail.com",
+		"cwd": "/tmp/project",
+		"model": {"id": "composer"}
+	}`
+	if _, err := CaptureStatusLine([]byte(payload), mainPath); err != nil {
+		t.Fatalf("CaptureStatusLine() error = %v", err)
+	}
+	if fileExists(filepath.Join(dir, "cursor-nurulz-status.json")) {
+		t.Fatal("email slug containing nurul must not write cursor-nurulz-status.json")
+	}
+	if !fileExists(filepath.Join(dir, "cursor-nurulislamz2600-status.json")) {
+		t.Fatal("expected slug-routed cursor-nurulislamz2600-status.json")
+	}
+}
+
 func TestRenderStatusLine_FormatsCorrectly(t *testing.T) {
 	raw := []byte(`{
 		"model": {"display_name": "Grok 4.6", "param_summary": "High"},

@@ -83,7 +83,42 @@ func DefaultStatusFilePath() string {
 }
 
 func statusFilePath(acct core.AccountConfig) string {
-	return strings.TrimSpace(acct.Path("status_file", DefaultStatusFilePath()))
+	return resolveStatusFilePath(acct.ID, acct.Path("status_file", ""))
+}
+
+// resolveStatusFilePath picks the status-line document for an account.
+// Box accounts (cursor-<name>) use cursor-<name>-status.json next to the
+// shared default file. CaptureStatusLine already writes that per-box copy;
+// Fetch/Collect/HasChanged must read it instead of the shared default, or
+// every box tile and collector ingests whichever Cursor last flushed
+// cursor-status.json (sibling quota/tokens).
+//
+// An explicit status_file that is not the shared default still wins, so
+// tests and hand-configured paths keep working.
+func resolveStatusFilePath(accountID, configured string) string {
+	configured = strings.TrimSpace(configured)
+	shared := DefaultStatusFilePath()
+	perBox := perBoxStatusFilePath(accountID)
+	if perBox != "" && (configured == "" || configured == shared) {
+		return perBox
+	}
+	if configured != "" {
+		return configured
+	}
+	return shared
+}
+
+func perBoxStatusFilePath(accountID string) string {
+	accountID = strings.TrimSpace(accountID)
+	box := strings.TrimPrefix(accountID, providerID+"-")
+	if box == accountID || box == "" {
+		return ""
+	}
+	shared := DefaultStatusFilePath()
+	if shared == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(shared), fmt.Sprintf("cursor-%s-status.json", box))
 }
 
 // Fetch projects the latest captured status-line document into a snapshot.
