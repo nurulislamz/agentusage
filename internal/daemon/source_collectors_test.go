@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -49,6 +50,35 @@ func TestBuildCollectors_AmbiguousAccountsFallBackToSourceScope(t *testing.T) {
 	}
 	if len(warnings) != 1 {
 		t.Fatalf("warnings len = %d, want 1", len(warnings))
+	}
+}
+
+func TestBuildCollectors_CursorBoxesGetDistinctStatusFiles(t *testing.T) {
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "cursor-status.json")
+	t.Setenv("AGENTUSAGE_CURSOR_STATUS_FILE", shared)
+
+	collectors, warnings := buildCollectors([]core.AccountConfig{
+		{ID: "cursor-nurulz", Provider: "cursor"},
+		{ID: "cursor-physics", Provider: "cursor"},
+	})
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v, want none (distinct status files should not share a collector)", warnings)
+	}
+
+	nurulz := findSourceCollectorByAccount(t, collectors, "cursor", "cursor-nurulz")
+	physics := findSourceCollectorByAccount(t, collectors, "cursor", "cursor-physics")
+	if got := nurulz.Options.Paths["status_file"]; got != filepath.Join(dir, "cursor-nurulz-status.json") {
+		t.Fatalf("nurulz status_file = %q, want per-box path", got)
+	}
+	if got := physics.Options.Paths["status_file"]; got != filepath.Join(dir, "cursor-physics-status.json") {
+		t.Fatalf("physics status_file = %q, want per-box path", got)
+	}
+	if nurulz.Options.Paths["status_file"] == physics.Options.Paths["status_file"] {
+		t.Fatal("cursor box collectors must not share status_file")
+	}
+	if nurulz.Options.Paths["status_file"] == shared || physics.Options.Paths["status_file"] == shared {
+		t.Fatal("cursor box collectors must not use the shared cursor-status.json")
 	}
 }
 
@@ -102,6 +132,24 @@ func findSourceCollector(t *testing.T, collectors []telemetry.Collector, name st
 		return sourceCollector
 	}
 	t.Fatalf("collector %q not found", name)
+	return nil
+}
+
+func findSourceCollectorByAccount(t *testing.T, collectors []telemetry.Collector, name, accountID string) *telemetry.SourceCollector {
+	t.Helper()
+	for _, collector := range collectors {
+		if collector.Name() != name {
+			continue
+		}
+		sourceCollector, ok := collector.(*telemetry.SourceCollector)
+		if !ok {
+			continue
+		}
+		if sourceCollector.AccountOverride == accountID {
+			return sourceCollector
+		}
+	}
+	t.Fatalf("collector %q account %q not found", name, accountID)
 	return nil
 }
 

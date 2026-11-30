@@ -217,6 +217,14 @@ func collectOptionsForAccount(source shared.TelemetrySource, acct core.AccountCo
 		opts.Paths[trimmedKey] = trimmedValue
 	}
 	opts.Paths["account_id"] = strings.TrimSpace(acct.ID)
+	if refiner, ok := source.(shared.CollectOptionsRefiner); ok {
+		opts = refiner.RefineCollectOptions(strings.TrimSpace(acct.ID), opts)
+		if opts.Paths == nil {
+			opts.Paths = make(map[string]string)
+		}
+		// Keep account_id authoritative after refinement.
+		opts.Paths["account_id"] = strings.TrimSpace(acct.ID)
+	}
 	return opts
 }
 
