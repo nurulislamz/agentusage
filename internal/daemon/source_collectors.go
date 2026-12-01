@@ -65,8 +65,12 @@ func loadTelemetrySourceAccounts() ([]core.AccountConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	accounts := core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts)
-	return ApplyCredentials(accounts), nil
+	// Match pollProviders: re-run detection so box locators are available to
+	// Collect. Saved auto_detected_accounts drop RuntimeHints (json:"-"), and
+	// older detects only SetHint for sessions_dir/config_dir/db_path — so a
+	// plain MergeAccounts reload collapses every box onto the host defaults
+	// and strips account_id attribution.
+	return ResolveAccounts(&cfg), nil
 }
 
 func resolveTelemetrySourceOptionsFromAccounts(
@@ -216,8 +220,34 @@ func collectOptionsForAccount(source shared.TelemetrySource, acct core.AccountCo
 		}
 		opts.Paths[trimmedKey] = trimmedValue
 	}
+	// Promote detection hints that never made it into ProviderPaths (legacy
+	// SetHint-only accounts) so sibling boxes keep distinct Collect paths.
+	for key, value := range acct.RuntimeHints {
+		trimmedKey := strings.TrimSpace(key)
+		trimmedValue := strings.TrimSpace(value)
+		if trimmedKey == "" || trimmedValue == "" || !isCollectLocatorHint(trimmedKey) {
+			continue
+		}
+		if existing := strings.TrimSpace(opts.Paths[trimmedKey]); existing != "" {
+			continue
+		}
+		opts.Paths[trimmedKey] = trimmedValue
+	}
 	opts.Paths["account_id"] = strings.TrimSpace(acct.ID)
 	return opts
+}
+
+func isCollectLocatorHint(key string) bool {
+	switch key {
+	case "sessions_dir", "config_dir", "auth_file", "auth_path", "db_path",
+		"oauth_token_file", "status_file", "box_name", "quota_endpoint",
+		"events_file", "data_dir", "projects_dir":
+		return true
+	default:
+		return strings.HasSuffix(key, "_dir") ||
+			strings.HasSuffix(key, "_path") ||
+			strings.HasSuffix(key, "_file")
+	}
 }
 
 func cloneCollectOptions(in shared.TelemetryCollectOptions) shared.TelemetryCollectOptions {

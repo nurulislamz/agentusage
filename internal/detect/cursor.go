@@ -43,8 +43,13 @@ func detectCursor(result *Result) {
 				Binary:       bin,
 				RuntimeHints: make(map[string]string),
 			}
+			authFile := filepath.Join(containersDir, boxName, ".config", "cursor", "auth.json")
+			// Persist locators so Collect/Fetch keep box isolation after
+			// RuntimeHints are dropped from saved auto_detected_accounts.
+			acct.SetPath("config_dir", boxConfigDir)
+			acct.SetPath("auth_file", authFile)
 			acct.SetHint("config_dir", boxConfigDir)
-			acct.SetHint("auth_file", filepath.Join(containersDir, boxName, ".config", "cursor", "auth.json"))
+			acct.SetHint("auth_file", authFile)
 			addAccount(result, acct)
 			hasBoxes = true
 		}
@@ -78,8 +83,11 @@ func detectCursor(result *Result) {
 			Binary:       bin,
 			RuntimeHints: make(map[string]string),
 		}
+		authFile := filepath.Join(home, ".config", "cursor", "auth.json")
+		acct.SetPath("config_dir", configDir)
+		acct.SetPath("auth_file", authFile)
 		acct.SetHint("config_dir", configDir)
-		acct.SetHint("auth_file", filepath.Join(home, ".config", "cursor", "auth.json"))
+		acct.SetHint("auth_file", authFile)
 		addAccount(result, acct)
 	}
 }

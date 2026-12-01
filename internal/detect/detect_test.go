@@ -696,10 +696,24 @@ func TestDetectAntigravity_ConfigDirAndMultipleBoxes_NoStatusFileHint(t *testing
 		t.Fatalf("expected 3 accounts (host + 2 boxes), got %d: %+v", len(result.Accounts), result.Accounts)
 	}
 
-	for _, acct := range result.Accounts {
+	var alpha *core.AccountConfig
+	for i := range result.Accounts {
+		acct := &result.Accounts[i]
 		if hint, exists := acct.RuntimeHints["status_file"]; exists {
 			t.Errorf("account %s should not emit status_file hint, got %s", acct.ID, hint)
 		}
+		if acct.Path("config_dir", "") == "" {
+			t.Errorf("account %s missing persisted config_dir", acct.ID)
+		}
+		if acct.ID == "antigravity-profile-alpha" {
+			alpha = acct
+		}
+	}
+	if alpha == nil {
+		t.Fatal("missing antigravity-profile-alpha")
+	}
+	if got := alpha.Path("config_dir", ""); got != box1 {
+		t.Errorf("alpha config_dir = %q, want %q", got, box1)
 	}
 }
 
