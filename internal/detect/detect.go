@@ -420,6 +420,9 @@ func detectAntigravity(result *Result) {
 					Binary:       bin,
 					RuntimeHints: make(map[string]string),
 				}
+				// Persist config_dir: Collect reloads saved accounts without
+				// RuntimeHints and would otherwise Fetch the host OAuth token.
+				acct.SetPath("config_dir", boxConfigDir)
 				acct.SetHint("config_dir", boxConfigDir)
 				acct.SetHint("box_name", boxName)
 				addAccount(result, acct)
@@ -456,6 +459,7 @@ func detectAntigravity(result *Result) {
 			Binary:       bin,
 			RuntimeHints: make(map[string]string),
 		}
+		acct.SetPath("config_dir", configDir)
 		acct.SetHint("config_dir", configDir)
 		addAccount(result, acct)
 	}

@@ -197,6 +197,9 @@ func detectOpenCodeBoxes(result *Result, containersDir string) {
 			Auth:         "api_key",
 			RuntimeHints: make(map[string]string),
 		}
+		// Persist locators so Collect does not collapse boxes onto the host DB.
+		acct.SetPath("db_path", boxDBFile)
+		acct.SetPath("auth_path", boxAuthFile)
 		acct.SetHint("db_path", boxDBFile)
 		acct.SetHint("auth_path", boxAuthFile)
 		acct.SetHint("container", boxName)

@@ -54,12 +54,17 @@ func detectCodex(result *Result) {
 					Binary:       bin,
 					RuntimeHints: make(map[string]string),
 				}
+				// Persist locators in ProviderPaths: Collect reloads saved
+				// auto_detected_accounts and drops RuntimeHints (json:"-").
+				acct.SetPath("config_dir", boxConfigDir)
 				acct.SetHint("config_dir", boxConfigDir)
 				acct.SetHint("box_name", boxName)
 				if hasBoxSessions {
+					acct.SetPath("sessions_dir", boxSessionsDir)
 					acct.SetHint("sessions_dir", boxSessionsDir)
 				}
 				if hasBoxAuth {
+					acct.SetPath("auth_file", boxAuthFile)
 					acct.SetHint("auth_file", boxAuthFile)
 					email, accountID, planType, _ := extractCodexAuth(boxAuthFile)
 					if email != "" {
@@ -119,15 +124,18 @@ func detectCodex(result *Result) {
 		RuntimeHints: make(map[string]string),
 	}
 
+	acct.SetPath("config_dir", configDir)
 	acct.SetHint("config_dir", configDir)
 	acct.RuntimeHints["config_dir"] = configDir
 
 	if hasSessions {
+		acct.SetPath("sessions_dir", sessionsDir)
 		acct.SetHint("sessions_dir", sessionsDir)
 		acct.RuntimeHints["sessions_dir"] = sessionsDir
 	}
 
 	if hasAuth {
+		acct.SetPath("auth_file", authFile)
 		acct.SetHint("auth_file", authFile)
 		acct.RuntimeHints["auth_file"] = authFile
 		email, accountID, planType, openaiAPIKey := extractCodexAuth(authFile)

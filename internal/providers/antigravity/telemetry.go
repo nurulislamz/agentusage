@@ -52,6 +52,12 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 		acct.RuntimeHints["quota_endpoint"] = endpoint
 	}
 
+	// Box accounts without a config_dir would fall through to the host
+	// ~/.gemini/antigravity-cli OAuth token and mint sibling-attributed events.
+	if strings.HasPrefix(acct.ID, providerID+"-") && strings.TrimSpace(acct.ProviderPaths["config_dir"]) == "" {
+		return nil, nil
+	}
+
 	snap, err := p.Fetch(ctx, acct)
 	if err != nil {
 		return nil, err

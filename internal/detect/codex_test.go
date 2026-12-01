@@ -181,6 +181,12 @@ func TestDetectCodex_ContainerProfiles(t *testing.T) {
 			if a.Hint("config_dir", "") != box1 {
 				t.Errorf("devbox config_dir = %q, want %q", a.Hint("config_dir", ""), box1)
 			}
+			if a.Path("config_dir", "") != box1 {
+				t.Errorf("devbox persisted config_dir = %q, want %q", a.Path("config_dir", ""), box1)
+			}
+			if a.Path("sessions_dir", "") != filepath.Join(box1, "sessions") {
+				t.Errorf("devbox persisted sessions_dir = %q", a.Path("sessions_dir", ""))
+			}
 			if a.RuntimeHints["email"] != "dev@example.com" {
 				t.Errorf("devbox email = %q, want dev@example.com", a.RuntimeHints["email"])
 			}
@@ -195,6 +201,9 @@ func TestDetectCodex_ContainerProfiles(t *testing.T) {
 			}
 			if a.Hint("config_dir", "") != box2 {
 				t.Errorf("clientbox config_dir = %q, want %q", a.Hint("config_dir", ""), box2)
+			}
+			if a.Path("config_dir", "") != box2 {
+				t.Errorf("clientbox persisted config_dir = %q, want %q", a.Path("config_dir", ""), box2)
 			}
 		}
 	}

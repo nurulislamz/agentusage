@@ -110,6 +110,22 @@ func TestTelemetrySource_Collect_SuccessfulEvents(t *testing.T) {
 	}
 }
 
+func TestTelemetrySource_Collect_BoxWithoutConfigDirSkipsHostOAuth(t *testing.T) {
+	p := New()
+	events, err := p.Collect(context.Background(), shared.TelemetryCollectOptions{
+		Paths: map[string]string{
+			"account_id": "antigravity-devbox",
+			// Intentionally omit config_dir: Collect must not Fetch host OAuth.
+		},
+	})
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	if events != nil {
+		t.Fatalf("Collect() events = %#v, want nil when box config_dir is missing", events)
+	}
+}
+
 func TestTelemetrySource_Collect_AuthOrErrorYieldsNilEvents(t *testing.T) {
 	// 1. Missing token yields StatusAuth -> nil events, nil error
 	p := New()

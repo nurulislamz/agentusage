@@ -52,6 +52,91 @@ func TestBuildCollectors_AmbiguousAccountsFallBackToSourceScope(t *testing.T) {
 	}
 }
 
+func TestBuildCollectors_PersistedBoxPathsStayAccountScoped(t *testing.T) {
+	collectors, warnings := buildCollectors([]core.AccountConfig{
+		{
+			ID:       "codex-a",
+			Provider: "codex",
+			ProviderPaths: map[string]string{
+				"sessions_dir": "/tmp/codex-a/sessions",
+			},
+		},
+		{
+			ID:       "codex-b",
+			Provider: "codex",
+			ProviderPaths: map[string]string{
+				"sessions_dir": "/tmp/codex-b/sessions",
+			},
+		},
+	})
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v, want none for distinct box paths", warnings)
+	}
+
+	a := findSourceCollectorByAccount(t, collectors, "codex", "codex-a")
+	b := findSourceCollectorByAccount(t, collectors, "codex", "codex-b")
+	if got := a.Options.Paths["sessions_dir"]; got != "/tmp/codex-a/sessions" {
+		t.Fatalf("codex-a sessions_dir = %q", got)
+	}
+	if got := b.Options.Paths["sessions_dir"]; got != "/tmp/codex-b/sessions" {
+		t.Fatalf("codex-b sessions_dir = %q", got)
+	}
+	if a.Options.Paths["account_id"] != "codex-a" || b.Options.Paths["account_id"] != "codex-b" {
+		t.Fatalf("account_id paths = %q / %q", a.Options.Paths["account_id"], b.Options.Paths["account_id"])
+	}
+}
+
+func TestBuildCollectors_RuntimeHintLocatorsStayAccountScoped(t *testing.T) {
+	// Legacy auto-detect only SetHint; Collect must still isolate boxes when
+	// ResolveAccounts rehydrates RuntimeHints before persistence upgrades.
+	collectors, warnings := buildCollectors([]core.AccountConfig{
+		{
+			ID:       "opencode-a",
+			Provider: "opencode",
+			RuntimeHints: map[string]string{
+				"db_path": "/tmp/opencode-a/opencode.db",
+			},
+		},
+		{
+			ID:       "opencode-b",
+			Provider: "opencode",
+			RuntimeHints: map[string]string{
+				"db_path": "/tmp/opencode-b/opencode.db",
+			},
+		},
+	})
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v, want none for distinct RuntimeHint db paths", warnings)
+	}
+
+	a := findSourceCollectorByAccount(t, collectors, "opencode", "opencode-a")
+	b := findSourceCollectorByAccount(t, collectors, "opencode", "opencode-b")
+	if got := a.Options.Paths["db_path"]; got != "/tmp/opencode-a/opencode.db" {
+		t.Fatalf("opencode-a db_path = %q", got)
+	}
+	if got := b.Options.Paths["db_path"]; got != "/tmp/opencode-b/opencode.db" {
+		t.Fatalf("opencode-b db_path = %q", got)
+	}
+}
+
+func findSourceCollectorByAccount(t *testing.T, collectors []telemetry.Collector, name, accountID string) *telemetry.SourceCollector {
+	t.Helper()
+	for _, collector := range collectors {
+		if collector.Name() != name {
+			continue
+		}
+		sourceCollector, ok := collector.(*telemetry.SourceCollector)
+		if !ok {
+			continue
+		}
+		if sourceCollector.AccountOverride == accountID {
+			return sourceCollector
+		}
+	}
+	t.Fatalf("collector %q account %q not found", name, accountID)
+	return nil
+}
+
 func TestResolveTelemetrySourceOptionsFromAccounts_UsesExplicitAccount(t *testing.T) {
 	source, ok := providers.TelemetrySourceBySystem("codex")
 	if !ok {
