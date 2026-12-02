@@ -295,6 +295,87 @@ func TestReadModelRequestKeyIncludesNormalizedTimeWindow(t *testing.T) {
 	}
 }
 
+func TestEnrichAccountsFromLiveDetect_RestoresShadowedBoxLocators(t *testing.T) {
+	// Path-less manual stub after SaveAccount shadows auto-detected codex-work.
+	manual := []core.AccountConfig{{
+		ID:       "codex-work",
+		Provider: "codex",
+		Auth:     "local",
+	}}
+	live := []core.AccountConfig{{
+		ID:       "codex-work",
+		Provider: "codex",
+		Auth:     "local",
+		Binary:   "/usr/bin/codex",
+		ProviderPaths: map[string]string{
+			"config_dir": "/home/u/.codex-containers/work/.codex",
+		},
+		RuntimeHints: map[string]string{
+			"config_dir": "/home/u/.codex-containers/work/.codex",
+			"auth_file":  "/home/u/.codex-containers/work/.codex/auth.json",
+			"box_name":   "work",
+		},
+	}}
+
+	got := enrichAccountsFromLiveDetect(manual, live)
+	if len(got) != 1 {
+		t.Fatalf("len = %d, want 1", len(got))
+	}
+	if got[0].Binary != "/usr/bin/codex" {
+		t.Errorf("Binary = %q, want live binary", got[0].Binary)
+	}
+	if got[0].Path("config_dir", "") != "/home/u/.codex-containers/work/.codex" {
+		t.Errorf("Path(config_dir) = %q, want box config_dir", got[0].Path("config_dir", ""))
+	}
+	if got[0].Hint("auth_file", "") != "/home/u/.codex-containers/work/.codex/auth.json" {
+		t.Errorf("Hint(auth_file) = %q, want box auth_file", got[0].Hint("auth_file", ""))
+	}
+	// Manual must not be mutated in place via shared maps.
+	if manual[0].Binary != "" || manual[0].Path("config_dir", "") != "" {
+		t.Errorf("enrich mutated input manual account: %+v", manual[0])
+	}
+}
+
+func TestEnrichAccountLocators_DoesNotOverrideExisting(t *testing.T) {
+	dst := core.AccountConfig{
+		ID:     "codex-work",
+		Binary: "/custom/codex",
+		ProviderPaths: map[string]string{
+			"config_dir": "/custom/config",
+		},
+		RuntimeHints: map[string]string{
+			"box_name": "custom",
+		},
+	}
+	live := core.AccountConfig{
+		Binary: "/usr/bin/codex",
+		ProviderPaths: map[string]string{
+			"config_dir": "/live/config",
+			"auth_file":  "/live/auth.json",
+		},
+		RuntimeHints: map[string]string{
+			"box_name": "live",
+			"email":    "a@b.c",
+		},
+	}
+	enrichAccountLocators(&dst, live)
+	if dst.Binary != "/custom/codex" {
+		t.Errorf("Binary overwritten: %q", dst.Binary)
+	}
+	if dst.Path("config_dir", "") != "/custom/config" {
+		t.Errorf("config_dir overwritten: %q", dst.Path("config_dir", ""))
+	}
+	if dst.Hint("box_name", "") != "custom" {
+		t.Errorf("box_name overwritten: %q", dst.Hint("box_name", ""))
+	}
+	if dst.Path("auth_file", "") != "/live/auth.json" {
+		t.Errorf("missing auth_file not filled: %q", dst.Path("auth_file", ""))
+	}
+	if dst.Hint("email", "") != "a@b.c" {
+		t.Errorf("missing email not filled: %q", dst.Hint("email", ""))
+	}
+}
+
 func TestSameAutoDetectedAccounts_And_SamePathMap(t *testing.T) {
 	a1 := []core.AccountConfig{
 		{ID: "acc1", Provider: "prov1", Auth: "oauth", Paths: map[string]string{"p1": "/path1"}},
