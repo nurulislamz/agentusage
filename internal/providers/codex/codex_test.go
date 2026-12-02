@@ -333,6 +333,73 @@ func TestHasChangedPollsAuthenticatedRemoteQuota(t *testing.T) {
 	}
 }
 
+// TestFetch_UsesPersistedProviderPathsWithoutRuntimeHints ensures box locators
+// stored only in ProviderPaths (as after SaveAccount promotion / settings.json
+// persistence, which drops RuntimeHints) still drive Fetch. Hint-only reads
+// previously fell through to host ~/.codex and used the wrong auth token.
+func TestFetch_UsesPersistedProviderPathsWithoutRuntimeHints(t *testing.T) {
+	hostHome := t.TempDir()
+	t.Setenv("HOME", hostHome)
+	t.Setenv("USERPROFILE", hostHome)
+	// Poison host ~/.codex so a Hint-only fallthrough would pick the wrong token.
+	hostCodex := filepath.Join(hostHome, ".codex")
+	if err := os.MkdirAll(filepath.Join(hostCodex, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostCodex, "auth.json"), []byte(`{"tokens":{"access_token":"host-token","account_id":"host-acct"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	boxDir := t.TempDir()
+	sessionsDir := filepath.Join(boxDir, "sessions", "2026", "02", "10")
+	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionFile := filepath.Join(sessionsDir, "rollout-box.jsonl")
+	sessionContent := `{"timestamp":"2026-02-10T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0,"total_tokens":15},"model_context_window":128000},"rate_limits":{"primary":{"used_percent":1.0,"window_minutes":300,"resets_at":1770700000},"secondary":{"used_percent":2.0,"window_minutes":10080,"resets_at":1770934095}}}}
+`
+	if err := os.WriteFile(sessionFile, []byte(sessionContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	authPath := filepath.Join(boxDir, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"box-token","account_id":"box-acct"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":7,"limit_window_seconds":18000,"reset_at":1771688636},"secondary_window":{"used_percent":8,"limit_window_seconds":604800,"reset_at":1772218274}},"credits":{"has_credits":false,"unlimited":false,"balance":null}}`)
+	}))
+	defer server.Close()
+
+	snap, err := New().Fetch(context.Background(), core.AccountConfig{
+		ID:       "codex-devbox",
+		Provider: "codex",
+		Auth:     "local",
+		BaseURL:  server.URL + "/backend-api",
+		ProviderPaths: map[string]string{
+			"config_dir":   boxDir,
+			"sessions_dir": filepath.Join(boxDir, "sessions"),
+			"auth_file":    authPath,
+		},
+		// Intentionally no RuntimeHints: mimics persisted manual/box accounts.
+	})
+	if err != nil {
+		t.Fatalf("Fetch() error: %v", err)
+	}
+	if gotAuth != "Bearer box-token" {
+		t.Fatalf("Authorization = %q, want Bearer box-token (host fallthrough would use host-token)", gotAuth)
+	}
+	if got := metricUsed(t, snap, "rate_limit_primary"); got != 7 {
+		t.Fatalf("rate_limit_primary = %.1f, want 7 from box live usage", got)
+	}
+	if got := metricUsed(t, snap, "session_total_tokens"); got != 15 {
+		t.Fatalf("session_total_tokens = %.1f, want 15 from box sessions", got)
+	}
+}
+
 func TestFetchUsesLiveUsageEndpoint(t *testing.T) {
 	tmpDir := t.TempDir()
 	sessionsDir := filepath.Join(tmpDir, "sessions", "2026", "02", "10")

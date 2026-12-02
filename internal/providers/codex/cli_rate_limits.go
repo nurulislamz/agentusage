@@ -39,10 +39,7 @@ type codexRPCMessage struct {
 var fetchCodexRateLimitsRPC = fetchCodexRateLimitsRPCProcess
 
 func (p *Provider) fetchCLIRateLimits(ctx context.Context, acct core.AccountConfig, configDir string, snap *core.UsageSnapshot) (bool, error) {
-	authPath := filepath.Join(configDir, "auth.json")
-	if override := acct.Hint("auth_file", ""); override != "" {
-		authPath = override
-	}
+	authPath := acct.Path("auth_file", filepath.Join(configDir, "auth.json"))
 	if _, err := os.Stat(authPath); err != nil {
 		return false, nil
 	}

@@ -42,6 +42,13 @@ func ResolveAccounts(cfg *config.Config) []core.AccountConfig {
 		cfg.AutoDetectedAccounts = autoDetected
 
 		allAccounts = core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts)
+		// SaveAccount (and similar) can promote an auto-detected box ID into
+		// Accounts as a path-less stub. That ID is then excluded from the
+		// persisted auto set above, so RuntimeHints/ProviderPaths from live
+		// detect would be dropped and Fetch would fall through to host
+		// ~/.codex / host OAuth. Re-apply live locators onto matching IDs
+		// without writing them back into settings.json.
+		allAccounts = enrichAccountsFromLiveDetect(allAccounts, result.Accounts)
 
 		if core.DebugEnabled() {
 			if len(result.Tools) > 0 || len(result.Accounts) > 0 {
@@ -51,6 +58,56 @@ func ResolveAccounts(cfg *config.Config) []core.AccountConfig {
 	}
 
 	return ApplyCredentials(allAccounts)
+}
+
+// enrichAccountsFromLiveDetect copies missing Binary/BaseURL/ProviderPaths/
+// RuntimeHints from live AutoDetect onto accounts that share an ID. Used so
+// manual stubs that shadowed an auto-detected box still resolve box locators
+// for Fetch/Collect without persisting runtime-only hints.
+func enrichAccountsFromLiveDetect(accounts, live []core.AccountConfig) []core.AccountConfig {
+	if len(accounts) == 0 || len(live) == 0 {
+		return accounts
+	}
+	liveByID := make(map[string]core.AccountConfig, len(live))
+	for _, acct := range live {
+		id := strings.TrimSpace(acct.ID)
+		if id == "" {
+			continue
+		}
+		liveByID[id] = acct
+	}
+	out := make([]core.AccountConfig, len(accounts))
+	copy(out, accounts)
+	for i := range out {
+		src, ok := liveByID[strings.TrimSpace(out[i].ID)]
+		if !ok {
+			continue
+		}
+		enrichAccountLocators(&out[i], src)
+	}
+	return out
+}
+
+func enrichAccountLocators(dst *core.AccountConfig, live core.AccountConfig) {
+	if dst == nil {
+		return
+	}
+	if strings.TrimSpace(dst.Binary) == "" && strings.TrimSpace(live.Binary) != "" {
+		dst.Binary = live.Binary
+	}
+	if strings.TrimSpace(dst.BaseURL) == "" && strings.TrimSpace(live.BaseURL) != "" {
+		dst.BaseURL = live.BaseURL
+	}
+	for key, value := range live.PathMap() {
+		if dst.Path(key, "") == "" {
+			dst.SetPath(key, value)
+		}
+	}
+	for key, value := range live.RuntimeHints {
+		if dst.Hint(key, "") == "" {
+			dst.SetHint(key, value)
+		}
+	}
 }
 
 func ApplyCredentials(accounts []core.AccountConfig) []core.AccountConfig {

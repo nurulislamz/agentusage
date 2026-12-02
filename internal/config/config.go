@@ -922,6 +922,12 @@ func SaveAccount(acct core.AccountConfig) error {
 }
 
 // SaveAccountTo saves an account configuration to a specific config file path.
+//
+// When the ID already exists only under AutoDetectedAccounts, the auto record
+// is promoted into Accounts while preserving locators (Binary, BaseURL,
+// ProviderPaths). Appending a path-less stub instead would permanently shadow
+// AutoDetect for that ID (ResolveAccounts skips manual IDs), dropping box
+// paths and letting host env API keys bind to the wrong account.
 func SaveAccountTo(path string, acct core.AccountConfig) error {
 	accountID := strings.TrimSpace(acct.ID)
 	providerID := strings.TrimSpace(acct.Provider)
@@ -934,35 +940,27 @@ func SaveAccountTo(path string, acct core.AccountConfig) error {
 		for i := range cfg.Accounts {
 			if strings.TrimSpace(cfg.Accounts[i].ID) == accountID {
 				found = true
-				if providerID != "" {
-					cfg.Accounts[i].Provider = providerID
-				}
-				if acct.Auth != "" {
-					cfg.Accounts[i].Auth = acct.Auth
-				}
-				if acct.APIKeyEnv != "" {
-					cfg.Accounts[i].APIKeyEnv = acct.APIKeyEnv
-				}
-				if acct.BrowserCookie != nil {
-					cookie := *acct.BrowserCookie
-					cfg.Accounts[i].BrowserCookie = &cookie
-				}
+				applyAccountUpdates(&cfg.Accounts[i], acct, providerID, false)
 				break
 			}
 		}
 
 		if !found {
-			newAcct := core.AccountConfig{
-				ID:        accountID,
-				Provider:  providerID,
-				Auth:      acct.Auth,
-				APIKeyEnv: acct.APIKeyEnv,
+			if promoted, ok := promoteAutoDetectedAccount(cfg, accountID, providerID, acct); ok {
+				cfg.Accounts = append(cfg.Accounts, promoted)
+			} else {
+				newAcct := core.AccountConfig{
+					ID:        accountID,
+					Provider:  providerID,
+					Auth:      acct.Auth,
+					APIKeyEnv: acct.APIKeyEnv,
+				}
+				if acct.BrowserCookie != nil {
+					cookie := *acct.BrowserCookie
+					newAcct.BrowserCookie = &cookie
+				}
+				cfg.Accounts = append(cfg.Accounts, newAcct)
 			}
-			if acct.BrowserCookie != nil {
-				cookie := *acct.BrowserCookie
-				newAcct.BrowserCookie = &cookie
-			}
-			cfg.Accounts = append(cfg.Accounts, newAcct)
 		}
 
 		// Ensure the account is present and enabled in Dashboard.Providers
@@ -980,6 +978,52 @@ func SaveAccountTo(path string, acct core.AccountConfig) error {
 			})
 		}
 	})
+}
+
+// promoteAutoDetectedAccount removes an auto-detected account with the given
+// ID from cfg and returns it updated with the caller's auth fields. Locators
+// from the auto record are kept. ok is false when no auto record matched.
+func promoteAutoDetectedAccount(cfg *Config, accountID, providerID string, acct core.AccountConfig) (core.AccountConfig, bool) {
+	remaining := cfg.AutoDetectedAccounts[:0]
+	var promoted core.AccountConfig
+	found := false
+	for _, auto := range cfg.AutoDetectedAccounts {
+		if strings.TrimSpace(auto.ID) != accountID {
+			remaining = append(remaining, auto)
+			continue
+		}
+		found = true
+		promoted = auto
+		applyAccountUpdates(&promoted, acct, providerID, true)
+	}
+	if !found {
+		return core.AccountConfig{}, false
+	}
+	cfg.AutoDetectedAccounts = remaining
+	return promoted, true
+}
+
+// applyAccountUpdates merges caller-provided auth fields into dst.
+// When preservingAutoLocators is true (promotion from AutoDetectedAccounts),
+// APIKeyEnv from the caller is ignored unless dst already had one or dst has
+// no local/box paths — otherwise a host env binding would attach to a box
+// account that previously used file-based auth.
+func applyAccountUpdates(dst *core.AccountConfig, acct core.AccountConfig, providerID string, preservingAutoLocators bool) {
+	if providerID != "" {
+		dst.Provider = providerID
+	}
+	if acct.Auth != "" {
+		dst.Auth = acct.Auth
+	}
+	if acct.APIKeyEnv != "" {
+		if !preservingAutoLocators || dst.APIKeyEnv != "" || len(dst.PathMap()) == 0 {
+			dst.APIKeyEnv = acct.APIKeyEnv
+		}
+	}
+	if acct.BrowserCookie != nil {
+		cookie := *acct.BrowserCookie
+		dst.BrowserCookie = &cookie
+	}
 }
 
 func normalizeObservabilityConfig(in ObservabilityConfig) ObservabilityConfig {

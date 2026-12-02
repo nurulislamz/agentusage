@@ -1580,3 +1580,107 @@ func TestSaveAccountTo_Validation(t *testing.T) {
 		t.Errorf("expected error for empty provider ID")
 	}
 }
+
+// TestSaveAccountTo_PromotesAutoDetectedPreservingPaths ensures Settings /
+// browser-connect saves do not append a path-less stub that shadows
+// AutoDetect and drops box locators (and must not bind a host APIKeyEnv onto
+// a file-auth box that never had one).
+func TestSaveAccountTo_PromotesAutoDetectedPreservingPaths(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+
+	cfg := DefaultConfig()
+	cfg.AutoDetectedAccounts = []core.AccountConfig{{
+		ID:       "opencode-mohammed",
+		Provider: "opencode",
+		Auth:     "file",
+		Binary:   "/usr/bin/opencode",
+		ProviderPaths: map[string]string{
+			"config_dir": "/home/u/.opencode-containers/mohammed/config",
+			"share_dir":  "/home/u/.opencode-containers/mohammed/share",
+		},
+	}}
+	if err := SaveTo(path, cfg); err != nil {
+		t.Fatalf("SaveTo: %v", err)
+	}
+
+	err := SaveAccountTo(path, core.AccountConfig{
+		ID:        "opencode-mohammed",
+		Provider:  "opencode",
+		Auth:      "api_key",
+		APIKeyEnv: "OPENCODE_API_KEY", // host env binding must NOT attach to this box
+		BrowserCookie: &core.BrowserCookieRef{
+			Domain:     ".opencode.ai",
+			CookieName: "auth",
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveAccountTo: %v", err)
+	}
+
+	loaded, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if len(loaded.AutoDetectedAccounts) != 0 {
+		t.Fatalf("auto_detected_accounts = %+v, want empty after promotion", loaded.AutoDetectedAccounts)
+	}
+	if len(loaded.Accounts) != 1 {
+		t.Fatalf("accounts count = %d, want 1", len(loaded.Accounts))
+	}
+	got := loaded.Accounts[0]
+	if got.Binary != "/usr/bin/opencode" {
+		t.Errorf("Binary = %q, want preserved box binary", got.Binary)
+	}
+	if got.ProviderPaths["config_dir"] != "/home/u/.opencode-containers/mohammed/config" {
+		t.Errorf("ProviderPaths = %+v, want preserved box paths", got.ProviderPaths)
+	}
+	if got.APIKeyEnv != "" {
+		t.Errorf("APIKeyEnv = %q, want empty so host OPENCODE_API_KEY does not bind to the box", got.APIKeyEnv)
+	}
+	if got.Auth != "api_key" {
+		t.Errorf("Auth = %q, want api_key", got.Auth)
+	}
+	if got.BrowserCookie == nil || got.BrowserCookie.Domain != ".opencode.ai" {
+		t.Errorf("BrowserCookie = %+v, want opencode.ai auth cookie ref", got.BrowserCookie)
+	}
+}
+
+// TestSaveAccountTo_PromotesEnvDetectedKeepsAPIKeyEnv covers the env-key
+// auto-detect case: promoting must keep APIKeyEnv so deleting a stored
+// credential still falls back to the environment variable.
+func TestSaveAccountTo_PromotesEnvDetectedKeepsAPIKeyEnv(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+
+	cfg := DefaultConfig()
+	cfg.AutoDetectedAccounts = []core.AccountConfig{{
+		ID:        "openai",
+		Provider:  "openai",
+		Auth:      "api_key",
+		APIKeyEnv: "OPENAI_API_KEY",
+	}}
+	if err := SaveTo(path, cfg); err != nil {
+		t.Fatalf("SaveTo: %v", err)
+	}
+
+	if err := SaveAccountTo(path, core.AccountConfig{
+		ID:       "openai",
+		Provider: "openai",
+		Auth:     "api_key",
+		// Caller often omits APIKeyEnv on credential-save; auto's must stick.
+	}); err != nil {
+		t.Fatalf("SaveAccountTo: %v", err)
+	}
+
+	loaded, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if len(loaded.Accounts) != 1 || loaded.Accounts[0].APIKeyEnv != "OPENAI_API_KEY" {
+		t.Fatalf("promoted account = %+v, want APIKeyEnv=OPENAI_API_KEY", loaded.Accounts)
+	}
+	if len(loaded.AutoDetectedAccounts) != 0 {
+		t.Fatalf("auto_detected_accounts = %+v, want empty", loaded.AutoDetectedAccounts)
+	}
+}

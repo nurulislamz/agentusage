@@ -4,8 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nurulislamz/agentusage/internal/config"
+	"github.com/nurulislamz/agentusage/internal/core"
 )
 
 func panelViewIDs(t *testing.T, srv *Server) map[string]bool {
@@ -109,6 +114,67 @@ func TestProvidersPanel_HideShowDelete(t *testing.T) {
 	}
 	if missing := postForm(t, srv, "/actions/providers", "op=hide"); missing.Code != http.StatusBadRequest {
 		t.Errorf("missing account_id status = %d, want 400", missing.Code)
+	}
+}
+
+// TestDeleteAccount_ClearsSessionsAndOAuth ensures web delete removes Keys,
+// Sessions, and OAuth for the account — not just API keys — so a later
+// re-create of the same ID cannot reuse the previous account's cookie/token.
+func TestDeleteAccount_ClearsSessionsAndOAuth(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfgDir := filepath.Join(home, ".config", "agentusage")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatalf("mkdir config: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Accounts = []core.AccountConfig{{
+		ID:       "opencode-work",
+		Provider: "opencode",
+		Auth:     "browser_session",
+	}}
+	if err := config.SaveTo(config.ConfigPath(), cfg); err != nil {
+		t.Fatalf("SaveTo: %v", err)
+	}
+	if err := config.SaveCredential("opencode-work", "sk-zen-test"); err != nil {
+		t.Fatalf("SaveCredential: %v", err)
+	}
+	if err := config.SaveSession("opencode-work", config.BrowserSession{
+		Domain:     ".opencode.ai",
+		CookieName: "auth",
+		Value:      "cookie-for-previous-account",
+	}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	if err := config.SaveOAuthToken("opencode-work", config.OAuthToken{
+		AccessToken:  "access-prev",
+		RefreshToken: "refresh-prev",
+	}); err != nil {
+		t.Fatalf("SaveOAuthToken: %v", err)
+	}
+
+	srv := testServer(t, Options{
+		Demo:    false,
+		Config:  &cfg,
+		Collect: func() (Envelope, error) { return Envelope{Source: "direct"}, nil },
+	})
+	if err := srv.deleteAccount("opencode-work"); err != nil {
+		t.Fatalf("deleteAccount: %v", err)
+	}
+
+	creds, err := config.LoadCredentials()
+	if err != nil {
+		t.Fatalf("LoadCredentials: %v", err)
+	}
+	if _, ok := creds.Keys["opencode-work"]; ok {
+		t.Error("API key still present after delete")
+	}
+	if _, ok := creds.Sessions["opencode-work"]; ok {
+		t.Error("browser session still present after delete — wrong-account reuse risk")
+	}
+	if _, ok := creds.OAuth["opencode-work"]; ok {
+		t.Error("OAuth token still present after delete")
 	}
 }
 
