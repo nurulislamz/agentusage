@@ -267,7 +267,14 @@ func (s *Server) deleteAccount(accountID string) error {
 		if err := config.Save(cfg); err != nil {
 			return err
 		}
+		// Clear every credentials.json entry for this account. DeleteCredential
+		// only removes Keys; leaving Sessions/OAuth would keep billing cookies
+		// and refresh tokens on disk after the UI promised "stored credentials"
+		// were removed, and re-creating the same account ID would silently reuse
+		// the previous account's auth.
 		_ = config.DeleteCredential(accountID)
+		_ = config.DeleteSession(accountID)
+		_ = config.DeleteOAuthToken(accountID)
 	}
 	s.applyConfig(cfg)
 	return nil
