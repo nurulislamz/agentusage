@@ -255,7 +255,9 @@ func (p *Provider) DetailWidget() core.DetailWidget {
 
 // HasChanged reports whether the Codex sessions directory has been modified since the given time.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
-	configDir := acct.Hint("config_dir", "")
+	// Prefer Path over Hint so persisted ProviderPaths (manual accounts /
+	// SaveAccount promotions) are honored after RuntimeHints are dropped.
+	configDir := acct.Path("config_dir", "")
 	if configDir == "" {
 		if home, _ := os.UserHomeDir(); home != "" {
 			configDir = filepath.Join(home, ".codex")
@@ -268,11 +270,11 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 	// sources and can change without any local session file being modified.
 	// Keep authenticated accounts polling so the dashboard can observe quota
 	// deltas and build the burn-rate forecast.
-	authPath := acct.Hint("auth_file", filepath.Join(configDir, "auth.json"))
+	authPath := acct.Path("auth_file", filepath.Join(configDir, "auth.json"))
 	if _, err := os.Stat(authPath); err == nil {
 		return true, nil
 	}
-	sessionsDir := acct.Hint("sessions_dir", filepath.Join(configDir, "sessions"))
+	sessionsDir := acct.Path("sessions_dir", filepath.Join(configDir, "sessions"))
 	sessionFiles, err := shared.CollectFilesWithStat([]string{sessionsDir}, map[string]bool{".jsonl": true})
 	if err != nil {
 		return false, fmt.Errorf("collect codex session files: %w", err)
@@ -302,7 +304,9 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		DailySeries: make(map[string][]core.TimePoint),
 	}
 
-	configDir := acct.Hint("config_dir", "")
+	// Path checks ProviderPaths then RuntimeHints. Hint-only reads missed
+	// persisted box locators and silently fell through to host ~/.codex.
+	configDir := acct.Path("config_dir", "")
 	if configDir == "" {
 		home, _ := os.UserHomeDir()
 		if home != "" {
@@ -318,10 +322,7 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 
 	var hasLocalData bool
 
-	sessionsDir := filepath.Join(configDir, "sessions")
-	if override := acct.Hint("sessions_dir", ""); override != "" {
-		sessionsDir = override
-	}
+	sessionsDir := acct.Path("sessions_dir", filepath.Join(configDir, "sessions"))
 
 	if err := p.readLatestSession(sessionsDir, &snap); err != nil {
 		snap.Raw["session_error"] = err.Error()

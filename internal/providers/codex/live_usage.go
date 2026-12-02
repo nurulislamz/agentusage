@@ -18,10 +18,7 @@ import (
 )
 
 func (p *Provider) fetchLiveUsage(ctx context.Context, acct core.AccountConfig, configDir string, snap *core.UsageSnapshot) (bool, error) {
-	authPath := filepath.Join(configDir, "auth.json")
-	if override := acct.Hint("auth_file", ""); override != "" {
-		authPath = override
-	}
+	authPath := acct.Path("auth_file", filepath.Join(configDir, "auth.json"))
 
 	data, err := os.ReadFile(authPath)
 	if err != nil {
