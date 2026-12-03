@@ -302,13 +302,12 @@ func detectClaudeCodeStatus(dirs Dirs) Status {
 
 	configured := false
 	configFile := def.ConfigFileFunc(dirs)
-	needle := filepath.Base(def.TargetFileFunc(dirs)) // claude-hook.sh / claude-hook.cmd
 	if settingsData, err := os.ReadFile(configFile); err == nil {
 		var cfg map[string]any
 		if json.Unmarshal(settingsData, &cfg) == nil {
-			configured = hasCommandHook(cfg, "Stop", needle) &&
-				hasCommandHook(cfg, "SubagentStop", needle) &&
-				hasCommandHook(cfg, "PostToolUse", needle)
+			configured = hasCommandHook(cfg, "Stop", hookFile) &&
+				hasCommandHook(cfg, "SubagentStop", hookFile) &&
+				hasCommandHook(cfg, "PostToolUse", hookFile)
 		}
 	}
 	st.Configured = configured
@@ -396,6 +395,23 @@ func detectOpenCodeStatus(dirs Dirs) Status {
 
 // --- Helpers (shared) ---
 
+// commandMatchesManagedHook reports whether a settings.json hook command refers
+// to the managed agentusage hook at target. Matching is path-exact (after trim
+// and filepath.Clean), not a basename substring — bare Contains("claude-hook.sh")
+// previously deleted unrelated user hooks whose command strings merely contained
+// that filename.
+func commandMatchesManagedHook(cmd, target string) bool {
+	cmd = strings.TrimSpace(cmd)
+	target = strings.TrimSpace(target)
+	if cmd == "" || target == "" {
+		return false
+	}
+	if cmd == target {
+		return true
+	}
+	return filepath.Clean(cmd) == filepath.Clean(target)
+}
+
 func removeCommandEntries(entries []any, command string) []any {
 	var filtered []any
 	for _, entry := range entries {
@@ -418,7 +434,7 @@ func removeCommandEntries(entries []any, command string) []any {
 			}
 			if strings.TrimSpace(stringOrEmpty(hookMap["type"])) == "command" {
 				cmd := strings.TrimSpace(stringOrEmpty(hookMap["command"]))
-				if cmd == command || strings.Contains(cmd, filepath.Base(command)) {
+				if commandMatchesManagedHook(cmd, command) {
 					continue
 				}
 			}

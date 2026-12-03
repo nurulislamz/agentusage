@@ -95,7 +95,7 @@ func parseIntegrationVersion(data []byte) string {
 	return strings.TrimSpace(string(match[1]))
 }
 
-func hasCommandHook(root map[string]any, eventName, commandNeedle string) bool {
+func hasCommandHook(root map[string]any, eventName, targetCommand string) bool {
 	hooksRaw, ok := root["hooks"].(map[string]any)
 	if !ok {
 		return false
@@ -123,7 +123,7 @@ func hasCommandHook(root map[string]any, eventName, commandNeedle string) bool {
 				continue
 			}
 			cmd := strings.TrimSpace(stringOrEmpty(hookMap["command"]))
-			if cmd != "" && strings.Contains(cmd, commandNeedle) {
+			if commandMatchesManagedHook(cmd, targetCommand) {
 				return true
 			}
 		}
