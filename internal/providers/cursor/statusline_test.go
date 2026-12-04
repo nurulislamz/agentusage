@@ -1,6 +1,7 @@
 package cursor
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,6 +73,64 @@ func TestCaptureStatusLine_AutoRouting(t *testing.T) {
 	slugPath := filepath.Join(dir, "cursor-physicsxd2izi-status.json")
 	if !fileExists(slugPath) {
 		t.Errorf("slug routed status file %q not created", slugPath)
+	}
+}
+
+func TestCaptureStatusLine_DoesNotAliasSubstringEmailsOntoBoxFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("AGENT_CONTAINER", "")
+	t.Setenv("CURSOR_ACCOUNT", "")
+	t.Setenv("AGENT_ACCOUNT", "")
+
+	nurulzPath := filepath.Join(dir, "cursor-nurulz-status.json")
+	physicsPath := filepath.Join(dir, "cursor-physics-status.json")
+	sentinel := []byte(`{"session_id":"box-owned","quota":{"pro":{"remaining_fraction":0.42}}}`)
+	if err := os.WriteFile(nurulzPath, sentinel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(physicsPath, sentinel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	payloads := []struct {
+		email string
+		slug  string
+	}{
+		{email: "nurul.islam@example.com", slug: "nurulislam"},
+		{email: "physics-lab@example.com", slug: "physics-lab"},
+	}
+	for _, p := range payloads {
+		raw := []byte(`{
+			"cwd": "/tmp/unrelated-project",
+			"transcript_path": "/tmp/unrelated-project/transcript.jsonl",
+			"workspace": {"current_dir": "/tmp/unrelated-project", "project_dir": "/tmp/unrelated-project"},
+			"model": {"display_name": "Composer"},
+			"auth_info": {"email": "` + p.email + `"},
+			"quota": {"pro": {"remaining_fraction": 0.08}}
+		}`)
+		if _, err := CaptureStatusLine(raw, filepath.Join(dir, "cursor-status.json")); err != nil {
+			t.Fatalf("CaptureStatusLine(%s) error = %v", p.email, err)
+		}
+		slugPath := filepath.Join(dir, "cursor-"+p.slug+"-status.json")
+		if !fileExists(slugPath) {
+			t.Fatalf("expected exact slug file %s", slugPath)
+		}
+	}
+
+	gotNurulz, err := os.ReadFile(nurulzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotNurulz) != string(sentinel) {
+		t.Fatalf("cursor-nurulz-status.json overwritten by substring alias:\n%s", gotNurulz)
+	}
+	gotPhysics, err := os.ReadFile(physicsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotPhysics) != string(sentinel) {
+		t.Fatalf("cursor-physics-status.json overwritten by substring alias:\n%s", gotPhysics)
 	}
 }
 

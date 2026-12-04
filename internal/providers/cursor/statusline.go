@@ -180,12 +180,6 @@ func CaptureStatusLine(data []byte, path string) (string, error) {
 	}
 	if slug := extractAccountSlug(email); slug != "" {
 		_ = writeStatusFile(filepath.Join(dir, fmt.Sprintf("cursor-%s-status.json", slug)), state)
-		if strings.Contains(slug, "physics") && slug != "physics" {
-			_ = writeStatusFile(filepath.Join(dir, "cursor-physics-status.json"), state)
-		}
-		if strings.Contains(slug, "nurul") && slug != "nurulz" {
-			_ = writeStatusFile(filepath.Join(dir, "cursor-nurulz-status.json"), state)
-		}
 	}
 
 	return renderStatusLine(payload), nil
