@@ -87,10 +87,10 @@ func extractCLIOAuthClientCandidates(path string) []struct{ id, secret string } 
 			if next < 0 {
 				break
 			}
-			secrets = append(secrets, raw[:7+next])
+			secrets = append(secrets, trimClientSecret(raw[:7+next]))
 			raw = raw[7+next:]
 		}
-		secrets = append(secrets, raw)
+		secrets = append(secrets, trimClientSecret(raw))
 	}
 	var pairs []struct{ id, secret string }
 	for _, id := range ids {
@@ -99,6 +99,19 @@ func extractCLIOAuthClientCandidates(path string) []struct{ id, secret string } 
 		}
 	}
 	return pairs
+}
+
+// googleClientSecretLen is the fixed length of a Google "GOCSPX-" client
+// secret: the 7-char prefix plus 28 characters. The binary's string table has
+// no delimiter after a secret, so the extraction regex also swallows the bytes
+// of whatever string follows; cut back to the real length.
+const googleClientSecretLen = 35
+
+func trimClientSecret(s string) string {
+	if len(s) > googleClientSecretLen {
+		return s[:googleClientSecretLen]
+	}
+	return s
 }
 
 // containsID reports whether ids already contains id.
@@ -473,13 +486,21 @@ func refreshAccessToken(ctx context.Context, refreshToken string, client *http.C
 			return tok, nil
 		}
 		var authErr *AuthError
-		if errors.As(err, &authErr) && authErr.Reason == "invalid_client" {
+		if errors.As(err, &authErr) && wrongClientPairing(authErr.Reason) {
 			lastErr = err
 			continue // wrong client pairing — try the next candidate
 		}
 		return oauthToken{}, err
 	}
 	return oauthToken{}, lastErr
+}
+
+// wrongClientPairing reports whether a token-endpoint error means this
+// (id, secret) candidate isn't the CLI's real client, so the next should be
+// probed. Google answers a mismatched id/secret with invalid_client, and a
+// valid secret paired with another project's id with unauthorized_client.
+func wrongClientPairing(reason string) bool {
+	return reason == "invalid_client" || reason == "unauthorized_client"
 }
 
 func refreshAccessTokenWithBackoff(ctx context.Context, refreshToken string, client *http.Client, clientID, clientSecret string) (oauthToken, error) {

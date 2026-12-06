@@ -762,3 +762,24 @@ func TestNoAgyOrAgyBoxInvocation(t *testing.T) {
 		t.Fatal("CRITICAL: agy or agy-box sentinel executable was invoked during auth scenarios!")
 	}
 }
+
+func TestExtractCLIOAuthClientCandidatesTrimsTrailingBytes(t *testing.T) {
+	secret := "GOCSPX-" + strings.Repeat("a", 28)
+	bin := filepath.Join(t.TempDir(), "agy")
+	blob := "123456789012-abcdef.apps.googleusercontent.com\x00" + secret + "trailingjunkfromnextstring" + strings.Repeat("\x00", 2048)
+	if err := os.WriteFile(bin, []byte(blob), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pairs := extractCLIOAuthClientCandidates(bin)
+	if len(pairs) != 1 || pairs[0].secret != secret {
+		t.Fatalf("got %+v, want secret %q", pairs, secret)
+	}
+}
+
+func TestWrongClientPairing(t *testing.T) {
+	for reason, want := range map[string]bool{"invalid_client": true, "unauthorized_client": true, "invalid_grant": false, "": false} {
+		if got := wrongClientPairing(reason); got != want {
+			t.Errorf("wrongClientPairing(%q) = %v, want %v", reason, got, want)
+		}
+	}
+}
