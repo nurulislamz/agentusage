@@ -16,6 +16,8 @@ type ProviderPanelRow struct {
 	Status      string
 	StatusBadge string
 	Enabled     bool
+	// NeedsKey: AUTH_REQUIRED on an API-key provider; the row offers a key box.
+	NeedsKey bool
 }
 
 // ProviderPanelGroup groups dropdown rows under their provider.
@@ -23,6 +25,9 @@ type ProviderPanelGroup struct {
 	ProviderID   string
 	ProviderName string
 	Rows         []ProviderPanelRow
+	// NeedsSignIn is set for providers whose live data is unavailable until
+	// the user signs in from the browser; it is false once they're working.
+	NeedsSignIn bool
 }
 
 // providerPanelData is the template payload for the providers dropdown.
@@ -90,6 +95,7 @@ func (s *Server) providerPanelGroups(env Envelope, providerOrder ...string) []Pr
 		addID(strings.TrimSpace(snap.AccountID), strings.TrimSpace(snap.ProviderID))
 	}
 
+	keyed := apiKeyProviders()
 	groups := make(map[string]*ProviderPanelGroup)
 	for _, id := range order {
 		pid := providerByID[id]
@@ -107,6 +113,7 @@ func (s *Server) providerPanelGroups(env Envelope, providerOrder ...string) []Pr
 		}
 		row := status[id]
 		row.AccountID = id
+		row.NeedsKey = row.Status == string(core.StatusAuth) && keyed[pid]
 		row.ProviderID = pid
 		if visible, listed := enabled[id]; listed {
 			row.Enabled = visible
@@ -127,6 +134,9 @@ func (s *Server) providerPanelGroups(env Envelope, providerOrder ...string) []Pr
 			}
 			return g.Rows[i].AccountID < g.Rows[j].AccountID
 		})
+		if g.ProviderID == "claude_code" {
+			g.NeedsSignIn = claudeNeedsSignIn(env)
+		}
 		out = append(out, *g)
 	}
 	groupShownRatio := func(g ProviderPanelGroup) float64 {
