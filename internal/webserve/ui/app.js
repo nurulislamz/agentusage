@@ -766,6 +766,93 @@
     updateButtonStates();
   })();
 
+  // Browser sign-in for providers that support it (Claude). Delegated because
+  // the providers panel is re-rendered by htmx.
+  (function initSignIn() {
+    const msg = (root, text, bad) => {
+      const el = root.querySelector("[data-signin-msg]");
+      if (!el) return;
+      el.textContent = text || "";
+      el.style.color = bad ? "var(--danger, #d92d20)" : "";
+    };
+    const postJSON = async (url, body) => {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body || "",
+        credentials: "same-origin",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "request failed (" + res.status + ")");
+      return data;
+    };
+
+    document.body.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest?.("[data-signin-start]");
+      if (!btn) return;
+      const root = btn.closest("[data-auth]");
+      // Open the tab synchronously so popup blockers allow it, then point it
+      // at the authorize URL once the server has built it.
+      const tab = window.open("", "_blank");
+      try {
+        const data = await postJSON("actions/auth/" + root.dataset.auth + "/start");
+        if (tab) tab.location.href = data.url;
+        else msg(root, "Popup blocked — open: " + data.url, true);
+        root.querySelector("[data-signin-form]").hidden = false;
+        root.querySelector("[data-signin-form] input").focus();
+        if (tab) msg(root, "Approve in the new tab, then paste the code it shows.");
+      } catch (err) {
+        if (tab) tab.close();
+        msg(root, err.message, true);
+      }
+    });
+
+    document.body.addEventListener("click", (ev) => {
+      const btn = ev.target.closest?.("[data-key-start]");
+      if (!btn) return;
+      const form = btn.closest(".providers-row")?.querySelector("[data-key-form]");
+      if (!form) return;
+      form.hidden = !form.hidden;
+      if (!form.hidden) form.querySelector("input").focus();
+    });
+
+    document.body.addEventListener("submit", async (ev) => {
+      const keyForm = ev.target.closest?.("[data-key-form]");
+      if (keyForm) {
+        ev.preventDefault();
+        const note = keyForm.querySelector("[data-signin-msg]");
+        const body = "account_id=" + encodeURIComponent(keyForm.dataset.account) +
+          "&key=" + encodeURIComponent(keyForm.querySelector("input[name=key]").value);
+        try {
+          await postJSON("actions/auth/key", body);
+          keyForm.reset();
+          note.style.color = "";
+          note.textContent = "Saved. Restart the daemon/serve to pick it up.";
+        } catch (err) {
+          note.style.color = "var(--danger, #d92d20)";
+          note.textContent = err.message;
+        }
+        return;
+      }
+      const form = ev.target.closest?.("[data-signin-form]");
+      if (!form) return;
+      ev.preventDefault();
+      const root = form.closest("[data-auth]");
+      const code = form.querySelector("input[name=code]").value;
+      msg(root, "Signing in…");
+      try {
+        await postJSON("actions/auth/" + root.dataset.auth + "/complete", "code=" + encodeURIComponent(code));
+        form.hidden = true;
+        form.reset();
+        const state = root.querySelector(".providers-signin-state");
+        if (state) state.textContent = "✓ Signed in — quota renews automatically";
+        msg(root, "Signed in. Quota updates on the next poll.");
+      } catch (err) {
+        msg(root, err.message, true);
+      }
+    });
+  })();
+
   ensureScrollContainer();
   syncTheme();
   syncFilter();

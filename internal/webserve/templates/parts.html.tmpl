@@ -9,12 +9,27 @@
       <button type="button" class="provider-move-btn" data-move="down" title="Move {{.ProviderName}} down" aria-label="Move {{.ProviderName}} down">{{template "icon-down"}}</button>
     </div>
   </div>
+  {{if .NeedsSignIn}}<div class="providers-signin" data-auth="claude">
+    <span class="providers-signin-state">Live 5h/7d quota unavailable — sign in to Claude</span>
+    <button type="button" class="providers-btn" data-signin-start>Sign in</button>
+    <form class="providers-signin-form" data-signin-form hidden>
+      <input type="text" name="code" placeholder="Paste the code from Claude" autocomplete="off" spellcheck="false" aria-label="Claude authorization code">
+      <button type="submit" class="providers-btn">Finish</button>
+    </form>
+    <span class="providers-signin-msg" data-signin-msg role="status"></span>
+  </div>{{end}}
   {{range .Rows}}
   <div class="providers-row{{if not .Enabled}} providers-row-hidden{{end}}">
     <span class="providers-name">{{.AccountID}}</span>
+    {{if .NeedsKey}}<button type="button" class="providers-btn" data-key-start>Add key</button>{{end}}
     {{if .Enabled}}<span class="pill {{pillClass .StatusBadge}}">{{if .StatusBadge}}{{.StatusBadge}}{{else}}{{.Status}}{{end}}</span>{{else}}<span class="pill dim">HIDDEN</span>{{end}}
     <button type="button" class="providers-btn" hx-post="actions/providers" hx-vals='{"op":"{{if .Enabled}}hide{{else}}show{{end}}","account_id":"{{.AccountID}}"}' hx-target="#app" hx-swap="outerHTML" title="{{if .Enabled}}Hide from dashboard{{else}}Show on dashboard{{end}}" aria-label="{{if .Enabled}}Hide {{.AccountID}}{{else}}Show {{.AccountID}}{{end}}">{{if .Enabled}}Hide{{else}}Show{{end}}</button>
     <button type="button" class="providers-btn danger" hx-post="actions/providers" hx-vals='{"op":"delete","account_id":"{{.AccountID}}"}' hx-target="#app" hx-swap="outerHTML" hx-confirm="Remove {{.AccountID}} from agentUsage?" title="Remove account and stored credentials" aria-label="Remove {{.AccountID}}">✕</button>
+    {{if .NeedsKey}}<form class="providers-signin-form" data-key-form data-account="{{.AccountID}}" hidden>
+      <input type="password" name="key" placeholder="Paste API key" autocomplete="off" spellcheck="false" aria-label="API key for {{.AccountID}}">
+      <button type="submit" class="providers-btn">Save</button>
+      <span class="providers-signin-msg" data-signin-msg role="status"></span>
+    </form>{{end}}
   </div>
   {{end}}
 </section>

@@ -1798,3 +1798,11 @@ body.is-dragging .providers-group {
 /* Internal horizontal scrollers hide their scrollbar (webkit) */
 .header-main::-webkit-scrollbar,
 .footer-main::-webkit-scrollbar { display: none; }
+
+.providers-signin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px; font-size: 12px; }
+.providers-signin-state { flex: 1 1 auto; opacity: 0.8; }
+.providers-signin-form { display: flex; gap: 6px; flex: 1 1 100%; }
+.providers-signin-form[hidden] { display: none; }
+.providers-signin-form input { flex: 1; min-width: 0; padding: 3px 6px; font: inherit; background: transparent; color: inherit; border: 1px solid var(--border, rgba(128,128,128,.4)); border-radius: 4px; }
+.providers-signin-msg { flex: 1 1 100%; font-size: 11px; }
+.providers-signin-msg:empty { display: none; }
