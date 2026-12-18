@@ -59,7 +59,7 @@ func TestAppFragmentShowsRosterAndSelectedAccount(t *testing.T) {
 		"Spending", "$9.20", // spending section
 		"theme-vars", // theme palette pushed out-of-band
 	)
-	if strings.Count(body, `class="item selected"`) != 1 {
+	if strings.Count(body, ` selected"`) < 1 || strings.Count(body, `class="item ok selected"`)+strings.Count(body, `class="item warn selected"`)+strings.Count(body, `class="item crit selected"`)+strings.Count(body, `class="item dim selected"`) != 1 {
 		t.Errorf("want exactly one selected roster item")
 	}
 }
