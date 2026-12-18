@@ -168,7 +168,9 @@ func TestFetchMissingTokenIsAuth(t *testing.T) {
 func TestFetchUsesValidAccessToken(t *testing.T) {
 	quotaHits := 0
 	quotaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		quotaHits++
+		if strings.Contains(r.URL.Path, "retrieveUserQuotaSummary") {
+			quotaHits++
+		}
 		if r.Header.Get("Authorization") != "Bearer new-access" {
 			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
 		}

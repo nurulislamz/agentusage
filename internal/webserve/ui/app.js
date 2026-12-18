@@ -123,7 +123,11 @@
       case "Enter":
         if (t && t.closest && t.closest(".matrix-row")) { t.closest(".matrix-row").click(); break; }
         if (t && t.closest && t.closest("button, a")) break; // native activation
-        if (($("app") || {}).dataset && $("app").dataset.layout !== "split") { ev.preventDefault(); click("key-inspect"); }
+        if (($("app") || {}).dataset && $("app").dataset.layout === "matrix") {
+          ev.preventDefault();
+          const row = document.querySelector(".matrix-row.selected");
+          if (row) row.click();
+        } else if (($("app") || {}).dataset && $("app").dataset.layout !== "split") { ev.preventDefault(); click("key-inspect"); }
         break;
       case "v": click("key-layout-next"); break;
       case "V": click("key-layout-prev"); break;

@@ -39,8 +39,29 @@ type Account struct {
 	Gauges   []Gauge   `json:"gauges,omitempty"`
 	Sections []Section `json:"sections,omitempty"`
 	Trend    *Trend    `json:"trend,omitempty"`
+	// Resets lists every upcoming reset (quota windows and billing cycles),
+	// soonest first.
+	Resets []Reset `json:"resets,omitempty"`
 	// Info holds raw attributes and diagnostics, shown collapsed.
 	Info []Row `json:"info,omitempty"`
+}
+
+// Reset is one upcoming reset, such as the 5h window or a billing cycle.
+type Reset struct {
+	// Label is short for chips: "5h", "7d", "30d", or the metric label.
+	Label  string    `json:"label"`
+	Title  string    `json:"title"` // full label, e.g. "Usage 5h"
+	In     string    `json:"in"`    // "1h 58m"
+	At     time.Time `json:"at"`
+	Urgent bool      `json:"urgent,omitempty"` // under an hour away
+}
+
+// NextReset returns the soonest upcoming reset, or nil.
+func (a Account) NextReset() *Reset {
+	if len(a.Resets) == 0 {
+		return nil
+	}
+	return &a.Resets[0]
 }
 
 // Gauge is one quota window, such as "Usage 5h".
@@ -53,7 +74,9 @@ type Gauge struct {
 	Caption string    `json:"caption"`
 	ResetAt time.Time `json:"reset_at,omitempty"`
 	ResetIn string    `json:"reset_in,omitempty"`
-	Tone    Tone      `json:"tone"`
+	// Window is the short period name ("5h", "7d", "30d") when known.
+	Window string `json:"window,omitempty"`
+	Tone   Tone   `json:"tone"`
 }
 
 // RemainingPercent is the share of the window still available.

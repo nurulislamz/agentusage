@@ -120,7 +120,7 @@ func TestEveryLayoutRenders(t *testing.T) {
 	srv := testServer(t, Options{Demo: true})
 	marks := map[string]string{
 		"split":  `class="roster"`,
-		"matrix": `class="matrix"`,
+		"matrix": `class="matrix-table"`,
 		"bento":  `class="grid grid-bento"`,
 		"bars":   `class="card agent`,
 		"dials":  `class="dial-svg"`,

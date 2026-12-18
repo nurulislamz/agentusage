@@ -181,7 +181,11 @@ func (m Model) listView(st styles, w int) string {
 			marker, name = st.selected.Render("▌ "), st.selected.Render(trunc(a.AccountID, w-6-lipgloss.Width(a.Badge)))
 		}
 		lines = append(lines, spread(marker+name, st.toned(a.Tone).Render(a.Badge), w))
-		sub := st.dim.Render(trunc(a.Summary, w-4))
+		next := ""
+		if r := a.NextReset(); r != nil {
+			next = resetChip(st, *r)
+		}
+		sub := spread(st.dim.Render(trunc(a.Summary, w-6-lipgloss.Width(next))), next, w-3)
 		if g, ok := a.Tightest(); ok {
 			lines = append(lines, "  "+bar(st, g.Percent, g.Tone, w-4))
 		}
@@ -205,6 +209,9 @@ func renderAccount(st styles, a view.Account, w int, showInfo bool) string {
 		meta += " · " + a.Plan
 	}
 	b = append(b, spread(title+"  "+st.dim.Render(trunc(meta, w-lipgloss.Width(a.AccountID)-lipgloss.Width(a.Badge)-6)), st.toned(a.Tone).Render(a.Badge), w))
+	if line := resetLine(st, a.Resets); line != "" {
+		b = append(b, line)
+	}
 	if a.Message != "" {
 		b = append(b, st.sub.Render(wrap(a.Message, w)))
 	}
@@ -245,6 +252,22 @@ func renderAccount(st styles, a view.Account, w int, showInfo bool) string {
 		}
 	}
 	return strings.Join(b, "\n")
+}
+
+// resetChip renders "5h ↻ 1h 58m", warning-coloured when under an hour.
+func resetChip(st styles, r view.Reset) string {
+	if r.Urgent {
+		return st.tone[view.ToneWarn].Render(r.Label + " ↻ " + r.In)
+	}
+	return st.sub.Render(r.Label) + st.dim.Render(" ↻ "+r.In)
+}
+
+func resetLine(st styles, resets []view.Reset) string {
+	parts := make([]string, 0, len(resets))
+	for _, r := range resets {
+		parts = append(parts, resetChip(st, r))
+	}
+	return strings.Join(parts, st.dim.Render("  ·  "))
 }
 
 // row renders "label ··· [share] value note" on one line.

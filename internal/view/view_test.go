@@ -108,3 +108,28 @@ func hasSection(a Account, title string) bool {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+func TestResetsAreShortLabelledSortedAndDeduped(t *testing.T) {
+	s := claudeSnap()
+	s.Resets = map[string]time.Time{
+		"usage_five_hour":   now.Add(2 * time.Hour),
+		"billing_cycle_end": now.Add(9 * 24 * time.Hour),
+		"plan_percent_used": now.Add(9 * 24 * time.Hour), // same cycle, another key
+		"billing_block":     now.Add(30 * time.Minute),
+	}
+	a := Build(s, Options{Now: now})
+	var got []string
+	for _, r := range a.Resets {
+		got = append(got, r.Label+" "+r.In)
+	}
+	want := "5h 30m,5h 2h 0m,30d 9d 0h"
+	if strings.Join(got, ",") != want {
+		t.Errorf("resets = %v, want %s", got, want)
+	}
+	if !a.Resets[0].Urgent {
+		t.Errorf("30m reset should be urgent")
+	}
+	if a.NextReset().In != "30m" {
+		t.Errorf("next reset = %+v", a.NextReset())
+	}
+}

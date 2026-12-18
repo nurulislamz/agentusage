@@ -16,7 +16,7 @@
       {{range .Items}}<button type="button" class="item{{if .Active}} selected{{end}}" hx-get="partial/app?account={{urlquery .Key}}">
         <span class="item-head"><span class="name">{{.AccountID}}</span><span class="pill {{.Tone}}">{{.Badge}}</span></span>
         {{with .Tightest}}<span class="bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span>{{end}}
-        <span class="item-sub">{{.Summary}}</span>
+        <span class="item-sub"><span class="item-summary">{{.Summary}}</span>{{with .NextReset}}<span class="item-reset{{if .Urgent}} urgent{{end}}" title="{{.Title}}"><b>{{.Label}}</b> ↻ {{.In}}</span>{{end}}</span>
       </button>{{end}}
       {{else}}{{template "no-match" .}}{{end}}
     </nav>
@@ -64,6 +64,7 @@
     <span class="pill {{.Tone}}">{{.Badge}}</span>
     <button type="button" class="icon-btn" hx-get="partial/app?refresh=1&amp;focus={{urlquery .AccountID}}&amp;account={{urlquery .Key}}" hx-target="#app" hx-swap="outerHTML" title="Refresh (r)" aria-label="Refresh {{.AccountID}}">{{template "icon-refresh"}}</button>
   </div>
+  {{template "reset-chips" .Resets}}
   {{with .Message}}<p class="message">{{.}}</p>{{end}}
 
   {{if .Gauges}}<section class="card">
@@ -102,22 +103,39 @@
 
 {{define "card-open"}}hx-get="inspect?account={{urlquery .Key}}" hx-target="#inspect-content" hx-swap="innerHTML" aria-label="Open {{.AccountID}}"{{end}}
 
-{{define "card-head"}}<div class="card-head"><div class="avatar sm" aria-hidden="true">{{initials .ProviderName}}</div><div class="card-id"><div class="name">{{.AccountID}}</div><div class="dim small">{{.ProviderName}}{{with .Plan}} · {{.}}{{end}}</div></div><span class="pill {{.Tone}}">{{.Badge}}</span></div>{{end}}
+{{define "card-head"}}<div class="card-head"><div class="avatar sm" aria-hidden="true">{{initials .ProviderName}}</div><div class="card-id"><div class="name">{{.AccountID}}</div><div class="dim small">{{.ProviderName}}{{with .Plan}} · {{.}}{{end}}</div></div><span class="pill {{.Tone}}">{{.Badge}}</span></div>{{template "reset-chips" .Resets}}{{end}}
 
 {{define "lin-gauge"}}<div class="gauge"><div class="gauge-head"><span>{{.Label}}</span><span class="{{.Tone}}">{{.Caption}}</span></div><div class="bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></div>{{with .ResetIn}}<div class="dim small">resets in {{.}}</div>{{end}}</div>{{end}}
 
 {{define "mini-rows"}}{{with first . 3}}<table class="mini">{{range .}}<tr><th scope="row">{{.Label}}</th><td class="{{.Tone}}">{{.Value}}</td></tr>{{end}}</table>{{end}}{{end}}
 
-{{define "matrix"}}<table class="matrix" role="grid">
-  <thead><tr><th>Account</th><th>Status</th><th>Quota</th><th>Summary</th><th>Updated</th></tr></thead>
-  <tbody>{{range .Items}}<tr class="matrix-row{{if .Active}} selected{{end}}" {{template "card-open" .}} tabindex="0">
-    <td><div class="name">{{.AccountID}}</div><div class="dim small">{{.ProviderName}}</div></td>
-    <td><span class="pill {{.Tone}}">{{.Badge}}</span></td>
-    <td class="matrix-gauges">{{range .Gauges}}<span class="cell" title="{{.Label}}{{with .ResetIn}} · resets in {{.}}{{end}}"><span class="dim">{{.Label}}</span><span class="bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span><span class="{{.Tone}}">{{pctText .Percent}}%</span></span>{{else}}<span class="dim">—</span>{{end}}</td>
-    <td class="matrix-sum">{{.Summary}}</td>
-    <td class="dim small">{{ago .UpdatedAt}}</td>
-  </tr>{{end}}</tbody>
-</table>{{end}}
+{{define "matrix"}}<div class="matrix-container" role="grid" aria-label="{{.Layout.Hint}}">
+{{range $i, $g := .Groups}}<section class="provider-group-box">
+  <header class="provider-group-header">
+    <div class="provider-group-title"><span class="provider-indicator" aria-hidden="true"></span><span class="provider-name">{{$g.ProviderName}}</span><span class="provider-count">{{len $g.Items}} {{if eq (len $g.Items) 1}}AGENT{{else}}AGENTS{{end}}</span></div>
+    <span class="pill {{$g.Rollup}}">{{$g.RollupLabel}}</span>
+  </header>
+  <div class="matrix-table-wrap">
+    <table class="matrix-table">
+      <colgroup><col style="width:22%"><col style="width:11%"><col style="width:17%"><col style="width:17%"><col style="width:17%"><col style="width:12%">{{if $.HasTrend}}<col style="width:90px">{{end}}<col style="width:32px"></colgroup>
+      {{if eq $i 0}}<thead><tr><th scope="col">Account</th><th scope="col">Status</th><th scope="col">Quota 1</th><th scope="col">Quota 2</th><th scope="col">Quota 3</th><th scope="col">Next reset</th>{{if $.HasTrend}}<th scope="col">Trend</th>{{end}}<th scope="col" aria-label="Expand"></th></tr></thead>{{end}}
+      <tbody>{{range $g.Items}}
+        <tr class="matrix-row{{if .Active}} selected{{end}}{{if .Expanded}} expanded{{end}}" tabindex="0" hx-get="partial/app?account={{urlquery .Key}}&amp;expand={{urlquery .Key}}" hx-target="#app" hx-swap="outerHTML">
+          <td><div class="matrix-app-title">{{.AccountID}}</div>{{with .Plan}}<div class="matrix-sub">{{.}}</div>{{end}}</td>
+          <td><span class="pill {{.Tone}}">{{.Badge}}</span></td>
+          {{range .QuotaCells}}<td>{{with .}}<div class="matrix-metric"><span class="matrix-metric-lab">{{.Label}}</span><span class="matrix-metric-bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span><span class="matrix-metric-val {{.Tone}}">{{.Caption}}</span>{{with .ResetIn}}<span class="matrix-cell-reset" title="Resets in {{.}}">↻ {{.}}</span>{{end}}</div>{{else}}<span class="dim">—</span>{{end}}</td>{{end}}
+          <td>{{with .NextReset}}<span class="matrix-reset{{if .Urgent}} urgent{{end}}" title="{{.Title}} · {{.At.Local.Format "Jan 2 15:04"}}"><b>{{.Label}}</b> {{.In}}</span>{{else}}<span class="dim">—</span>{{end}}</td>
+          {{if $.HasTrend}}<td>{{with .Trend}}<div class="matrix-trend">{{spark .Points}}</div>{{else}}<span class="dim">—</span>{{end}}</td>{{end}}
+          <td><span class="matrix-toggle" aria-hidden="true">{{if .Expanded}}▾{{else}}▸{{end}}</span></td>
+        </tr>
+        {{if .Expanded}}<tr class="matrix-drawer-row"><td colspan="{{if $.HasTrend}}8{{else}}7{{end}}"><div class="matrix-drawer">{{template "account" .Account}}</div></td></tr>{{end}}
+      {{end}}</tbody>
+    </table>
+  </div>
+</section>{{end}}
+</div>{{end}}
+
+{{define "reset-chips"}}{{if .}}<div class="resets" aria-label="Upcoming resets">{{range .}}<span class="reset-chip{{if .Urgent}} urgent{{end}}" title="{{.Title}} resets {{.At.Local.Format "Mon Jan 2 15:04"}}"><b>{{.Label}}</b> ↻ {{.In}}</span>{{end}}</div>{{end}}{{end}}
 
 {{define "bento"}}<div class="grid grid-bento">{{range .Items}}<button type="button" class="card tile{{if .Active}} selected{{end}}" {{template "card-open" .}}>
   {{template "card-head" .}}
