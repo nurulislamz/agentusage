@@ -209,14 +209,12 @@ button.agent, .bento-tile { font: inherit; color: inherit; cursor: pointer; widt
 /* Strips */
 .strip-card { display: grid !important; grid-template-columns: minmax(200px, 260px) 1fr 140px; align-items: center; gap: var(--space-4); }
 .strip-gauges { display: flex; flex-direction: column; gap: var(--space-2); }
-.strip-metric { display: grid; grid-template-columns: minmax(120px, 180px) 1fr 70px; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }
 .strip-lab { color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
 .strip-track { position: relative; height: 18px; border-radius: var(--radius-pill); background: var(--tint-fill); overflow: hidden; }
 .strip-track i { display: block; height: 100%; border-radius: var(--radius-pill); background: var(--success); }
 .strip-track i.warn { background: var(--warn); } .strip-track i.crit { background: var(--crit); }
 .strip-track em { position: absolute; inset: 0; display: grid; place-items: center; font-style: normal; font-size: var(--text-cap); font-weight: 600; color: var(--fg); }
 .strip-reset { color: var(--muted); white-space: nowrap; text-align: right; }
-.strip-metric.crit .strip-lab, .strip-metric.crit .strip-reset { color: var(--crit); font-weight: 600; }
 .strip-trend { display: flex; justify-content: flex-end; }
 
 /* Bento */
@@ -226,7 +224,6 @@ button.agent, .bento-tile { font: inherit; color: inherit; cursor: pointer; widt
 .bento-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (min-width: 768px) {
   .bento-tile.bento-wide { grid-column: span 2; }
-  .bento-tile.bento-wide .bento-tile-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-3) var(--space-4); }
 }
 .bento-tile.bento-compact { padding: var(--space-3) var(--space-4); }
 .bento-tile-body { display: flex; flex-direction: column; gap: var(--space-3); }
@@ -259,8 +256,6 @@ button.agent, .bento-tile { font: inherit; color: inherit; cursor: pointer; widt
 .matrix-app-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .matrix-sub { font-size: 11px; color: var(--dim); }
 .matrix-quotas { display: flex; flex-direction: column; gap: 6px; }
-.matrix-metric { display: grid; grid-template-columns: minmax(130px, 1.3fr) minmax(60px, 1fr) minmax(64px, auto) 64px; align-items: center; gap: 10px; }
-.matrix-metric .q-title { font-size: 11.5px; font-weight: 500; }
 .matrix-metric-bar { height: 5px; border-radius: 999px; background: var(--border); overflow: hidden; }
 .matrix-metric-bar i { display: block; height: 100%; border-radius: inherit; background: var(--ok); }
 .matrix-metric-bar i.warn { background: var(--warn); } .matrix-metric-bar i.crit { background: var(--crit); }
@@ -274,6 +269,19 @@ button.agent, .bento-tile { font: inherit; color: inherit; cursor: pointer; widt
 .matrix-drawer-row td { background: color-mix(in srgb, var(--fg) 3%, transparent); padding: 0; }
 .matrix-drawer { padding: 18px 20px; }
 .matrix-drawer .back { display: none !important; }
+
+/* Quota pools: one row per pool (e.g. Gemini, Claude/Opus), windows side by side */
+.pool-row { display: grid; grid-template-columns: minmax(90px, 130px) 1fr; align-items: center; gap: 10px; }
+.pool-name { font-size: 11.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pool-cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
+.pool-cell { display: grid; grid-template-columns: auto minmax(40px, 1fr) auto; align-items: center; gap: 6px; min-width: 0; }
+.pool-cell .matrix-cell-reset { grid-column: 2 / -1; justify-self: end; margin-top: -2px; }
+.pool-cell .matrix-metric-val, .pool-cell .q-vals { white-space: nowrap; font-size: 11px; font-weight: 700; }
+.pool-cell .bento-quota-bar { height: 6px; }
+.bento-tile-body .pool-row { grid-template-columns: minmax(70px, 100px) 1fr; }
+.strip-pool { display: grid; grid-template-columns: minmax(100px, 150px) 1fr; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }
+.strip-pool-cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 6px 16px; }
+.strip-cell { display: grid; grid-template-columns: auto 1fr 64px; align-items: center; gap: 8px; }
 
 /* Reset chips: every upcoming reset at a glance */
 .resets { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
@@ -306,8 +314,7 @@ button.agent, .bento-tile { font: inherit; color: inherit; cursor: pointer; widt
   .board { padding: 12px; }
   .strip-card { grid-template-columns: 1fr; gap: 10px; }
   .board-bars, .board-dials { grid-template-columns: minmax(0, 1fr); }
-  .matrix-metric { grid-template-columns: 1fr auto; }
-  .matrix-metric-bar, .matrix-cell-reset { display: none; }
+    .pool-row { grid-template-columns: 1fr; gap: 4px; }
   .matrix-table colgroup { display: none; }
   .matrix-table { table-layout: auto; }
   .matrix-table th:nth-child(4), .matrix-table th:nth-child(5), .matrix-row td:nth-child(4), .matrix-row td:nth-child(5) { display: none; }
