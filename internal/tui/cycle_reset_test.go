@@ -95,11 +95,6 @@ func TestFormatCycleResetSchedule_CommandCodeMonthlyAndWeekly(t *testing.T) {
 	if !strings.Contains(got, "Monthly resets in") || !strings.Contains(got, "Weekly resets in") {
 		t.Fatalf("schedule = %q, want monthly and weekly duration labels", got)
 	}
-
-	compact := formatCycleResetScheduleCompact(snap, now)
-	if !strings.HasPrefix(compact, "Resets in ") || !strings.Contains(compact, " · ") {
-		t.Fatalf("compact = %q, want combined duration reset line", compact)
-	}
 }
 
 func TestFormatCycleResetSchedule_ImminentCountdown(t *testing.T) {

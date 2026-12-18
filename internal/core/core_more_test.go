@@ -11,25 +11,13 @@ func TestStructuredLogger_Methods(t *testing.T) {
 	// 1. Nil logger safety
 	var nilLogger *StructuredLogger
 	nilLogger.Infof("event", "msg %s", "arg")
-	nilLogger.Warnf("event", "msg %s", "arg")
 
 	// 2. Default logger (always true)
 	logger := NewLogger("test-component")
 	logger.Infof("test_event", "hello %s", "world")
 	logger.Infof("empty_format", "")
-	logger.Warnf("warn_event", "warning %d", 42)
 
-	// 3. WithVerbose
-	verboseFalse := logger.WithVerbose(func() bool { return false })
-	verboseFalse.Infof("silent_event", "should not log")
-
-	verboseTrue := logger.WithVerbose(func() bool { return true })
-	verboseTrue.Infof("loud_event", "should log")
-
-	verboseNil := logger.WithVerbose(nil)
-	verboseNil.Infof("default_event", "should log")
-
-	// 4. Test with observability enabled
+	// 3. Test with observability enabled
 	observability.ResetForTesting()
 	defer observability.ResetForTesting()
 
@@ -41,7 +29,6 @@ func TestStructuredLogger_Methods(t *testing.T) {
 	})
 
 	logger.Infof("otel_event", "hello otel %s", "world")
-	logger.Warnf("otel_warn", "warning otel %d", 99)
 	logger.Infof("empty_msg", "")
 }
 

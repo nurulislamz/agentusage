@@ -248,22 +248,3 @@ func formatCycleResetScheduleSidebar(snap core.UsageSnapshot, now time.Time) str
 func SidebarResetHint(snap core.UsageSnapshot, now time.Time) string {
 	return formatCycleResetScheduleSidebar(snap, now)
 }
-
-// formatCycleResetScheduleCompact renders all cycle resets on one line.
-func formatCycleResetScheduleCompact(snap core.UsageSnapshot, now time.Time) string {
-	entries := collectCycleResetEntries(snap, now)
-	if len(entries) == 0 {
-		return ""
-	}
-
-	parts := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if dur := formatCycleResetDuration(e.at.Sub(now)); dur != "" {
-			parts = append(parts, dur)
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return "Resets in " + strings.Join(parts, " · ")
-}
