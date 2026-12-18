@@ -114,8 +114,7 @@ func parseTelemetryConversationFileFrom(path string, byteOffset int64) ([]shared
 		return nil, byteOffset, err
 	}
 
-	seenUsage := make(map[string]bool)
-	seenTools := make(map[string]bool)
+	dedup := newConversationDedup()
 	var out []shared.TelemetryEvent
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 256*1024), 10*1024*1024)
@@ -151,110 +150,7 @@ func parseTelemetryConversationFileFrom(path string, byteOffset int64) ([]shared
 			sourcePath: path,
 			content:    entry.Message.Content,
 		}
-		if record.model == "" {
-			record.model = "unknown"
-		}
-		if record.usage == nil {
-			continue
-		}
-
-		usageKey := conversationUsageDedupKey(record)
-		if usageKey != "" && seenUsage[usageKey] {
-			continue
-		}
-		if usageKey != "" {
-			seenUsage[usageKey] = true
-		}
-
-		model := strings.TrimSpace(record.model)
-		if model == "" {
-			model = "unknown"
-		}
-		usage := record.usage
-		totalTokens := conversationTotalTokens(usage)
-		cost := estimateCost(model, usage)
-
-		turnID := core.FirstNonEmpty(record.requestID, record.messageID)
-		if turnID == "" {
-			turnID = fmt.Sprintf("%s:%d", strings.TrimSpace(record.sessionID), record.lineNumber)
-		}
-		messageID := strings.TrimSpace(record.messageID)
-		if messageID == "" {
-			messageID = turnID
-		}
-
-		out = append(out, shared.TelemetryEvent{
-			SchemaVersion: "claude_jsonl_v1",
-			Channel:       shared.TelemetryChannelJSONL,
-			OccurredAt:    ts,
-			AccountID:     "claude-code",
-			WorkspaceID:   shared.SanitizeWorkspace(record.cwd),
-			SessionID:     strings.TrimSpace(record.sessionID),
-			TurnID:        turnID,
-			MessageID:     messageID,
-			ProviderID:    "anthropic",
-			AgentName:     "claude_code",
-			EventType:     shared.TelemetryEventTypeMessageUsage,
-			ModelRaw:      model,
-			TokenUsage: core.TokenUsage{
-				InputTokens:      core.Int64Ptr(int64(usage.InputTokens)),
-				OutputTokens:     core.Int64Ptr(int64(usage.OutputTokens)),
-				ReasoningTokens:  core.Int64Ptr(int64(usage.ReasoningTokens)),
-				CacheReadTokens:  core.Int64Ptr(int64(usage.CacheReadInputTokens)),
-				CacheWriteTokens: core.Int64Ptr(int64(usage.CacheCreationInputTokens)),
-				TotalTokens:      core.Int64Ptr(totalTokens),
-				CostUSD:          core.Float64Ptr(cost),
-			},
-			Status: shared.TelemetryStatusOK,
-			Payload: map[string]any{
-				"file": path,
-			},
-		})
-
-		for idx, part := range record.content {
-			if part.Type != "tool_use" {
-				continue
-			}
-			toolKey := conversationToolDedupKey(record, idx, part)
-			if toolKey != "" && seenTools[toolKey] {
-				continue
-			}
-			if toolKey != "" {
-				seenTools[toolKey] = true
-			}
-			toolName := strings.ToLower(strings.TrimSpace(part.Name))
-			if toolName == "" {
-				toolName = "unknown"
-			}
-			toolFilePath := ""
-			if paths := shared.ExtractFilePathsFromPayload(part.Input); len(paths) > 0 {
-				toolFilePath = paths[0]
-			}
-			out = append(out, shared.TelemetryEvent{
-				SchemaVersion: "claude_jsonl_v1",
-				Channel:       shared.TelemetryChannelJSONL,
-				OccurredAt:    ts,
-				AccountID:     "claude-code",
-				WorkspaceID:   shared.SanitizeWorkspace(record.cwd),
-				SessionID:     strings.TrimSpace(record.sessionID),
-				TurnID:        turnID,
-				MessageID:     messageID,
-				ToolCallID:    strings.TrimSpace(part.ID),
-				ProviderID:    "anthropic",
-				AgentName:     "claude_code",
-				EventType:     shared.TelemetryEventTypeToolUsage,
-				ModelRaw:      model,
-				TokenUsage: core.TokenUsage{
-					Requests: core.Int64Ptr(1),
-				},
-				ToolName: toolName,
-				Status:   shared.TelemetryStatusOK,
-				Payload: map[string]any{
-					"source_file": path,
-					"file":        toolFilePath,
-				},
-			})
-		}
+		out = dedup.appendRecordEvents(out, record, path, false)
 	}
 
 	// Calculate final position.
@@ -268,122 +164,103 @@ func parseTelemetryConversationFileFrom(path string, byteOffset int64) ([]shared
 // ParseTelemetryConversationFile parses a Claude Code conversation JSONL file
 // and emits message/tool telemetry events.
 func ParseTelemetryConversationFile(path string) ([]shared.TelemetryEvent, error) {
-	seenUsage := make(map[string]bool)
-	seenTools := make(map[string]bool)
+	dedup := newConversationDedup()
 	var out []shared.TelemetryEvent
-	records := parseConversationRecords(path)
-	for _, record := range records {
-		if record.usage == nil {
-			continue
-		}
-
-		usageKey := conversationUsageDedupKey(record)
-		if usageKey != "" && seenUsage[usageKey] {
-			continue
-		}
-		if usageKey != "" {
-			seenUsage[usageKey] = true
-		}
-
-		ts := record.timestamp
-		model := strings.TrimSpace(record.model)
-		if model == "" {
-			model = "unknown"
-		}
-
-		usage := record.usage
-		totalTokens := conversationTotalTokens(usage)
-		cost := estimateCost(model, usage)
-
-		turnID := core.FirstNonEmpty(record.requestID, record.messageID)
-		if turnID == "" {
-			turnID = fmt.Sprintf("%s:%d", strings.TrimSpace(record.sessionID), record.lineNumber)
-		}
-		messageID := strings.TrimSpace(record.messageID)
-		if messageID == "" {
-			messageID = turnID
-		}
-
-		out = append(out, shared.TelemetryEvent{
-			SchemaVersion: "claude_jsonl_v1",
-			Channel:       shared.TelemetryChannelJSONL,
-			OccurredAt:    ts,
-			AccountID:     "claude-code",
-			WorkspaceID:   shared.SanitizeWorkspace(record.cwd),
-			SessionID:     strings.TrimSpace(record.sessionID),
-			TurnID:        turnID,
-			MessageID:     messageID,
-			ProviderID:    "anthropic",
-			AgentName:     "claude_code",
-			EventType:     shared.TelemetryEventTypeMessageUsage,
-			ModelRaw:      model,
-			TokenUsage: core.TokenUsage{
-				InputTokens:      core.Int64Ptr(int64(usage.InputTokens)),
-				OutputTokens:     core.Int64Ptr(int64(usage.OutputTokens)),
-				ReasoningTokens:  core.Int64Ptr(int64(usage.ReasoningTokens)),
-				CacheReadTokens:  core.Int64Ptr(int64(usage.CacheReadInputTokens)),
-				CacheWriteTokens: core.Int64Ptr(int64(usage.CacheCreationInputTokens)),
-				TotalTokens:      core.Int64Ptr(totalTokens),
-				CostUSD:          core.Float64Ptr(cost),
-			},
-			Status: shared.TelemetryStatusOK,
-			Payload: map[string]any{
-				"file": path,
-				"line": record.lineNumber,
-			},
-		})
-
-		for idx, part := range record.content {
-			if part.Type != "tool_use" {
-				continue
-			}
-			toolKey := conversationToolDedupKey(record, idx, part)
-			if toolKey != "" && seenTools[toolKey] {
-				continue
-			}
-			if toolKey != "" {
-				seenTools[toolKey] = true
-			}
-
-			toolName := strings.ToLower(strings.TrimSpace(part.Name))
-			if toolName == "" {
-				toolName = "unknown"
-			}
-
-			// Extract tool's target file path from input for language inference.
-			toolFilePath := ""
-			if paths := shared.ExtractFilePathsFromPayload(part.Input); len(paths) > 0 {
-				toolFilePath = paths[0]
-			}
-
-			out = append(out, shared.TelemetryEvent{
-				SchemaVersion: "claude_jsonl_v1",
-				Channel:       shared.TelemetryChannelJSONL,
-				OccurredAt:    ts,
-				AccountID:     "claude-code",
-				WorkspaceID:   shared.SanitizeWorkspace(record.cwd),
-				SessionID:     strings.TrimSpace(record.sessionID),
-				TurnID:        turnID,
-				MessageID:     messageID,
-				ToolCallID:    strings.TrimSpace(part.ID),
-				ProviderID:    "anthropic",
-				AgentName:     "claude_code",
-				EventType:     shared.TelemetryEventTypeToolUsage,
-				ModelRaw:      model,
-				TokenUsage: core.TokenUsage{
-					Requests: core.Int64Ptr(1),
-				},
-				ToolName: toolName,
-				Status:   shared.TelemetryStatusOK,
-				Payload: map[string]any{
-					"source_file": path,
-					"line":        record.lineNumber,
-					"file":        toolFilePath,
-				},
-			})
-		}
+	for _, record := range parseConversationRecords(path) {
+		out = dedup.appendRecordEvents(out, record, path, true)
 	}
 	return out, nil
+}
+
+// conversationDedup drops repeated usage/tool records (Claude Code rewrites
+// the same assistant message across streamed JSONL lines).
+type conversationDedup struct {
+	usage map[string]bool
+	tools map[string]bool
+}
+
+func newConversationDedup() *conversationDedup {
+	return &conversationDedup{usage: map[string]bool{}, tools: map[string]bool{}}
+}
+
+// firstSeen records key and reports whether it is new; empty keys always pass.
+func firstSeen(seen map[string]bool, key string) bool {
+	if key == "" {
+		return true
+	}
+	if seen[key] {
+		return false
+	}
+	seen[key] = true
+	return true
+}
+
+// appendRecordEvents appends the message-usage event and one tool event per
+// tool_use part of record. withLine adds the source line number to payloads.
+func (d *conversationDedup) appendRecordEvents(out []shared.TelemetryEvent, record conversationRecord, path string, withLine bool) []shared.TelemetryEvent {
+	if record.usage == nil || !firstSeen(d.usage, conversationUsageDedupKey(record)) {
+		return out
+	}
+	model := core.FirstNonEmpty(strings.TrimSpace(record.model), "unknown")
+	usage := record.usage
+	sessionID := strings.TrimSpace(record.sessionID)
+	turnID := core.FirstNonEmpty(record.requestID, record.messageID)
+	if turnID == "" {
+		turnID = fmt.Sprintf("%s:%d", sessionID, record.lineNumber)
+	}
+	messageID := core.FirstNonEmpty(strings.TrimSpace(record.messageID), turnID)
+	base := shared.TelemetryEvent{
+		SchemaVersion: "claude_jsonl_v1",
+		Channel:       shared.TelemetryChannelJSONL,
+		OccurredAt:    record.timestamp,
+		AccountID:     "claude-code",
+		WorkspaceID:   shared.SanitizeWorkspace(record.cwd),
+		SessionID:     sessionID,
+		TurnID:        turnID,
+		MessageID:     messageID,
+		ProviderID:    "anthropic",
+		AgentName:     "claude_code",
+		ModelRaw:      model,
+		Status:        shared.TelemetryStatusOK,
+	}
+
+	msg := base
+	msg.EventType = shared.TelemetryEventTypeMessageUsage
+	msg.TokenUsage = core.TokenUsage{
+		InputTokens:      core.Int64Ptr(int64(usage.InputTokens)),
+		OutputTokens:     core.Int64Ptr(int64(usage.OutputTokens)),
+		ReasoningTokens:  core.Int64Ptr(int64(usage.ReasoningTokens)),
+		CacheReadTokens:  core.Int64Ptr(int64(usage.CacheReadInputTokens)),
+		CacheWriteTokens: core.Int64Ptr(int64(usage.CacheCreationInputTokens)),
+		TotalTokens:      core.Int64Ptr(conversationTotalTokens(usage)),
+		CostUSD:          core.Float64Ptr(estimateCost(model, usage)),
+	}
+	msg.Payload = map[string]any{"file": path}
+	if withLine {
+		msg.Payload["line"] = record.lineNumber
+	}
+	out = append(out, msg)
+
+	for idx, part := range record.content {
+		if part.Type != "tool_use" || !firstSeen(d.tools, conversationToolDedupKey(record, idx, part)) {
+			continue
+		}
+		toolFilePath := ""
+		if paths := shared.ExtractFilePathsFromPayload(part.Input); len(paths) > 0 {
+			toolFilePath = paths[0]
+		}
+		tool := base
+		tool.EventType = shared.TelemetryEventTypeToolUsage
+		tool.ToolCallID = strings.TrimSpace(part.ID)
+		tool.ToolName = core.FirstNonEmpty(strings.ToLower(strings.TrimSpace(part.Name)), "unknown")
+		tool.TokenUsage = core.TokenUsage{Requests: core.Int64Ptr(1)}
+		tool.Payload = map[string]any{"source_file": path, "file": toolFilePath}
+		if withLine {
+			tool.Payload["line"] = record.lineNumber
+		}
+		out = append(out, tool)
+	}
+	return out
 }
 
 // ParseTelemetryHookPayload parses Claude Code hook stdin payloads.
