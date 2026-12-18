@@ -7,7 +7,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
 	"github.com/nurulislamz/agentusage/internal/export"
-	"github.com/nurulislamz/agentusage/internal/tui"
 )
 
 func (c *collector) fetchSnapshots(ctx context.Context, refresh bool, accountID string) ([]core.UsageSnapshot, string, error) {
@@ -20,7 +19,6 @@ func (c *collector) fetchSnapshots(ctx context.Context, refresh bool, accountID 
 
 	cfg := configOrDefault(c.opts)
 	tw := core.ParseTimeWindow(cfg.Data.TimeWindow)
-	projector := tui.NewWebProjectorFromConfig(cfg)
 
 	if c.source != export.SourceDirect && c.rt != nil {
 		var frame daemon.SnapshotFrame
@@ -37,7 +35,7 @@ func (c *collector) fetchSnapshots(ctx context.Context, refresh bool, accountID 
 			if c.enrich != nil {
 				c.enrich(ctx, frame.Snapshots, accountID)
 			}
-			return projector.OrderSnapshots(frame.Snapshots), "daemon", nil
+			return snapshotList(frame.Snapshots), "daemon", nil
 		}
 	}
 
@@ -45,9 +43,24 @@ func (c *collector) fetchSnapshots(ctx context.Context, refresh bool, accountID 
 	if err != nil {
 		return nil, "", fmt.Errorf("serve: collecting snapshots: %w", err)
 	}
-	snapMap := tui.SnapshotsToMap(snaps)
+	snapMap := make(map[string]core.UsageSnapshot, len(snaps))
+	for _, s := range snaps {
+		if s.AccountID != "" {
+			snapMap[s.AccountID] = s
+		}
+	}
 	if c.enrich != nil {
 		c.enrich(ctx, snapMap, accountID)
 	}
-	return projector.OrderSnapshots(snapMap), string(resolved), nil
+	return snapshotList(snapMap), string(resolved), nil
+}
+
+// snapshotList flattens a snapshot map in account-ID order; display order is
+// applied later by view.Visible.
+func snapshotList(m map[string]core.UsageSnapshot) []core.UsageSnapshot {
+	out := make([]core.UsageSnapshot, 0, len(m))
+	for _, id := range core.SortedStringKeys(m) {
+		out = append(out, m[id])
+	}
+	return out
 }

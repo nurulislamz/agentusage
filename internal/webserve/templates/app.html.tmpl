@@ -1,77 +1,96 @@
-{{define "app"}}<div id="app" class="shell layout-{{.Layout.ID}}{{if eq .MobileView "detail"}} mobile-view-detail{{else}} mobile-view-roster{{end}}" data-layout="{{.Layout.ID}}"{{if and (not .HasData) (not .Filtered)}} hidden{{end}} hx-get="partial/app?layout={{.Layout.ID}}" hx-include="#filter-input" hx-trigger="every {{.RefreshSeconds}}s" hx-target="#app" hx-swap="outerHTML" hx-indicator="#fetching-detail">
-  <header class="header top-nav">
-    <div id="header" class="header-main">
-      <div class="brand-group">
-        <span class="logo" aria-hidden="true">{{template "apple-logo"}}</span>
-        <span class="brand"><span class="brand-title"><span class="brand-agent">agent</span><span class="brand-usage">Usage</span></span> <span class="brand-studio">{{if .Env.ThemeTokens.Name}}{{.Env.ThemeTokens.Name}}{{else}}Ceramic Studio{{end}}</span></span>
-      </div>
-      <span id="fetching-header" class="fetching"><span class="spin" aria-hidden="true">⠋</span> <span class="fetching-text">Fetching...</span></span>
-      <span class="spacer"></span>
-      <div class="right-controls">
-        <div class="search-box{{if .Filtered}} has-query{{end}}" id="search-box" role="button" tabindex="0" aria-label="Filter providers (/)">
-          <span class="search-kbd">/</span>
-          <span class="search-text">{{if .Filtered}}{{.Filter}}{{else}}filter providers…{{end}}</span>
-          {{if .Filtered}}
-          <button type="button" class="btn-search-clear" id="btn-search-clear" title="Clear filter" aria-label="Clear filter">✕</button>
-          {{end}}
-        </div>
-        <span class="header-count">{{len .Views}} agents{{if .Stats.AtLimit}} · <span class="count-warn">{{.Stats.AtLimit}} at limit</span>{{end}}</span>
-      </div>
-    </div>
+{{define "app"}}<div id="app" class="shell mobile-{{.MobileView}}"{{if and (not .HasData) (not .Filtered)}} hidden{{end}} hx-get="partial/app" hx-include="#filter-input" hx-trigger="every {{.RefreshSeconds}}s" hx-target="#app" hx-swap="outerHTML">
+  <header class="top">
+    <span class="logo" aria-hidden="true">{{template "apple-logo"}}</span>
+    <span class="brand"><b>agent</b>Usage</span>
+    <span id="fetching" class="fetching htmx-indicator">refreshing…</span>
+    <span class="spacer"></span>
+    <button type="button" class="search{{if .Filtered}} has-query{{end}}" id="search-box" aria-label="Filter accounts (/)">
+      <kbd>/</kbd> <span class="search-text">{{if .Filtered}}{{.Filter}}{{else}}filter{{end}}</span>
+    </button>
+    {{if .Filtered}}<button type="button" class="icon-btn btn-search-clear" title="Clear filter" aria-label="Clear filter">✕</button>{{end}}
   </header>
-  <div class="hairline" aria-hidden="true"></div>
+
   <div class="body">
-    <nav id="nav" class="nav" hx-target="#app" hx-swap="outerHTML" aria-label="Account roster" hx-indicator="#fetching-detail"{{if ne .Layout.ID "split"}} hidden aria-hidden="true"{{end}}>{{if eq .Layout.ID "split"}}{{template "nav" .}}{{end}}</nav>
-    <div class="vsep" aria-hidden="true"{{if ne .Layout.ID "split"}} hidden{{end}}></div>
-    <main class="panel" aria-label="{{.Layout.Hint}}">
-      <div id="panel"><span id="fetching-detail" class="fetching"><span class="spin" aria-hidden="true">⠋</span> <span class="fetching-text">Fetching...</span></span>{{if .HasData}}<div class="stats-banner">
-        <div class="stat-box">
-          <div class="stat-lab">Fleet Health</div>
-          <div class="stat-val">{{.Stats.Health}} <span class="health-tag tag-{{.Stats.HealthTone}}">{{.Stats.HealthTag}}</span></div>
-          <div class="stat-note">{{.Stats.HealthNote}}</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-lab">Accounts At Limit</div>
-          <div class="stat-val">{{.Stats.AtLimit}} <span class="health-tag tag-{{.Stats.AtLimitTone}}">{{.Stats.AtLimitTag}}</span></div>
-          <div class="stat-note">{{.Stats.AtLimitNote}}</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-lab">Tightest Window</div>
-          <div class="stat-val mono">{{.Stats.Tightest}}</div>
-          <div class="stat-note">{{.Stats.TightestNote}}</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-lab">{{.Stats.HeadroomLabel}}</div>
-          <div class="stat-val mono">{{.Stats.Headroom}}</div>
-          <div class="stat-note">{{.Stats.HeadroomNote}}</div>
-        </div>
-      </div>{{end}}{{if not .HasData}}{{if .Filtered}}<div class="empty-filter-state">
-        <div class="empty-filter-icon" aria-hidden="true">⊘</div>
-        <div class="empty-filter-msg"><strong>No matches.</strong> No providers matching "{{.Filter}}"</div>
-        <button type="button" class="btn-clear-filter" id="btn-clear-filter" title="Clear filter query">Clear filter</button>
-      </div>{{else}}<p class="dim">No providers.</p>{{end}}{{end}}{{if eq .Layout.ID "split"}}{{with .Selected}}{{template "mobilebar" (cctx $ .)}}{{template "cockpit" (cctx $ .)}}{{end}}{{else if eq .Layout.ID "matrix"}}{{template "matrix" .}}{{else if eq .Layout.ID "bento"}}{{template "bento" .}}{{else}}{{template "board" .}}{{end}}</div>
+    <nav class="roster" aria-label="Accounts" hx-target="#app" hx-swap="outerHTML">
+      {{range .Groups}}<div class="group">{{.ProviderName}}</div>
+      {{range .Items}}<button type="button" class="item{{if .Active}} selected{{end}}" hx-get="partial/app?account={{urlquery .Key}}">
+        <span class="item-head"><span class="name">{{.AccountID}}</span><span class="pill {{.Tone}}">{{.Badge}}</span></span>
+        {{with .Tightest}}<span class="bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span>{{end}}
+        <span class="item-sub">{{.Summary}}</span>
+      </button>{{end}}
+      {{else}}{{if .Filtered}}<p class="dim pad">No accounts match “{{.Filter}}”. <button type="button" class="link btn-search-clear">Clear</button></p>{{end}}{{end}}
+    </nav>
+
+    <main class="detail" aria-live="polite">
+      {{with .Selected}}{{template "account" .}}{{end}}
     </main>
   </div>
-  <div class="hairline" aria-hidden="true"></div>
-  <footer class="footer"><div id="footer" class="footer-main" hx-indicator="#fetching-footer">{{template "footer" .}}</div></footer>
+
+  <footer class="bottom">
+    <span class="dim">{{.FleetNote}} · refresh {{.RefreshSeconds}}s</span>
+    <span class="spacer"></span>
+    <button type="button" class="btn" id="footer-btn-mode" hx-post="actions/usage-mode" title="Toggle used / remaining (u)">{{.UsageModeLabel}}</button>
+    <button type="button" class="btn" id="footer-btn-refresh-all" hx-get="partial/app?refresh=1" title="Refresh all (R)">refresh</button>
+    <button type="button" class="btn" id="footer-btn-providers" hx-get="partial/providers" hx-target="#providers-content" hx-swap="innerHTML" title="Providers (p)">providers</button>
+    <select class="btn" id="footer-theme-select" name="theme" aria-label="Theme" hx-post="actions/theme" hx-include="this" hx-trigger="change">{{$active := .Env.ThemeTokens.Name}}{{range .Env.AvailableThemes}}<option value="{{.}}"{{if eq . $active}} selected{{end}}>{{.}}</option>{{end}}</select>
+  </footer>
+
   <span hidden aria-hidden="true">
-    <button id="key-next" hx-get="partial/app?dir=next&amp;layout={{.Layout.ID}}" tabindex="-1"></button>
-    <button id="key-prev" hx-get="partial/app?dir=prev&amp;layout={{.Layout.ID}}" tabindex="-1"></button>
-    <button id="key-refresh" hx-get="partial/app?refresh=1&amp;layout={{.Layout.ID}}{{with .Selected}}&amp;focus={{urlquery .AccountID}}{{end}}" tabindex="-1"></button>
-    <button id="key-refresh-all" hx-get="partial/app?refresh=1&amp;layout={{.Layout.ID}}" tabindex="-1"></button>
-    <button id="key-mode" hx-post="actions/usage-mode" tabindex="-1"></button>
+    <button id="key-next" hx-get="partial/app?dir=next{{with .Selected}}&amp;account={{urlquery .Key}}{{end}}" tabindex="-1"></button>
+    <button id="key-prev" hx-get="partial/app?dir=prev{{with .Selected}}&amp;account={{urlquery .Key}}{{end}}" tabindex="-1"></button>
+    <button id="key-refresh" hx-get="partial/app?refresh=1{{with .Selected}}&amp;focus={{urlquery .AccountID}}{{end}}" tabindex="-1"></button>
     <button id="key-theme-fwd" hx-post="actions/theme" tabindex="-1"></button>
     <button id="key-theme-back" hx-post="actions/theme" hx-vals='{"direction":"backward"}' tabindex="-1"></button>
-    <button id="key-layout-cycle" hx-post="actions/layout" hx-vals='{"layout":"next"}' tabindex="-1"></button>
-    <button id="key-layout-main" hx-post="actions/layout" hx-vals='{"layout":"nextmain"}' tabindex="-1"></button>
-    <button id="key-view-roster" hx-post="actions/view" hx-vals='{"view":"roster"}' tabindex="-1"></button>
+    <button id="key-roster" hx-post="actions/view" hx-vals='{"view":"roster"}' tabindex="-1"></button>
   </span>
 </div>
 {{template "oob" .}}
 {{end}}
 
+{{define "account"}}<article class="account">
+  <div class="account-head">
+    <button type="button" class="icon-btn back" onclick="document.getElementById('key-roster').click()" aria-label="Back to accounts">‹</button>
+    <div class="avatar" aria-hidden="true">{{initials .ProviderName}}</div>
+    <div class="title">
+      <h1>{{.AccountID}}</h1>
+      <div class="dim">{{.ProviderName}}{{with .Plan}} · {{.}}{{end}}{{with ago .UpdatedAt}} · updated {{.}}{{end}}</div>
+    </div>
+    <span class="pill {{.Tone}}">{{.Badge}}</span>
+    <button type="button" class="icon-btn" hx-get="partial/app?refresh=1&amp;focus={{urlquery .AccountID}}&amp;account={{urlquery .Key}}" hx-target="#app" hx-swap="outerHTML" title="Refresh (r)" aria-label="Refresh {{.AccountID}}">{{template "icon-refresh"}}</button>
+  </div>
+  {{with .Message}}<p class="message">{{.}}</p>{{end}}
+
+  {{if .Gauges}}<section class="card">
+    <h2>Quota</h2>
+    {{range .Gauges}}<div class="gauge">
+      <div class="gauge-head"><span>{{.Label}}</span><span class="{{.Tone}}">{{.Caption}}</span></div>
+      <div class="bar big"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></div>
+      {{with .ResetIn}}<div class="dim small">resets in {{.}}</div>{{end}}
+    </div>{{end}}
+  </section>{{end}}
+
+  {{with .Trend}}<section class="card">
+    <h2>{{.Label}} <span class="dim">· {{.Total}}</span></h2>
+    {{spark .Points}}
+  </section>{{end}}
+
+  <div class="sections">
+  {{range .Sections}}<section class="card">
+    <h2>{{.Title}}</h2>
+    <table>{{range .Rows}}<tr>
+      <th scope="row">{{.Label}}{{if .Share}}<span class="share"><i style="width:{{sharePct .Share}}%"></i></span>{{end}}</th>
+      <td class="{{.Tone}}">{{.Value}}{{with .Note}} <span class="dim">{{.}}</span>{{end}}</td>
+    </tr>{{end}}</table>
+  </section>{{end}}
+  </div>
+
+  {{if .Info}}<details class="card">
+    <summary>Details</summary>
+    <table>{{range .Info}}<tr><th scope="row">{{.Label}}</th><td class="{{.Tone}} wrap">{{.Value}}</td></tr>{{end}}</table>
+  </details>{{end}}
+</article>{{end}}
+
 {{define "oob"}}<style id="theme-vars" hx-swap-oob="outerHTML">{{themeVars .Env.ThemeTokens}}</style>
-<meta id="meta-theme-color" hx-swap-oob="outerHTML" content="{{if .Env.ThemeTokens.Base}}{{.Env.ThemeTokens.Base}}{{else}}#f5f5f7{{end}}">
 <div id="splash" class="splash" hx-swap-oob="outerHTML" hidden></div>
-<div id="empty-state" class="empty" hx-swap-oob="outerHTML"{{if or .HasData .Filtered}} hidden{{end}}><div class="splash-emblem dim" aria-hidden="true">{{template "apple-logo-lg"}}</div><h2 id="empty-title">{{.EmptyTitle}}</h2><p id="empty-error" class="empty-error"{{if not .EmptyError}} hidden{{end}}>{{.EmptyError}}</p><p id="empty-hint">{{.EmptyHint}}</p></div>
-<div id="status-bar" class="status-bar{{if .StatusToast}} toast{{end}}" hx-swap-oob="outerHTML"{{if not .StatusText}} hidden{{end}}>{{.StatusText}}</div>{{end}}
+<div id="empty-state" class="empty" hx-swap-oob="outerHTML"{{if or .HasData .Filtered}} hidden{{end}}><h2>{{.EmptyTitle}}</h2><p id="empty-error" class="crit"{{if not .EmptyError}} hidden{{end}}>{{.EmptyError}}</p><p class="dim">{{.EmptyHint}}</p></div>
+<div id="status-bar" class="status-bar" hx-swap-oob="outerHTML"{{if not .StatusText}} hidden{{end}}>{{.StatusText}}</div>{{end}}

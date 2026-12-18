@@ -1,81 +1,22 @@
+// Package tui is the terminal dashboard: an account list on the left and the
+// selected account's detail on the right, rendered from the same view model
+// (internal/view) as the web dashboard.
 package tui
 
 import (
-	"context"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/nurulislamz/agentusage/internal/boxes"
+
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/integrations"
-	"github.com/samber/lo"
+	"github.com/nurulislamz/agentusage/internal/theme"
+	"github.com/nurulislamz/agentusage/internal/view"
 )
 
-type tickMsg time.Time
-
-// autoRefreshMsg triggers a periodic data re-fetch.
-type autoRefreshMsg time.Time
-
-// Adaptive tick intervals to reduce CPU/power when idle.
-const (
-	tickFast   = 150 * time.Millisecond // loading: spinner/shimmer animations
-	tickNormal = 500 * time.Millisecond // recently active: smooth animations
-	tickSlow   = 2 * time.Second        // data recently changed: minimal animation
-	// When fully idle, ticking stops entirely (no CPU wake-ups).
-
-	idleAfterInteraction = 5 * time.Second  // fast→normal→slow after no user input
-	idleAfterData        = 15 * time.Second // slow→paused after no data change
-
-	// defaultRefreshInterval matches the HTTP provider poll floor when config
-	// refresh_interval_seconds is unset.
-	defaultRefreshInterval = 30 * time.Second
-)
-
-func tickCmd() tea.Cmd {
-	return scheduleTickCmd(tickFast)
-}
-
-func scheduleTickCmd(interval time.Duration) tea.Cmd {
-	return tea.Tick(interval, func(t time.Time) tea.Msg {
-		return tickMsg(t)
-	})
-}
-
-func autoRefreshCmd(interval time.Duration) tea.Cmd {
-	if interval <= 0 {
-		interval = defaultRefreshInterval
-	}
-	return tea.Tick(interval, func(t time.Time) tea.Msg {
-		return autoRefreshMsg(t)
-	})
-}
-
-type screenTab int
-
-const (
-	screenDashboard screenTab = iota // tiles grid overview
-	screenAnalytics                  // spend analysis dashboard
-)
-
-var screenLabelByTab = map[screenTab]string{
-	screenDashboard: "Dashboard",
-	screenAnalytics: "Analytics",
-}
-
-type viewMode int
-
-const (
-	modeList   viewMode = iota // navigating the provider list (left panel focus)
-	modeDetail                 // scrolling the detail panel (right panel focus)
-)
-
-const (
-	minLeftWidth = 28
-	maxLeftWidth = 38
-)
-
+// SnapshotsMsg delivers a fresh frame of snapshots.
 type SnapshotsMsg struct {
 	Snapshots  map[string]core.UsageSnapshot
 	TimeWindow core.TimeWindow
@@ -83,7 +24,7 @@ type SnapshotsMsg struct {
 }
 
 // RefreshRequest scopes a manual refresh. An empty AccountID refreshes every
-// configured account; a non-empty AccountID refreshes one focused tile.
+// account.
 type RefreshRequest struct {
 	TimeWindow core.TimeWindow
 	AccountID  string
@@ -100,988 +41,273 @@ const (
 	DaemonError        DaemonStatus = "error"
 )
 
+// DaemonStatusMsg reports the telemetry daemon's state.
 type DaemonStatusMsg struct {
 	Status      DaemonStatus
 	Message     string
 	InstallHint string
 }
 
+// AppUpdateMsg announces a newer agentusage release.
 type AppUpdateMsg struct {
 	CurrentVersion string
 	LatestVersion  string
 	UpgradeHint    string
 }
 
-type daemonInstallResultMsg struct {
-	err error
-}
+type tickMsg time.Time
 
-// filterState is a reusable text filter for list views.
-type filterState struct {
-	text   string
-	active bool
-}
-
-// daemonState tracks daemon connection and app update status.
-type daemonState struct {
-	status      DaemonStatus
-	message     string
-	installing  bool
-	installDone bool // true after a successful install in this session
-
-	appUpdateCurrent string
-	appUpdateLatest  string
-	appUpdateHint    string
-}
-
-// settingsState tracks the settings modal state.
-type settingsState struct {
-	show              bool
-	tab               settingsModalTab
-	cursor            int
-	bodyOffset        int
-	themeCursor       int
-	viewCursor        int
-	sectionRowCursor  int
-	sectionSubTab     int // 0=tile sections, 1=detail sections
-	previewOffset     int
-	status            string
-	integrationStatus []integrations.Status
-
-	apiKeyEditing       bool
-	apiKeyInput         string
-	apiKeyEditAccountID string
-	apiKeyStatus        string // "validating...", "valid ✓", "invalid ✗", etc.
-
-	providerLinkPicker providerLinkPickerState
-	browserPicker      browserPickerState
-	boxes              boxesState
-	addAccount         addAccountModalState
-}
-
-type boxesState struct {
-	boxes       []boxes.AntigravityBox
-	cursor      int
-	loading     bool
-	status      string
-	creating    bool
-	createInput string
-	loggingIn   bool
-	loginTarget string
-}
-
-// providerLinkPickerState tracks the in-modal target picker for a telemetry
-// provider. When active, key input on the TELEM tab is routed to the picker
-// (up/down to choose, enter to apply, esc to cancel).
-type providerLinkPickerState struct {
-	active  bool
-	source  string
-	choices []string
-	cursor  int
-	status  string
-}
-
-// browserPickerState drives the "which browser should we read the cookie
-// from" overlay on the 5 KEYS tab. It exists because triggering reads on
-// every Chromium-family browser at once cascades a separate macOS Keychain
-// prompt for each (Chrome → Brave → Edge → ...). Showing the picker first
-// turns that into a single, expected prompt for whichever browser the user
-// actually uses.
-type browserPickerState struct {
-	active     bool
-	accountID  string
-	domain     string
-	cookieName string
-	browsers   []string
-	cursor     int
-	loading    bool   // true while AvailableBrowsers is in flight
-	status     string // user-facing hint (e.g. "looking for installed browsers...")
-}
-
-type antigravityBoxesLoadedMsg struct {
-	Boxes []boxes.AntigravityBox
-	Err   error
-}
-
-type antigravityBoxCreatedMsg struct {
-	Name string
-	Err  error
-}
-
-type antigravityBoxDeletedMsg struct {
-	Name string
-	Err  error
-}
-
-type antigravityBoxOAuthURLMsg struct {
-	BoxName string
-	URL     string
-}
-
-type antigravityBoxLoggedInMsg struct {
-	BoxName string
-	Err     error
-}
-
-type Services interface {
-	SaveTheme(themeName string) error
-	SaveDashboardProviders(providers []config.DashboardProviderConfig) error
-	SaveDashboardProviderHideCosts(accountID string, hide *bool) error
-	SaveDashboardView(view string) error
-	SaveDashboardUsageMode(mode string) error
-	SaveDashboardWidgetSections(sections []config.DashboardWidgetSection) error
-	SaveDetailWidgetSections(sections []config.DetailWidgetSection) error
-	SaveDashboardHideSectionsWithNoData(hide bool) error
-	SaveTimeWindow(window string) error
-	SaveProviderLink(source, target string) error
-	DeleteProviderLink(source string) error
-	SaveAccount(acct core.AccountConfig) error
-	ConnectBrowserSession(accountID, domain, cookieName, preferredBrowser string) (core.BrowserSessionInfo, error)
-	DisconnectBrowserSession(accountID string) error
-	LoadBrowserSessionInfo(accountID string) core.BrowserSessionInfo
-	OpenProviderConsole(url string) error
-	AvailableBrowsers() ([]string, error)
-	ValidateAPIKey(accountID, providerID, apiKey string) (bool, string)
-	SaveCredential(accountID, apiKey string) error
-	DeleteCredential(accountID string) error
-	InstallIntegration(id integrations.ID) ([]integrations.Status, error)
-	CreateAntigravityBox(name string) error
-	DeleteAntigravityBox(name string) error
-	ListAntigravityBoxes() ([]boxes.AntigravityBox, error)
-	LoginAntigravityBox(ctx context.Context, name string, onURL func(string)) error
-}
-
+// Model is the Bubble Tea model for the terminal dashboard.
 type Model struct {
-	snapshots map[string]core.UsageSnapshot
-	sortedIDs []string
-	cursor    int
-	mode      viewMode
-	filter    filterState
-	showHelp  bool
-	width     int
-	height    int
+	cfg        config.Config
+	opts       view.Options
+	timeWindow core.TimeWindow
+	onRefresh  func(RefreshRequest) uint64
 
-	detailOffset          int // vertical scroll offset for the detail panel
-	detailTab             int // active tab index in the detail panel (0=All)
-	tileOffset            int // vertical scroll offset for selected dashboard tile row
-	expandedModelMixTiles map[string]bool
-	tileBodyCache         map[string][]string
-	analyticsCache        analyticsRenderCacheEntry
-	detailCache           detailRenderCacheEntry
+	snaps    map[string]core.UsageSnapshot
+	all      []view.Account
+	accounts []view.Account // after filter
+	selected string         // account key
 
-	warnThreshold float64
-	critThreshold float64
+	filter    string
+	filtering bool
+	showInfo  bool
 
-	screen screenTab
-
-	dashboardView dashboardViewMode
-	usageMode     string
-
-	analyticsFilter      filterState
-	analyticsSortBy      int             // 0=cost↓, 1=name↑, 2=tokens↓
-	analyticsModelExpand map[string]bool // expanded models in the Models tab
-	analyticsScrollY     int             // vertical scroll offset for analytics content
-
-	animFrame  int // monotonically increasing frame counter
+	daemon     DaemonStatusMsg
+	update     *AppUpdateMsg
+	updatedAt  time.Time
 	refreshing bool
-	refreshAll bool // true when the active refresh covers every account (R)
-	hasData    bool
+	toast      string
+	toastUntil time.Time
 
-	tickRunning     bool      // true while the tick chain is active
-	lastInteraction time.Time // last user keypress/mouse event
-	lastDataUpdate  time.Time // last SnapshotsMsg with new data
-	// referenceTime is the wall-clock View() will use for "X ago" labels.
-	// Set once at the top of each View() / renderDashboard() so the same
-	// frame uses a single consistent timestamp (fixes test flakiness, gives
-	// future render-cache work a stable cache key, and keeps View() pure).
-	referenceTime time.Time
-
-	experimentalAnalytics bool // when false, only the Dashboard screen is available
-
-	daemon daemonState
-
-	providerOrder    []string
-	providerEnabled  map[string]bool
-	accountProviders map[string]string
-
-	settings               settingsState
-	widgetSections         []config.DashboardWidgetSection
-	detailWidgetSections   []config.DetailWidgetSection
-	hideSectionsWithNoData bool
-
-	// hideCostsGlobal mirrors DashboardConfig.HideCosts; nil means "fall
-	// through to plan-aware auto".
-	hideCostsGlobal *bool
-	// hideCostsByAccount mirrors DashboardProviderConfig.HideCosts entries;
-	// missing key or nil pointer means "fall through to global / auto".
-	hideCostsByAccount map[string]*bool
-
-	timeWindow              core.TimeWindow
-	lastSnapshotRequestID   uint64
-	pendingRefreshRequestID uint64
-	refreshInterval         time.Duration
-
-	services           Services
-	onAddAccount       func(core.AccountConfig)
-	onRefresh          func(RefreshRequest) uint64
-	onInstallDaemon    func() error
-	onTimeWindowChange func(core.TimeWindow)
+	width, height int
+	detail        viewport.Model
 }
 
-func NewModel(
-	warnThresh, critThresh float64,
-	experimentalAnalytics bool,
-	dashboardCfg config.DashboardConfig,
-	accounts []core.AccountConfig,
-	timeWindow core.TimeWindow,
-) Model {
-	model := Model{
-		snapshots:             make(map[string]core.UsageSnapshot),
-		warnThreshold:         warnThresh,
-		critThreshold:         critThresh,
-		experimentalAnalytics: experimentalAnalytics,
-		providerEnabled:       make(map[string]bool),
-		accountProviders:      make(map[string]string),
-		expandedModelMixTiles: make(map[string]bool),
-		tileBodyCache:         make(map[string][]string),
-		analyticsModelExpand:  make(map[string]bool),
-		analyticsCache:        analyticsRenderCacheEntry{},
-		detailCache:           detailRenderCacheEntry{},
-		daemon:                daemonState{status: DaemonConnecting},
-		timeWindow:            timeWindow,
-		refreshInterval:       defaultRefreshInterval,
-		tickRunning:           true, // Init() starts the first tick chain
-	}
-
-	model.applyDashboardConfig(dashboardCfg, accounts)
-	return model
-}
-
-func (m *Model) SetOnInstallDaemon(fn func() error) {
-	m.onInstallDaemon = fn
-}
-
-func (m *Model) SetServices(services Services) {
-	m.services = services
-}
-
-func (m *Model) ensureProviderTracking() {
-	if m.providerEnabled == nil {
-		m.providerEnabled = make(map[string]bool)
-	}
-	if m.accountProviders == nil {
-		m.accountProviders = make(map[string]string)
+// NewModel builds the dashboard for cfg.
+func NewModel(cfg config.Config, timeWindow core.TimeWindow) Model {
+	return Model{
+		cfg:        cfg,
+		opts:       view.OptionsFromConfig(cfg),
+		timeWindow: timeWindow,
+		snaps:      map[string]core.UsageSnapshot{},
+		daemon:     DaemonStatusMsg{Status: DaemonConnecting},
+		detail:     viewport.New(0, 0),
 	}
 }
 
-// SetOnAddAccount sets a callback invoked when the credentials UI creates or
-// updates a provider account (API key save or browser-session connect).
-func (m *Model) SetOnAddAccount(fn func(core.AccountConfig)) {
-	m.onAddAccount = fn
+// SetOnRefresh wires the r/R keys to a refresh callback.
+func (m *Model) SetOnRefresh(fn func(RefreshRequest) uint64) { m.onRefresh = fn }
+
+func (m Model) Init() tea.Cmd { return tick() }
+
+func tick() tea.Cmd {
+	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
-func (m *Model) SetOnRefresh(fn func(RefreshRequest) uint64) {
-	m.onRefresh = fn
-}
-
-func (m *Model) SetRefreshInterval(interval time.Duration) {
-	if interval <= 0 {
-		interval = defaultRefreshInterval
-	}
-	m.refreshInterval = interval
-}
-
-func (m *Model) SetOnTimeWindowChange(fn func(core.TimeWindow)) {
-	m.onTimeWindowChange = fn
-}
-
-type themePersistedMsg struct {
-	err error
-}
-type dashboardPrefsPersistedMsg struct {
-	err error
-}
-type dashboardProviderHideCostsPersistedMsg struct {
-	accountID string
-	err       error
-}
-type dashboardViewPersistedMsg struct {
-	err error
-}
-type dashboardUsageModePersistedMsg struct {
-	err error
-}
-type dashboardWidgetSectionsPersistedMsg struct {
-	err error
-}
-type detailWidgetSectionsPersistedMsg struct {
-	err error
-}
-type dashboardHideSectionsWithNoDataPersistedMsg struct {
-	err error
-}
-type timeWindowPersistedMsg struct {
-	err error
-}
-type providerLinkPersistedMsg struct {
-	source string
-	target string
-	err    error
-}
-type providerLinkDeletedMsg struct {
-	source string
-	err    error
-}
-
-// browserSessionConnectedMsg is emitted by connectBrowserSessionCmd. On
-// success Info carries the captured (domain, cookie_name, source_browser,
-// captured_at, expires_at) tuple — the cookie value is never marshalled
-// into TUI message types. Err is non-nil when extraction fails (no cookie
-// in any browser, keychain prompt declined, etc.).
-type browserSessionConnectedMsg struct {
-	AccountID string
-	Info      core.BrowserSessionInfo
-	Err       error
-}
-
-type browserSessionDisconnectedMsg struct {
-	AccountID string
-	Err       error
-}
-
-// availableBrowsersLoadedMsg is emitted by loadAvailableBrowsersCmd. It
-// drives the browser-picker overlay — populated once kooky has scanned for
-// installed cookie stores. AccountID echoes the account that requested the
-// scan so a stale message from a previous picker can't mutate the wrong
-// state.
-type availableBrowsersLoadedMsg struct {
-	AccountID string
-	Browsers  []string
-	Err       error
-}
-
-type providerConsoleOpenedMsg struct {
-	URL string
-	Err error
-}
-
-type validateKeyResultMsg struct {
-	AccountID string
-	Valid     bool
-	Error     string
-}
-
-type credentialSavedMsg struct {
-	AccountID string
-	Err       error
-}
-
-type credentialDeletedMsg struct {
-	AccountID string
-	Err       error
-}
-
-type integrationInstallResultMsg struct {
-	IntegrationID integrations.ID
-	Statuses      []integrations.Status
-	Err           error
-}
-
-func (m Model) Init() tea.Cmd {
-	return tea.Batch(tickCmd(), autoRefreshCmd(m.refreshInterval))
-}
-
-// nextTickInterval determines the appropriate tick interval based on activity.
-// Returns 0 when the tick chain should stop (fully idle).
-func (m Model) nextTickInterval() time.Duration {
-	// Loading state: fast tick for spinner/shimmer animations.
-	if !m.hasData || m.refreshing {
-		return tickFast
-	}
-
-	now := time.Now()
-
-	// Recent user interaction: normal animation speed.
-	if !m.lastInteraction.IsZero() && now.Sub(m.lastInteraction) < idleAfterInteraction {
-		return tickNormal
-	}
-
-	// Data recently changed: slow tick for status indicators.
-	if !m.lastDataUpdate.IsZero() && now.Sub(m.lastDataUpdate) < idleAfterData {
-		return tickSlow
-	}
-
-	// Fully idle: stop ticking. The chain restarts on the next message.
-	return 0
-}
-
-// restartTickIfNeeded returns a tick command if the tick chain is not running.
-// Call this from message handlers that should wake the UI from idle.
-func (m *Model) restartTickIfNeeded() tea.Cmd {
-	if m.tickRunning {
-		return nil
-	}
-	m.tickRunning = true
-	return scheduleTickCmd(tickNormal)
-}
-
-func (m Model) selectedTileID(ids []string) string {
-	if len(ids) == 0 {
-		return ""
-	}
-	if m.cursor < 0 || m.cursor >= len(ids) {
-		return ""
-	}
-	return ids[m.cursor]
-}
-
-func (m Model) mouseScrollStep() int {
-	step := m.height / 10
-	if step < 3 {
-		step = 3
-	}
-	return step
-}
-
-func (m Model) listPageStep() int {
-	step := m.height / 6
-	if step < 3 {
-		step = 3
-	}
-	return step
-}
-
-func (m *Model) applyDashboardConfig(dashboardCfg config.DashboardConfig, accounts []core.AccountConfig) {
-	m.dashboardView = normalizeDashboardViewMode(dashboardCfg.View)
-	if dashboardCfg.UsageMode == config.UsageModeUsed {
-		m.usageMode = config.UsageModeUsed
-	} else {
-		m.usageMode = config.UsageModeRemaining
-	}
-
-	accountOrder := make([]string, 0, len(accounts))
-	seenAccounts := make(map[string]bool, len(accounts))
-
-	for _, account := range accounts {
-		if account.ID == "" {
-			continue
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.syncDetail(false)
+	case tickMsg:
+		return m, tick() // re-render "updated Xs ago" and expire toasts
+	case SnapshotsMsg:
+		if msg.Snapshots != nil {
+			m.snaps = msg.Snapshots
 		}
-		if !seenAccounts[account.ID] {
-			accountOrder = append(accountOrder, account.ID)
-			seenAccounts[account.ID] = true
+		m.updatedAt = time.Now()
+		m.refreshing = false
+		m.rebuild()
+	case DaemonStatusMsg:
+		m.daemon = msg
+	case AppUpdateMsg:
+		m.update = &msg
+	case tea.MouseMsg:
+		var cmd tea.Cmd
+		m.detail, cmd = m.detail.Update(msg)
+		return m, cmd
+	case tea.KeyMsg:
+		if m.filtering {
+			return m.updateFilter(msg)
 		}
-		m.accountProviders[account.ID] = account.Provider
-		m.providerEnabled[account.ID] = true
+		return m.updateKey(msg)
 	}
-
-	order := make([]string, 0, len(accountOrder))
-	seen := make(map[string]bool, len(accountOrder))
-	for _, pref := range dashboardCfg.Providers {
-		id := pref.AccountID
-		if id == "" || seen[id] {
-			continue
-		}
-		// Visibility prefs apply even when the account is absent from this
-		// config snapshot (e.g. web dashboards whose daemon owns detection):
-		// hiding an account must stick, and unknown accounts stay visible.
-		m.providerEnabled[id] = pref.Enabled
-		if !seenAccounts[id] {
-			continue
-		}
-		seen[id] = true
-		order = append(order, id)
-	}
-
-	for _, id := range accountOrder {
-		if seen[id] {
-			continue
-		}
-		order = append(order, id)
-	}
-
-	m.providerOrder = order
-	m.setWidgetSections(dashboardCfg.WidgetSections)
-	m.setDetailWidgetSections(dashboardCfg.DetailSections)
-	m.hideSectionsWithNoData = dashboardCfg.HideSectionsWithNoData
-
-	m.hideCostsGlobal = dashboardCfg.HideCosts
-	m.hideCostsByAccount = make(map[string]*bool, len(dashboardCfg.Providers))
-	for _, pref := range dashboardCfg.Providers {
-		if pref.AccountID == "" {
-			continue
-		}
-		m.hideCostsByAccount[pref.AccountID] = pref.HideCosts
-	}
+	return m, nil
 }
 
-// resolveHideCosts returns whether monetary metrics should be suppressed for
-// the given snapshot, using the current Model's per-account and global state.
-func (m Model) resolveHideCosts(snap core.UsageSnapshot) bool {
-	var perAccount *bool
-	if m.hideCostsByAccount != nil {
-		perAccount = m.hideCostsByAccount[snap.AccountID]
+func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "j", "down":
+		m.move(1)
+	case "k", "up":
+		m.move(-1)
+	case "g", "home":
+		m.moveTo(0)
+	case "G", "end":
+		m.moveTo(len(m.accounts) - 1)
+	case "pgdown", "ctrl+d", " ":
+		m.detail.HalfPageDown()
+	case "pgup", "ctrl+u":
+		m.detail.HalfPageUp()
+	case "J":
+		m.detail.ScrollDown(1)
+	case "K":
+		m.detail.ScrollUp(1)
+	case "r":
+		if a, ok := m.current(); ok {
+			m.refresh(a.AccountID)
+		}
+	case "R":
+		m.refresh("")
+	case "u":
+		m.opts.UsedMode = !m.opts.UsedMode
+		mode := config.UsageModeRemaining
+		if m.opts.UsedMode {
+			mode = config.UsageModeUsed
+		}
+		m.cfg.Dashboard.UsageMode = mode
+		_ = config.SaveDashboardUsageMode(mode)
+		m.flash("showing " + mode + " quota")
+		m.rebuild()
+	case "t", "T":
+		if msg.String() == "t" {
+			theme.CycleTheme()
+		} else {
+			theme.CycleThemeBackward()
+		}
+		name := theme.ThemeName()
+		_ = config.SaveTheme(name)
+		m.flash("theme: " + name)
+		m.syncDetail(false)
+	case "i":
+		m.showInfo = !m.showInfo
+		m.syncDetail(false)
+	case "/":
+		m.filtering = true
+	case "esc":
+		if m.filter != "" {
+			m.filter = ""
+			m.applyFilter()
+		}
 	}
-	return core.ResolveHideCosts(snap, perAccount, m.hideCostsGlobal)
+	return m, nil
 }
 
-// cycleHideCostsOverride advances the per-account hide_costs override through
-// the tristate auto (nil) → hide (true) → show (false) → auto (nil) cycle for
-// the given accountID. Returns the new override pointer value.
-func (m *Model) cycleHideCostsOverride(accountID string) *bool {
-	if m.hideCostsByAccount == nil {
-		m.hideCostsByAccount = make(map[string]*bool)
-	}
-	current := m.hideCostsByAccount[accountID]
-	var next *bool
-	switch {
-	case current == nil:
-		t := true
-		next = &t
-	case *current:
-		f := false
-		next = &f
+func (m Model) updateFilter(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		return m, tea.Quit
+	case tea.KeyEsc:
+		m.filter, m.filtering = "", false
+	case tea.KeyEnter:
+		m.filtering = false
+	case tea.KeyBackspace:
+		if r := []rune(m.filter); len(r) > 0 {
+			m.filter = string(r[:len(r)-1])
+		}
+	case tea.KeyRunes, tea.KeySpace:
+		m.filter += string(msg.Runes)
 	default:
-		next = nil
+		return m, nil
 	}
-	if next == nil {
-		delete(m.hideCostsByAccount, accountID)
-	} else {
-		m.hideCostsByAccount[accountID] = next
-	}
-	return next
+	m.applyFilter()
+	return m, nil
 }
 
-func (m Model) isUsageModeUsed() bool {
-	return m.usageMode == config.UsageModeUsed
-}
-
-func (m *Model) toggleUsageMode() {
-	if m.isUsageModeUsed() {
-		m.usageMode = config.UsageModeRemaining
-	} else {
-		m.usageMode = config.UsageModeUsed
-	}
-	m.invalidateRenderCaches()
-}
-
-func (m *Model) ensureSnapshotProvidersKnown() {
-	if len(m.snapshots) == 0 {
+func (m *Model) refresh(accountID string) {
+	if m.onRefresh == nil {
 		return
 	}
-	keys := core.SortedStringKeys(m.snapshots)
-
-	for _, id := range keys {
-		if m.providerOrderIndex(id) >= 0 {
-			if m.accountProviders[id] == "" {
-				m.accountProviders[id] = m.snapshots[id].ProviderID
-			}
-			continue
-		}
-		m.providerOrder = append(m.providerOrder, id)
-		if _, ok := m.providerEnabled[id]; !ok {
-			m.providerEnabled[id] = true
-		}
-		if m.accountProviders[id] == "" {
-			m.accountProviders[id] = m.snapshots[id].ProviderID
-		}
+	m.refreshing = true
+	m.onRefresh(RefreshRequest{TimeWindow: m.timeWindow, AccountID: accountID})
+	if accountID == "" {
+		m.flash("refreshing all accounts…")
+	} else {
+		m.flash("refreshing " + accountID + "…")
 	}
 }
 
-func (m Model) providerOrderIndex(id string) int {
-	for i, providerID := range m.providerOrder {
-		if providerID == id {
+func (m *Model) flash(s string) {
+	m.toast = s
+	m.toastUntil = time.Now().Add(3 * time.Second)
+}
+
+// rebuild re-derives view models from the current snapshots and options.
+func (m *Model) rebuild() {
+	snaps := make([]core.UsageSnapshot, 0, len(m.snaps))
+	for _, id := range core.SortedStringKeys(m.snaps) {
+		snaps = append(snaps, m.snaps[id])
+	}
+	m.opts.Now = time.Now()
+	m.all = view.OrderByProvider(view.BuildAll(view.Visible(m.cfg, snaps), m.opts), nil)
+	m.applyFilter()
+}
+
+func (m *Model) applyFilter() {
+	q := strings.ToLower(strings.TrimSpace(m.filter))
+	m.accounts = m.all
+	if q != "" {
+		m.accounts = nil
+		for _, a := range m.all {
+			if strings.Contains(strings.ToLower(a.AccountID+" "+a.ProviderName+" "+a.ProviderID+" "+a.Badge), q) {
+				m.accounts = append(m.accounts, a)
+			}
+		}
+	}
+	if _, ok := m.current(); !ok {
+		m.selected = ""
+		if len(m.accounts) > 0 {
+			m.selected = m.accounts[0].Key
+		}
+		m.syncDetail(true)
+		return
+	}
+	m.syncDetail(false)
+}
+
+func (m Model) index() int {
+	for i, a := range m.accounts {
+		if a.Key == m.selected {
 			return i
 		}
 	}
 	return -1
 }
 
-func (m Model) settingsIDs() []string {
-	ids := make([]string, len(m.providerOrder))
-	copy(ids, m.providerOrder)
-	return ids
+func (m Model) current() (view.Account, bool) {
+	if i := m.index(); i >= 0 {
+		return m.accounts[i], true
+	}
+	return view.Account{}, false
 }
 
-func (m *Model) setWidgetSections(entries []config.DashboardWidgetSection) {
-	m.widgetSections = normalizeWidgetSectionEntries(entries)
-	m.applyWidgetSectionOverrides()
-	m.invalidateTileBodyCache()
-}
+func (m *Model) move(delta int) { m.moveTo(m.index() + delta) }
 
-// dashboardSectionTrait describes how dashboard widget sections normalise
-// and order. The header section is intentionally excluded — it's not a
-// user-toggleable widget.
-var dashboardSectionTrait = sectionTrait[core.DashboardStandardSection, config.DashboardWidgetSection]{
-	extractID:      func(s config.DashboardWidgetSection) core.DashboardStandardSection { return s.ID },
-	extractEnabled: func(s config.DashboardWidgetSection) bool { return s.Enabled },
-	build: func(id core.DashboardStandardSection, enabled bool) config.DashboardWidgetSection {
-		return config.DashboardWidgetSection{ID: id, Enabled: enabled}
-	},
-	normalizeID: func(id core.DashboardStandardSection) core.DashboardStandardSection {
-		return core.NormalizeDashboardStandardSection(
-			core.DashboardStandardSection(strings.ToLower(strings.TrimSpace(string(id)))))
-	},
-	keepID: func(id core.DashboardStandardSection) bool {
-		return id != core.DashboardSectionHeader && core.IsKnownDashboardStandardSection(id)
-	},
-	defaultIDs: func() []core.DashboardStandardSection {
-		ordered := core.DashboardStandardSections()
-		out := make([]core.DashboardStandardSection, 0, len(ordered))
-		for _, section := range ordered {
-			if section != core.DashboardSectionHeader {
-				out = append(out, section)
-			}
-		}
-		return out
-	},
-}
-
-func normalizeWidgetSectionEntries(entries []config.DashboardWidgetSection) []config.DashboardWidgetSection {
-	return normalizeSections(entries, dashboardSectionTrait)
-}
-
-func (m *Model) applyWidgetSectionOverrides() {
-	entries := m.resolvedWidgetSectionEntries()
-	if len(entries) == 0 {
-		setDashboardWidgetSectionOverrides(nil)
+func (m *Model) moveTo(i int) {
+	if len(m.accounts) == 0 {
 		return
 	}
-	visible := make([]core.DashboardStandardSection, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.Enabled {
-			continue
-		}
-		visible = append(visible, entry.ID)
-	}
-	setDashboardWidgetSectionOverrides(visible)
-}
-
-func (m Model) widgetSectionEntries() []config.DashboardWidgetSection {
-	return m.resolvedWidgetSectionEntries()
-}
-
-func (m Model) resolvedWidgetSectionEntries() []config.DashboardWidgetSection {
-	return mergeSections(m.widgetSections, dashboardSectionTrait)
-}
-
-func (m *Model) setWidgetSectionEntries(entries []config.DashboardWidgetSection) {
-	normalized := normalizeWidgetSectionEntries(entries)
-	m.widgetSections = normalized
-	m.applyWidgetSectionOverrides()
-	m.invalidateTileBodyCache()
-}
-
-func (m *Model) setDetailWidgetSections(entries []config.DetailWidgetSection) {
-	m.detailWidgetSections = normalizeDetailWidgetSectionEntries(entries)
-	m.applyDetailWidgetSectionOverrides()
-	m.invalidateDetailCache()
-}
-
-// detailSectionTrait describes how detail widget sections normalise and
-// order. Unlike dashboard, every known detail section is user-toggleable.
-var detailSectionTrait = sectionTrait[core.DetailStandardSection, config.DetailWidgetSection]{
-	extractID:      func(s config.DetailWidgetSection) core.DetailStandardSection { return s.ID },
-	extractEnabled: func(s config.DetailWidgetSection) bool { return s.Enabled },
-	build: func(id core.DetailStandardSection, enabled bool) config.DetailWidgetSection {
-		return config.DetailWidgetSection{ID: id, Enabled: enabled}
-	},
-	normalizeID: func(id core.DetailStandardSection) core.DetailStandardSection {
-		return core.DetailStandardSection(strings.ToLower(strings.TrimSpace(string(id))))
-	},
-	keepID:     core.IsKnownDetailStandardSection,
-	defaultIDs: core.DefaultDetailSectionOrder,
-}
-
-func normalizeDetailWidgetSectionEntries(entries []config.DetailWidgetSection) []config.DetailWidgetSection {
-	return normalizeSections(entries, detailSectionTrait)
-}
-
-func (m *Model) applyDetailWidgetSectionOverrides() {
-	entries := m.resolvedDetailWidgetSectionEntries()
-	if len(entries) == 0 {
-		setDetailSectionOverrides(nil)
-		return
-	}
-	visible := make([]core.DetailStandardSection, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.Enabled {
-			continue
-		}
-		visible = append(visible, entry.ID)
-	}
-	setDetailSectionOverrides(visible)
-}
-
-func (m Model) detailWidgetSectionEntries() []config.DetailWidgetSection {
-	return m.resolvedDetailWidgetSectionEntries()
-}
-
-func (m Model) resolvedDetailWidgetSectionEntries() []config.DetailWidgetSection {
-	return mergeSections(m.detailWidgetSections, detailSectionTrait)
-}
-
-func (m *Model) setDetailWidgetSectionEntries(entries []config.DetailWidgetSection) {
-	normalized := normalizeDetailWidgetSectionEntries(entries)
-	m.detailWidgetSections = normalized
-	m.applyDetailWidgetSectionOverrides()
-	m.invalidateDetailCache()
-}
-
-func (m Model) detailWidgetSectionConfigEntries() []config.DetailWidgetSection {
-	if len(m.detailWidgetSections) == 0 {
-		return nil
-	}
-	out := make([]config.DetailWidgetSection, len(m.detailWidgetSections))
-	copy(out, m.detailWidgetSections)
-	return out
-}
-
-func (m Model) dashboardWidgetSectionConfigEntries() []config.DashboardWidgetSection {
-	if len(m.widgetSections) == 0 {
-		return nil
-	}
-	out := make([]config.DashboardWidgetSection, len(m.widgetSections))
-	copy(out, m.widgetSections)
-	return out
-}
-
-func (m Model) telemetryUnmappedProviders() []string {
-	seen := make(map[string]bool)
-	for _, snap := range m.snapshots {
-		raw := strings.TrimSpace(snap.Diagnostics["telemetry_unmapped_providers"])
-		if raw == "" {
-			continue
-		}
-		for _, token := range strings.Split(raw, ",") {
-			token = strings.TrimSpace(token)
-			if token == "" {
-				continue
-			}
-			seen[token] = true
-		}
-	}
-
-	return core.SortedStringKeys(seen)
-}
-
-// telemetryUnmappedCategory describes why a telemetry provider id is unmapped.
-type telemetryUnmappedCategory string
-
-const (
-	telemetryUnmappedUnconfigured        telemetryUnmappedCategory = "unconfigured"
-	telemetryUnmappedMappedTargetMissing telemetryUnmappedCategory = "mapped_target_missing"
-)
-
-// TelemetryUnmappedDetail is the parsed view of one entry in
-// telemetry_unmapped_meta. Suggestion is empty when no candidate target exists.
-type TelemetryUnmappedDetail struct {
-	Source     string
-	Category   telemetryUnmappedCategory
-	Suggestion string
-}
-
-// telemetryUnmappedDetails aggregates unmapped meta diagnostics across all
-// snapshots and returns one detail per source. Sources missing from the meta
-// stream (i.e. only present in the legacy CSV) are returned as plain
-// "unconfigured" entries with no suggestion.
-func (m Model) telemetryUnmappedDetails() []TelemetryUnmappedDetail {
-	seen := make(map[string]TelemetryUnmappedDetail)
-	for _, snap := range m.snapshots {
-		raw := strings.TrimSpace(snap.Diagnostics["telemetry_unmapped_meta"])
-		if raw == "" {
-			continue
-		}
-		for _, token := range strings.Split(raw, ",") {
-			token = strings.TrimSpace(token)
-			if token == "" {
-				continue
-			}
-			eq := strings.IndexByte(token, '=')
-			if eq <= 0 {
-				continue
-			}
-			source := strings.TrimSpace(token[:eq])
-			rest := strings.TrimSpace(token[eq+1:])
-			category := telemetryUnmappedUnconfigured
-			suggestion := ""
-			colon := strings.IndexByte(rest, ':')
-			if colon < 0 {
-				category = telemetryUnmappedCategory(rest)
-			} else {
-				category = telemetryUnmappedCategory(rest[:colon])
-				suggestion = strings.TrimSpace(rest[colon+1:])
-			}
-			if source == "" {
-				continue
-			}
-			seen[source] = TelemetryUnmappedDetail{
-				Source:     source,
-				Category:   category,
-				Suggestion: suggestion,
-			}
-		}
-	}
-	for _, source := range m.telemetryUnmappedProviders() {
-		if _, ok := seen[source]; !ok {
-			seen[source] = TelemetryUnmappedDetail{
-				Source:   source,
-				Category: telemetryUnmappedUnconfigured,
-			}
-		}
-	}
-	keys := core.SortedStringKeys(seen)
-	out := make([]TelemetryUnmappedDetail, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, seen[k])
-	}
-	return out
-}
-
-func (m Model) configuredProviderIDs() []string {
-	seen := make(map[string]bool)
-
-	for _, providerID := range m.accountProviders {
-		providerID = strings.TrimSpace(providerID)
-		if providerID == "" {
-			continue
-		}
-		seen[providerID] = true
-	}
-	for _, snap := range m.snapshots {
-		providerID := strings.TrimSpace(snap.ProviderID)
-		if providerID == "" {
-			continue
-		}
-		seen[providerID] = true
-	}
-
-	return core.SortedStringKeys(seen)
-}
-
-func (m *Model) refreshIntegrationStatuses() {
-	manager := integrations.NewDefaultManager()
-	m.settings.integrationStatus = manager.ListStatuses()
-}
-
-func (m Model) dashboardConfigProviders() []config.DashboardProviderConfig {
-	ids := m.settingsIDs()
-	out := make([]config.DashboardProviderConfig, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, config.DashboardProviderConfig{
-			AccountID: id,
-			Enabled:   m.isProviderEnabled(id),
-		})
-	}
-	return out
-}
-
-func (m Model) isProviderEnabled(id string) bool {
-	enabled, ok := m.providerEnabled[id]
-	if !ok {
-		return true
-	}
-	return enabled
-}
-
-// visibleSnapshots returns the subset of m.snapshots whose providers are
-// enabled in the current dashboard config. Common case is "every provider
-// enabled", which we fast-path by returning m.snapshots directly — saves
-// a per-frame map clone in the most common state.
-func (m Model) visibleSnapshots() map[string]core.UsageSnapshot {
-	if m.allProvidersEnabled() {
-		return m.snapshots
-	}
-	out := make(map[string]core.UsageSnapshot, len(m.snapshots))
-	for id, snap := range m.snapshots {
-		if m.isProviderEnabled(id) {
-			out[id] = snap
-		}
-	}
-	return out
-}
-
-// viewNow returns the wall-clock time pinned at the start of the current
-// View() pass. Falls back to time.Now() when m.referenceTime is unset (e.g.
-// methods called from non-View paths). This keeps every "X ago" / "since"
-// label inside a single frame consistent and lets tests inject time via
-// referenceTime.
-func (m Model) viewNow() time.Time {
-	if !m.referenceTime.IsZero() {
-		return m.referenceTime
-	}
-	return time.Now()
-}
-
-// allProvidersEnabled reports whether every snapshot's provider is enabled.
-// Cheap O(N) scan; avoids the map allocation in visibleSnapshots when no
-// provider is currently disabled.
-func (m Model) allProvidersEnabled() bool {
-	for id := range m.snapshots {
-		if !m.isProviderEnabled(id) {
-			return false
-		}
-	}
-	return true
-}
-
-func (m *Model) rebuildSortedIDs() {
-	ordered := make([]string, 0, len(m.snapshots))
-	seen := make(map[string]bool, len(m.snapshots))
-
-	for _, id := range m.providerOrder {
-		if !m.isProviderEnabled(id) {
-			continue
-		}
-		if _, ok := m.snapshots[id]; !ok {
-			continue
-		}
-		ordered = append(ordered, id)
-		seen[id] = true
-	}
-
-	extra := lo.Filter(core.SortedStringKeys(m.snapshots), func(id string, _ int) bool {
-		return !seen[id] && m.isProviderEnabled(id)
-	})
-
-	m.sortedIDs = append(ordered, extra...)
-	if m.cursor >= len(m.sortedIDs) {
-		m.cursor = len(m.sortedIDs) - 1
-		if m.cursor < 0 {
-			m.cursor = 0
-		}
+	i = max(0, min(i, len(m.accounts)-1))
+	if m.accounts[i].Key != m.selected {
+		m.selected = m.accounts[i].Key
+		m.syncDetail(true)
 	}
 }
 
-func (m Model) filteredIDs() []string {
-	if m.filter.text == "" {
-		return m.sortedIDs
+// syncDetail re-renders the detail pane into the viewport. top resets the
+// scroll position (used when the selection changes).
+func (m *Model) syncDetail(top bool) {
+	w, h := m.detailSize()
+	m.detail.Width, m.detail.Height = w, h
+	content := ""
+	if a, ok := m.current(); ok {
+		content = renderAccount(newStyles(theme.ActiveTheme()), a, w, m.showInfo)
 	}
-	lower := strings.ToLower(m.filter.text)
-	return lo.Filter(m.sortedIDs, func(id string, _ int) bool {
-		snap := m.snapshots[id]
-		return strings.Contains(strings.ToLower(id), lower) ||
-			strings.Contains(strings.ToLower(snap.ProviderID), lower) ||
-			strings.Contains(strings.ToLower(string(snap.Status)), lower)
-	})
-}
-
-func padToSize(content string, w, h int) string {
-	lines := strings.Split(content, "\n")
-	for len(lines) < h {
-		lines = append(lines, "")
+	m.detail.SetContent(content)
+	if top {
+		m.detail.GotoTop()
 	}
-	if len(lines) > h {
-		lines = lines[:h]
-	}
-	return strings.Join(lines, "\n")
-}
-
-func clamp(val, lo, hi int) int {
-	if val < lo {
-		return lo
-	}
-	if val > hi {
-		return hi
-	}
-	return val
 }

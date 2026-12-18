@@ -85,15 +85,20 @@ type UsageProvider interface {
 - **CLI subprocess** (`copilot`): Shells out to `gh` CLI commands or standalone `copilot` binary.
 - **Plugin/integration** (`opencode`): Reads local session data and container profiles.
 
-### TUI structure (`internal/tui/`)
+### Presentation (`internal/view/`, `internal/tui/`, `internal/webserve/`)
 
-Built with Bubble Tea's Model-Update-View pattern. Two screens cycled with Tab:
-1. **Dashboard** — tile grid (`tiles.go`) with master-detail: left list + right detail panel (`detail.go`)
-2. **Analytics** — spend analysis with sub-tabs (`analytics.go`)
+Both dashboards render from one view model:
 
-Theme system with 6 themes in `styles.go`, cycled with `t`. Visual components: smooth gauge bars (`gauge.go`), bar charts (`charts.go`), animated help overlay (`help.go`), fixed-size widget panels (`widget.go`), settings modal (`settings_modal.go`).
+```
+UsageSnapshot → view.Build → view.Account{Gauges, Sections, Trend, Info}
+                               ├─ internal/tui      (Bubble Tea list + detail pane)
+                               └─ internal/webserve (html/template + htmx, roster + panel)
+```
 
-Provider widgets (`provider_widget.go`) are driven by `DashboardWidget`/`DetailWidget` definitions from each provider's `Spec()`.
+- `internal/view/` turns a snapshot into display-ready data (labels, formatted values, tones, badges) using each provider's `DashboardWidget` (gauge priority, label overrides, hidden metrics). Put formatting rules here, not in a renderer.
+- `internal/tui/` is a small Bubble Tea model (`model.go`) and lipgloss renderer (`render.go`). Keys: j/k move, r/R refresh, u used/remaining, t/T theme, / filter, i details, q quit.
+- `internal/webserve/` serves the same accounts as HTML (`page.go`, `templates/`, `ui/`).
+- `internal/theme/` holds the colour palettes shared by both (cycled with `t`).
 
 ### Daemon & telemetry (`internal/daemon/`, `internal/telemetry/`)
 

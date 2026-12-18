@@ -14,8 +14,8 @@ import (
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
-	"github.com/nurulislamz/agentusage/internal/dashboardapp"
 	"github.com/nurulislamz/agentusage/internal/exporter"
+	"github.com/nurulislamz/agentusage/internal/theme"
 	"github.com/nurulislamz/agentusage/internal/tui"
 	"github.com/nurulislamz/agentusage/internal/version"
 )
@@ -23,12 +23,11 @@ import (
 func runDashboard(cfg config.Config) {
 	verbose := core.DebugEnabled()
 
-	if err := tui.LoadThemes(config.ConfigDir()); err != nil && verbose {
+	if err := theme.LoadThemes(config.ConfigDir()); err != nil && verbose {
 		log.Printf("theme load: %v", err)
 	}
-	tui.SetThemeByName(cfg.Theme)
+	theme.SetThemeByName(cfg.Theme)
 
-	cachedAccounts := core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts)
 	interval := time.Duration(cfg.UI.RefreshIntervalSeconds) * time.Second
 
 	timeWindow := core.ParseTimeWindow(cfg.Data.TimeWindow)
@@ -36,16 +35,7 @@ func runDashboard(cfg config.Config) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	model := tui.NewModel(
-		cfg.UI.WarnThreshold,
-		cfg.UI.CritThreshold,
-		cfg.Experimental.Analytics,
-		cfg.Dashboard,
-		cachedAccounts,
-		timeWindow,
-	)
-	model.SetRefreshInterval(daemon.HTTPBasePollInterval(interval))
-	model.SetServices(dashboardapp.NewService(ctx))
+	model := tui.NewModel(cfg, timeWindow)
 
 	socketPath := daemon.ResolveSocketPath()
 
@@ -59,40 +49,8 @@ func runDashboard(cfg config.Config) {
 	var program *tea.Program
 	dispatcher := &snapshotDispatcher{}
 
-	model.SetOnAddAccount(func(acct core.AccountConfig) {
-		if strings.TrimSpace(acct.ID) == "" || strings.TrimSpace(acct.Provider) == "" {
-			return
-		}
-		if err := config.SaveAccount(acct); err != nil {
-			log.Printf("add account: save config failed: %v", err)
-		}
-	})
-
 	model.SetOnRefresh(func(req tui.RefreshRequest) uint64 {
 		return dispatcher.refresh(ctx, viewRuntime, req)
-	})
-
-	model.SetOnTimeWindowChange(func(tw core.TimeWindow) {
-		viewRuntime.SetTimeWindow(tw)
-	})
-
-	model.SetOnInstallDaemon(func() error {
-		targetSocket := strings.TrimSpace(socketPath)
-		exePath, err := os.Executable()
-		if err == nil {
-			exePath = resolveExecutableForInstall(exePath)
-		}
-		var installErr error
-		if exePath != "" && !daemon.IsTransientExecutablePath(exePath) {
-			installErr = daemon.InstallServiceWithExecutable(targetSocket, exePath)
-		} else {
-			installErr = daemon.InstallService(targetSocket)
-		}
-		if installErr != nil {
-			return installErr
-		}
-		viewRuntime.ResetEnsureThrottle()
-		return nil
 	})
 
 	program = tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithFPS(30))
@@ -209,16 +167,4 @@ func mapDaemonState(s daemon.DaemonState) tui.DaemonStatusMsg {
 		Message:     s.Message,
 		InstallHint: s.InstallHint,
 	}
-}
-
-func resolveExecutableForInstall(currentExe string) string {
-	if daemon.IsTransientExecutablePath(currentExe) {
-		if stable := daemon.ResolveStableExecutable(currentExe); !daemon.IsTransientExecutablePath(stable) {
-			return stable
-		}
-		if built, bErr := daemon.BuildStableBinary(); bErr == nil && !daemon.IsTransientExecutablePath(built) {
-			return built
-		}
-	}
-	return currentExe
 }

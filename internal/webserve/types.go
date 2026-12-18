@@ -5,6 +5,7 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/view"
 )
 
 const schemaVersion = "1"
@@ -30,13 +31,11 @@ type Envelope struct {
 	WarnCount              int                  `json:"warn_count"`
 	ErrCount               int                  `json:"err_count"`
 	ProviderCount          int                  `json:"provider_count"`
-	UnmappedCount          int                  `json:"unmapped_count,omitempty"`
-	UnmappedPhrase         string               `json:"unmapped_phrase,omitempty"`
 	Catalog                []CatalogEntry       `json:"catalog"`
 	ThemeTokens            ThemeTokens          `json:"theme_tokens"`
 	AvailableThemes        []string             `json:"available_themes,omitempty"`
 	Error                  string               `json:"error,omitempty"`
-	Views                  []AccountView        `json:"views"`
+	Views                  []view.Account       `json:"views"`
 	Snapshots              []core.UsageSnapshot `json:"snapshots"`
 }
 
@@ -62,85 +61,6 @@ type ThemeTokens struct {
 	Teal     string `json:"teal"`
 	Lavender string `json:"lavender"`
 	Mauve    string `json:"mauve"`
-}
-
-// AccountView is a TUI-projected account payload for the web dashboard.
-type AccountView struct {
-	Key            string           `json:"key"`
-	ProviderID     string           `json:"provider_id"`
-	ProviderName   string           `json:"provider_name"`
-	AccountID      string           `json:"account_id"`
-	Status         string           `json:"status"`
-	StatusBadge    string           `json:"status_badge"`
-	StatusIcon     string           `json:"status_icon"`
-	AccentColor    string           `json:"accent_color"`
-	Summary        string           `json:"summary"`
-	Detail         string           `json:"detail,omitempty"`
-	TagEmoji       string           `json:"tag_emoji,omitempty"`
-	TagLabel       string           `json:"tag_label,omitempty"`
-	GaugePercent   float64          `json:"gauge_percent,omitempty"`
-	Message        string           `json:"message,omitempty"`
-	Timestamp      time.Time        `json:"timestamp"`
-	TileLines      []string         `json:"tile_lines"`
-	DetailSections []DetailSection  `json:"detail_sections"`
-	DetailCards    []DetailCard     `json:"detail_cards,omitempty"`
-	UsageLines     []UsageLine      `json:"usage_lines,omitempty"`
-	Resets         []ResetPill      `json:"resets,omitempty"`
-	DailyCost      []core.TimePoint `json:"daily_cost,omitempty"`
-	CycleSchedule  string           `json:"cycle_schedule,omitempty"`
-	LastRefreshed  string           `json:"last_refreshed,omitempty"`
-	NextReset      string           `json:"next_reset,omitempty"`
-	HasGauge       bool             `json:"has_gauge,omitempty"`
-	HeaderTone     string           `json:"header_tone,omitempty"`
-
-	// HTML fragments rendered from the same TUI functions the terminal uses.
-	DetailHTML  string `json:"detail_html,omitempty"`
-	BadgeHTML   string `json:"badge_html,omitempty"`
-	IconHTML    string `json:"icon_html,omitempty"`
-	StripHTML   string `json:"strip_html,omitempty"`
-	SummaryHTML string `json:"summary_html,omitempty"`
-	ResetHint   string `json:"reset_hint,omitempty"`
-}
-
-type DetailCard struct {
-	ID    string      `json:"id"`
-	Title string      `json:"title"`
-	Icon  string      `json:"icon,omitempty"`
-	Color string      `json:"color,omitempty"`
-	Rows  []DetailRow `json:"rows"`
-}
-
-type DetailRow struct {
-	Kind    string   `json:"kind"`
-	Label   string   `json:"label,omitempty"`
-	Value   string   `json:"value,omitempty"`
-	Hint    string   `json:"hint,omitempty"`
-	Percent *float64 `json:"percent,omitempty"`
-	Tone    string   `json:"tone,omitempty"`
-}
-
-type DetailSection struct {
-	Title string   `json:"title"`
-	Icon  string   `json:"icon,omitempty"`
-	Lines []string `json:"lines"`
-}
-
-type ResetPill struct {
-	Label    string `json:"label"`
-	Duration string `json:"duration"`
-	Urgent   bool   `json:"urgent,omitempty"`
-}
-
-type UsageLine struct {
-	Label   string   `json:"label"`
-	Short   string   `json:"short,omitempty"`
-	Percent *float64 `json:"percent,omitempty"`
-	Value   string   `json:"value,omitempty"`
-	Hint    string   `json:"hint,omitempty"`
-	ResetIn string   `json:"reset_in,omitempty"`
-	Tone    string   `json:"tone,omitempty"`
-	Urgent  bool     `json:"urgent,omitempty"`
-	Group   string   `json:"group,omitempty"`
 }
 
 // Options configures a Server.

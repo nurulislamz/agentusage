@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/providers/antigravity"
-	"github.com/nurulislamz/agentusage/internal/tui"
+	"github.com/nurulislamz/agentusage/internal/theme"
 )
 
 // Server serves the local web dashboard and snapshot JSON API.
@@ -79,10 +79,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/meta", s.handleMeta)
 	mux.HandleFunc("/partial/app", s.handleAppFragment)
 	mux.HandleFunc("/partial/providers", s.handleProvidersFragment)
-	mux.HandleFunc("/inspect", s.handleInspect)
 	mux.HandleFunc("/actions/theme", s.handleThemeAction)
 	mux.HandleFunc("/actions/usage-mode", s.handleUsageModeAction)
-	mux.HandleFunc("/actions/layout", s.handleLayoutAction)
 	mux.HandleFunc("/actions/view", s.handleViewAction)
 	mux.HandleFunc("/actions/provider", s.handleProviderAction)
 	mux.HandleFunc("/actions/providers", s.handleProviderAction)
@@ -271,10 +269,10 @@ func (s *Server) handleTheme(w http.ResponseWriter, r *http.Request) {
 		if !s.checkAuth(w, r) {
 			return
 		}
-		activeName := tui.ActiveTheme().Name
+		activeName := theme.ActiveTheme().Name
 		writeJSON(w, http.StatusOK, map[string]any{
 			"active": activeName,
-			"themes": tui.AvailableThemeNames(),
+			"themes": theme.AvailableThemeNames(),
 		})
 		return
 	}
@@ -337,7 +335,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"theme":                    env.Theme,
 		"refresh_interval_seconds": env.RefreshIntervalSeconds,
 		"catalog":                  env.Catalog,
-		"available_themes":         tui.AvailableThemeNames(),
+		"available_themes":         theme.AvailableThemeNames(),
 		"auth_required":            s.AuthEnabled(),
 	})
 }

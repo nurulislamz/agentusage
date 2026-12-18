@@ -5,10 +5,6 @@ import (
 	"strings"
 )
 
-func IncludeDetailMetricKey(key string) bool {
-	return !strings.HasPrefix(strings.TrimSpace(key), "mcp_")
-}
-
 func ExtractProjectUsage(s UsageSnapshot) ([]ProjectUsageEntry, map[string]bool) {
 	byProject := make(map[string]*ProjectUsageEntry)
 	usedKeys := make(map[string]bool)

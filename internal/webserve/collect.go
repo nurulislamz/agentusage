@@ -12,7 +12,7 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
 	"github.com/nurulislamz/agentusage/internal/export"
-	"github.com/nurulislamz/agentusage/internal/tui"
+	"github.com/nurulislamz/agentusage/internal/theme"
 	"github.com/nurulislamz/agentusage/internal/version"
 )
 
@@ -57,13 +57,11 @@ func newCollector(opts Options) *collector {
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	cfg := configOrDefault(opts)
-	if err := tui.LoadThemes(config.ConfigDir()); err != nil && core.DebugEnabled() {
+	if err := theme.LoadThemes(config.ConfigDir()); err != nil && core.DebugEnabled() {
 		log.Printf("serve: theme load: %v", err)
 	}
-	if theme := strings.TrimSpace(opts.Theme); theme != "" {
-		tui.SetThemeByName(theme)
-	} else if theme := strings.TrimSpace(cfg.Theme); theme != "" {
-		tui.SetThemeByName(theme)
+	if name := strings.TrimSpace(core.FirstNonEmpty(opts.Theme, cfg.Theme)); name != "" {
+		theme.SetThemeByName(name)
 	}
 	tw := core.ParseTimeWindow(cfg.Data.TimeWindow)
 	rt := daemon.NewViewRuntime(nil, daemon.ResolveSocketPath(), core.DebugEnabled())
@@ -264,7 +262,7 @@ func (c *collector) decorate(env Envelope) Envelope {
 		}
 	}
 	out.Snapshots = stripRaw(out.Snapshots)
-	views, tokens := buildViews(c.opts, c.meta, out.Snapshots)
+	views, tokens := buildViews(c.opts, out.Snapshots)
 	out.Views = views
 	out.ThemeTokens = tokens
 	out.TimeWindowLabel = core.ParseTimeWindow(out.TimeWindow).Label()
@@ -275,18 +273,17 @@ func (c *collector) decorate(env Envelope) Envelope {
 	out.WarnCount = 0
 	out.ErrCount = 0
 	for _, v := range views {
-		switch strings.ToUpper(v.Status) {
-		case string(core.StatusOK):
+		switch v.Status {
+		case core.StatusOK:
 			out.OkCount++
-		case string(core.StatusNearLimit):
+		case core.StatusNearLimit:
 			out.WarnCount++
-		case string(core.StatusLimited), string(core.StatusError):
+		case core.StatusLimited, core.StatusError:
 			out.ErrCount++
 		}
 	}
 	out.ProviderCount = len(views)
-	out.UnmappedCount, out.UnmappedPhrase = tui.WebUnmappedSummary(out.Snapshots)
-	out.AvailableThemes = tui.AvailableThemeNames()
+	out.AvailableThemes = theme.AvailableThemeNames()
 	if len(out.Snapshots) == 0 && !c.demo && strings.TrimSpace(out.Error) == "" {
 		out.Error = "No usage snapshots found. No active provider accounts or telemetry records detected."
 	}
