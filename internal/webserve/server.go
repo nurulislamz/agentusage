@@ -80,6 +80,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/partial/app", s.handleAppFragment)
 	mux.HandleFunc("/partial/providers", s.handleProvidersFragment)
 	mux.HandleFunc("/actions/theme", s.handleThemeAction)
+	mux.HandleFunc("/actions/layout", s.handleLayoutAction)
+	mux.HandleFunc("/inspect", s.handleInspect)
 	mux.HandleFunc("/actions/usage-mode", s.handleUsageModeAction)
 	mux.HandleFunc("/actions/view", s.handleViewAction)
 	mux.HandleFunc("/actions/provider", s.handleProviderAction)

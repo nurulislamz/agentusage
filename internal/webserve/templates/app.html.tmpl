@@ -1,4 +1,4 @@
-{{define "app"}}<div id="app" class="shell mobile-{{.MobileView}}"{{if and (not .HasData) (not .Filtered)}} hidden{{end}} hx-get="partial/app" hx-include="#filter-input" hx-trigger="every {{.RefreshSeconds}}s" hx-target="#app" hx-swap="outerHTML">
+{{define "app"}}<div id="app" class="shell layout-{{.Layout.ID}} mobile-{{.MobileView}}" data-layout="{{.Layout.ID}}"{{if and (not .HasData) (not .Filtered)}} hidden{{end}} hx-get="partial/app" hx-include="#filter-input" hx-trigger="every {{.RefreshSeconds}}s" hx-target="#app" hx-swap="outerHTML">
   <header class="top">
     <span class="logo" aria-hidden="true">{{template "apple-logo"}}</span>
     <span class="brand"><b>agent</b>Usage</span>
@@ -10,7 +10,7 @@
     {{if .Filtered}}<button type="button" class="icon-btn btn-search-clear" title="Clear filter" aria-label="Clear filter">✕</button>{{end}}
   </header>
 
-  <div class="body">
+  {{if eq .Layout.ID "split"}}<div class="body">
     <nav class="roster" aria-label="Accounts" hx-target="#app" hx-swap="outerHTML">
       {{range .Groups}}<div class="group">{{.ProviderName}}</div>
       {{range .Items}}<button type="button" class="item{{if .Active}} selected{{end}}" hx-get="partial/app?account={{urlquery .Key}}">
@@ -18,17 +18,20 @@
         {{with .Tightest}}<span class="bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span>{{end}}
         <span class="item-sub">{{.Summary}}</span>
       </button>{{end}}
-      {{else}}{{if .Filtered}}<p class="dim pad">No accounts match “{{.Filter}}”. <button type="button" class="link btn-search-clear">Clear</button></p>{{end}}{{end}}
+      {{else}}{{template "no-match" .}}{{end}}
     </nav>
 
     <main class="detail" aria-live="polite">
       {{with .Selected}}{{template "account" .}}{{end}}
     </main>
-  </div>
+  </div>{{else}}<main class="board board-{{.Layout.ID}}" aria-label="{{.Layout.Hint}}">
+    {{if .Items}}{{template "layout-body" .}}{{else}}{{template "no-match" .}}{{end}}
+  </main>{{end}}
 
   <footer class="bottom">
     <span class="dim">{{.FleetNote}} · refresh {{.RefreshSeconds}}s</span>
     <span class="spacer"></span>
+    <select class="btn" id="footer-layout-select" name="layout" aria-label="Layout (v)" hx-post="actions/layout" hx-include="this" hx-trigger="change">{{$cur := .Layout.ID}}{{range .Layouts}}<option value="{{.ID}}"{{if eq .ID $cur}} selected{{end}}>{{.Icon}} {{.Label}}</option>{{end}}</select>
     <button type="button" class="btn" id="footer-btn-mode" hx-post="actions/usage-mode" title="Toggle used / remaining (u)">{{.UsageModeLabel}}</button>
     <button type="button" class="btn" id="footer-btn-refresh-all" hx-get="partial/app?refresh=1" title="Refresh all (R)">refresh</button>
     <button type="button" class="btn" id="footer-btn-providers" hx-get="partial/providers" hx-target="#providers-content" hx-swap="innerHTML" title="Providers (p)">providers</button>
@@ -41,6 +44,9 @@
     <button id="key-refresh" hx-get="partial/app?refresh=1{{with .Selected}}&amp;focus={{urlquery .AccountID}}{{end}}" tabindex="-1"></button>
     <button id="key-theme-fwd" hx-post="actions/theme" tabindex="-1"></button>
     <button id="key-theme-back" hx-post="actions/theme" hx-vals='{"direction":"backward"}' tabindex="-1"></button>
+    <button id="key-layout-next" hx-post="actions/layout" hx-vals='{"layout":"next"}' tabindex="-1"></button>
+    <button id="key-layout-prev" hx-post="actions/layout" hx-vals='{"layout":"prev"}' tabindex="-1"></button>
+    {{with .Selected}}<button id="key-inspect" hx-get="inspect?account={{urlquery .Key}}" hx-target="#inspect-content" hx-swap="innerHTML" tabindex="-1"></button>{{end}}
     <button id="key-roster" hx-post="actions/view" hx-vals='{"view":"roster"}' tabindex="-1"></button>
   </span>
 </div>
@@ -89,6 +95,59 @@
     <table>{{range .Info}}<tr><th scope="row">{{.Label}}</th><td class="{{.Tone}} wrap">{{.Value}}</td></tr>{{end}}</table>
   </details>{{end}}
 </article>{{end}}
+
+{{define "no-match"}}{{if .Filtered}}<p class="dim pad">No accounts match “{{.Filter}}”. <button type="button" class="link btn-search-clear">Clear</button></p>{{end}}{{end}}
+
+{{define "layout-body"}}{{if eq .Layout.ID "matrix"}}{{template "matrix" .}}{{else if eq .Layout.ID "bento"}}{{template "bento" .}}{{else if eq .Layout.ID "dials"}}{{template "dials" .}}{{else if eq .Layout.ID "strips"}}{{template "strips" .}}{{else}}{{template "bars" .}}{{end}}{{end}}
+
+{{define "card-open"}}hx-get="inspect?account={{urlquery .Key}}" hx-target="#inspect-content" hx-swap="innerHTML" aria-label="Open {{.AccountID}}"{{end}}
+
+{{define "card-head"}}<div class="card-head"><div class="avatar sm" aria-hidden="true">{{initials .ProviderName}}</div><div class="card-id"><div class="name">{{.AccountID}}</div><div class="dim small">{{.ProviderName}}{{with .Plan}} · {{.}}{{end}}</div></div><span class="pill {{.Tone}}">{{.Badge}}</span></div>{{end}}
+
+{{define "lin-gauge"}}<div class="gauge"><div class="gauge-head"><span>{{.Label}}</span><span class="{{.Tone}}">{{.Caption}}</span></div><div class="bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></div>{{with .ResetIn}}<div class="dim small">resets in {{.}}</div>{{end}}</div>{{end}}
+
+{{define "mini-rows"}}{{with first . 3}}<table class="mini">{{range .}}<tr><th scope="row">{{.Label}}</th><td class="{{.Tone}}">{{.Value}}</td></tr>{{end}}</table>{{end}}{{end}}
+
+{{define "matrix"}}<table class="matrix" role="grid">
+  <thead><tr><th>Account</th><th>Status</th><th>Quota</th><th>Summary</th><th>Updated</th></tr></thead>
+  <tbody>{{range .Items}}<tr class="matrix-row{{if .Active}} selected{{end}}" {{template "card-open" .}} tabindex="0">
+    <td><div class="name">{{.AccountID}}</div><div class="dim small">{{.ProviderName}}</div></td>
+    <td><span class="pill {{.Tone}}">{{.Badge}}</span></td>
+    <td class="matrix-gauges">{{range .Gauges}}<span class="cell" title="{{.Label}}{{with .ResetIn}} · resets in {{.}}{{end}}"><span class="dim">{{.Label}}</span><span class="bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span><span class="{{.Tone}}">{{pctText .Percent}}%</span></span>{{else}}<span class="dim">—</span>{{end}}</td>
+    <td class="matrix-sum">{{.Summary}}</td>
+    <td class="dim small">{{ago .UpdatedAt}}</td>
+  </tr>{{end}}</tbody>
+</table>{{end}}
+
+{{define "bento"}}<div class="grid grid-bento">{{range .Items}}<button type="button" class="card tile{{if .Active}} selected{{end}}" {{template "card-open" .}}>
+  {{template "card-head" .}}
+  {{with .Tightest}}<div class="tile-big {{.Tone}}">{{pctText .Percent}}<small>%</small></div><div class="dim small">{{.Label}} · {{.Caption}}{{with .ResetIn}} · {{.}}{{end}}</div><div class="bar big"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></div>{{else}}<div class="tile-big dim">—</div>{{end}}
+  <div class="item-sub">{{.Summary}}</div>
+</button>{{end}}</div>{{end}}
+
+{{define "bars"}}<div class="grid">{{range .Items}}<button type="button" class="card agent{{if .Active}} selected{{end}}" {{template "card-open" .}}>
+  {{template "card-head" .}}
+  {{range .Gauges}}{{template "lin-gauge" .}}{{end}}
+  {{template "mini-rows" .Account}}
+  {{with .Trend}}{{spark .Points}}{{end}}
+  {{if not .Gauges}}{{with .Message}}<p class="dim small">{{.}}</p>{{end}}{{end}}
+</button>{{end}}</div>{{end}}
+
+{{define "dials"}}<div class="grid">{{range .Items}}<button type="button" class="card agent{{if .Active}} selected{{end}}" {{template "card-open" .}}>
+  {{template "card-head" .}}
+  {{if .Gauges}}<div class="dial-row">{{range .Gauges}}<div class="dial">{{dial .}}<span class="small">{{.Label}}</span><span class="dim small">{{.ResetIn}}</span></div>{{end}}</div>{{end}}
+  {{template "mini-rows" .Account}}
+  {{with .Trend}}{{spark .Points}}{{end}}
+  {{if not .Gauges}}{{with .Message}}<p class="dim small">{{.}}</p>{{end}}{{end}}
+</button>{{end}}</div>{{end}}
+
+{{define "strips"}}<div class="strips">{{range .Items}}<button type="button" class="card strip{{if .Active}} selected{{end}}" {{template "card-open" .}}>
+  {{template "card-head" .}}
+  <div class="strip-gauges">{{range .Gauges}}<div class="strip-gauge"><span class="dim small">{{.Label}}</span><span class="strip-track"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i><em>{{.Caption}}</em></span><span class="dim small">{{.ResetIn}}</span></div>{{else}}<span class="item-sub">{{.Summary}}</span>{{end}}</div>
+  <div class="strip-trend">{{with .Trend}}{{spark .Points}}{{end}}</div>
+</button>{{end}}</div>{{end}}
+
+{{define "inspect"}}<h2 id="inspect-title" class="sr-only" hx-swap-oob="outerHTML">{{.AccountID}}</h2>{{template "account" .}}{{end}}
 
 {{define "oob"}}<style id="theme-vars" hx-swap-oob="outerHTML">{{themeVars .Env.ThemeTokens}}</style>
 <div id="splash" class="splash" hx-swap-oob="outerHTML" hidden></div>

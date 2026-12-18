@@ -1,6 +1,7 @@
 package webserve
 
 import (
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,6 +13,7 @@ import (
 )
 
 const (
+	cookieLayout  = "au_layout"
 	cookieAccount = "au_account"
 	cookieFilter  = "au_filter"
 	cookieView    = "au_view"
@@ -112,6 +114,7 @@ func (s *Server) handleAppFragment(w http.ResponseWriter, r *http.Request) {
 		view = "detail"
 	}
 	in := pageInput{
+		Layout:        s.resolveLayout(r),
 		Filter:        s.resolveFilter(r),
 		Account:       account,
 		Dir:           strings.TrimSpace(q.Get("dir")),
@@ -384,6 +387,7 @@ func (s *Server) handleProviderAction(w http.ResponseWriter, r *http.Request) {
 
 	env := s.envelopeOrError()
 	in := pageInput{
+		Layout:        s.resolveLayout(r),
 		Filter:        s.resolveFilter(r),
 		Account:       readUICookie(r, cookieAccount),
 		MobileView:    readUICookie(r, cookieView),
@@ -413,7 +417,12 @@ func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in pageInput,
 }
 
 func (s *Server) renderAppEnv(w http.ResponseWriter, r *http.Request, env Envelope, toast, viewOverride string) {
+	s.renderAppEnvLayout(w, r, env, toast, viewOverride, s.resolveLayout(r))
+}
+
+func (s *Server) renderAppEnvLayout(w http.ResponseWriter, r *http.Request, env Envelope, toast, viewOverride, layout string) {
 	in := pageInput{
+		Layout:        layout,
 		Filter:        s.resolveFilter(r),
 		Account:       readUICookie(r, cookieAccount),
 		MobileView:    core.FirstNonEmpty(viewOverride, readUICookie(r, cookieView)),
@@ -448,7 +457,69 @@ func (s *Server) setAppCookies(w http.ResponseWriter, model pageModel) {
 	if model.Selected != nil {
 		selected = model.Selected.AccountID
 	}
+	s.setUICookie(w, cookieLayout, model.Layout.ID)
 	s.setUICookie(w, cookieAccount, selected)
 	s.setUICookie(w, cookieFilter, model.Filter)
 	s.setUICookie(w, cookieView, model.MobileView)
+}
+
+// resolveLayout picks the layout: explicit query, stored choice, then the
+// listening port's historical default.
+func (s *Server) resolveLayout(r *http.Request) string {
+	if q := strings.TrimSpace(r.URL.Query().Get("layout")); q != "" {
+		return layoutFor(q).ID
+	}
+	if c := readUICookie(r, cookieLayout); c != "" {
+		return layoutFor(c).ID
+	}
+	if _, port, err := net.SplitHostPort(r.Host); err == nil {
+		if l := layoutFromPort(port); l != "" {
+			return l
+		}
+	}
+	return layoutList[0].ID
+}
+
+// handleLayoutAction switches layout: layout=next, prev, or a layout ID.
+func (s *Server) handleLayoutAction(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUIAction(w, r) {
+		return
+	}
+	current := s.resolveLayout(r)
+	target := strings.TrimSpace(r.FormValue("layout"))
+	var id string
+	switch target {
+	case "", "next":
+		id = cycleLayout(current, 1)
+	case "prev":
+		id = cycleLayout(current, -1)
+	default:
+		id = layoutFor(target).ID
+	}
+	s.renderAppEnvLayout(w, r, s.envelopeOrError(), "Layout: "+layoutFor(id).Label, "", id)
+}
+
+// handleInspect renders one account's full detail for the card layouts' modal.
+func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !s.checkAuth(w, r) {
+		return
+	}
+	key := strings.TrimSpace(r.URL.Query().Get("account"))
+	env := s.envelopeOrError()
+	for _, a := range env.Views {
+		if a.Key == key || a.AccountID == key {
+			s.setUICookie(w, cookieAccount, a.AccountID)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			if err := executeTemplate(w, "inspect", a); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+			return
+		}
+	}
+	http.Error(w, "account not found", http.StatusNotFound)
 }

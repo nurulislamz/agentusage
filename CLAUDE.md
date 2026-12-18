@@ -97,7 +97,7 @@ UsageSnapshot → view.Build → view.Account{Gauges, Sections, Trend, Info}
 
 - `internal/view/` turns a snapshot into display-ready data (labels, formatted values, tones, badges) using each provider's `DashboardWidget` (gauge priority, label overrides, hidden metrics). Put formatting rules here, not in a renderer.
 - `internal/tui/` is a small Bubble Tea model (`model.go`) and lipgloss renderer (`render.go`). Keys: j/k move, r/R refresh, u used/remaining, t/T theme, / filter, i details, q quit.
-- `internal/webserve/` serves the same accounts as HTML (`page.go`, `templates/`, `ui/`).
+- `internal/webserve/` serves the same accounts as HTML (`page.go`, `templates/`, `ui/`) in six layouts: split, matrix, bento, bars, dials, strips (`v` cycles; card layouts open an account in a modal).
 - `internal/theme/` holds the colour palettes shared by both (cycled with `t`).
 
 ### Daemon & telemetry (`internal/daemon/`, `internal/telemetry/`)
