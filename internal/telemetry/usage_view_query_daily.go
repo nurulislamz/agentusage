@@ -17,12 +17,7 @@ func queryDailyTotals(ctx context.Context, db *sql.DB, filter usageFilter) ([]te
 			date(occurred_at) AS day,
 			SUM(COALESCE(cost_usd, 0)) AS cost_usd,
 			SUM(COALESCE(requests, 1)) AS requests,
-			SUM(COALESCE(total_tokens,
-				COALESCE(input_tokens, 0) +
-				COALESCE(output_tokens, 0) +
-				COALESCE(reasoning_tokens, 0) +
-				COALESCE(cache_read_tokens, 0) +
-				COALESCE(cache_write_tokens, 0))) AS tokens
+			SUM(`+billableTokensExpr+`) AS tokens
 		FROM deduped_usage
 		WHERE 1=1
 		  AND event_type = 'message_usage'
@@ -148,12 +143,7 @@ func queryDailyClientTokens(ctx context.Context, db *sql.DB, filter usageFilter)
 		SELECT
 			date(occurred_at) AS day,
 			%s AS source_name,
-			SUM(COALESCE(total_tokens,
-				COALESCE(input_tokens, 0) +
-				COALESCE(output_tokens, 0) +
-				COALESCE(reasoning_tokens, 0) +
-				COALESCE(cache_read_tokens, 0) +
-				COALESCE(cache_write_tokens, 0))) AS tokens
+			SUM(`+billableTokensExpr+`) AS tokens
 		FROM deduped_usage
 		WHERE 1=1
 		  AND event_type = 'message_usage'

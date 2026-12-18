@@ -7,6 +7,28 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
+// providerSectionHeadings names a provider-mix section for each burn mode.
+type providerSectionHeadings struct {
+	tokens, cost, requests string
+	// hiddenCostTokens, when set, replaces tokens while costs are hidden
+	// (avoids "Burn", which connotes spend).
+	hiddenCostTokens string
+}
+
+var (
+	vendorHeadings = providerSectionHeadings{
+		tokens:           "Provider Burn (tokens)",
+		cost:             "Provider Burn (credits)",
+		requests:         "Provider Activity (requests)",
+		hiddenCostTokens: "Provider Usage (tokens)",
+	}
+	upstreamHeadings = providerSectionHeadings{
+		tokens:   "Hosting Providers (tokens)",
+		cost:     "Hosting Providers (credits)",
+		requests: "Hosting Providers (requests)",
+	}
+)
+
 func buildProviderVendorCompositionLines(snap core.UsageSnapshot, innerW int, expanded bool) ([]string, map[string]bool) {
 	return buildProviderVendorCompositionLinesWithHide(snap, innerW, expanded, false)
 }
@@ -15,131 +37,12 @@ func buildProviderVendorCompositionLines(snap core.UsageSnapshot, innerW int, ex
 // When hideCosts is true and burn mode resolves to "cost", we fall back to
 // tokens/requests so the section never renders dollar segments.
 func buildProviderVendorCompositionLinesWithHide(snap core.UsageSnapshot, innerW int, expanded bool, hideCosts bool) ([]string, map[string]bool) {
-	allProviders, usedKeys := collectProviderVendorMix(snap)
-	if len(allProviders) == 0 {
+	providers, usedKeys := collectProviderVendorMix(snap)
+	lines := renderProviderMixSection(snap.AccountID, providers, vendorHeadings, innerW, expanded, hideCosts)
+	if lines == nil {
 		return nil, nil
-	}
-	providers, hiddenCount := limitProviderMix(allProviders, expanded, 4)
-	providerColors := buildProviderColorMap(allProviders, snap.AccountID)
-
-	totalCost := float64(0)
-	totalTokens := float64(0)
-	totalRequests := float64(0)
-	for _, provider := range allProviders {
-		totalCost += provider.cost
-		totalTokens += provider.input + provider.output
-		totalRequests += provider.requests
-	}
-
-	mode, total := selectBurnMode(totalTokens, totalCost, totalRequests)
-	if hideCosts && mode == "cost" {
-		switch {
-		case totalTokens > 0:
-			mode, total = "tokens", totalTokens
-		case totalRequests > 0:
-			mode, total = "requests", totalRequests
-		default:
-			return nil, nil
-		}
-	}
-	if total <= 0 {
-		return nil, nil
-	}
-
-	barW := innerW - 2
-	if barW < 12 {
-		barW = 12
-	}
-	if barW > 40 {
-		barW = 40
-	}
-
-	heading := "Provider Burn (tokens)"
-	if mode == "cost" {
-		heading = "Provider Burn (credits)"
-	} else if mode == "requests" {
-		heading = "Provider Activity (requests)"
-	}
-	if hideCosts {
-		// Rebrand away from "Burn" which connotes spend. Section is now token
-		// or request flow only.
-		switch mode {
-		case "requests":
-			heading = "Provider Activity (requests)"
-		default:
-			heading = "Provider Usage (tokens)"
-		}
-	}
-
-	providerClients := make([]clientMixEntry, 0, len(allProviders))
-	for _, provider := range allProviders {
-		value := provider.requests
-		if mode == "cost" {
-			value = provider.cost
-		} else if mode == "tokens" {
-			value = provider.input + provider.output
-		}
-		if value > 0 {
-			providerClients = append(providerClients, clientMixEntry{name: provider.name, total: value})
-		}
-	}
-	if len(providerClients) == 0 {
-		return nil, nil
-	}
-
-	lines := []string{
-		lipgloss.NewStyle().Foreground(colorSubtext).Bold(true).Render(heading),
-		"  " + renderClientMixBar(providerClients, total, barW, providerColors, "tokens"),
-	}
-
-	for idx, provider := range providers {
-		value := provider.requests
-		if mode == "cost" {
-			value = provider.cost
-		} else if mode == "tokens" {
-			value = provider.input + provider.output
-		}
-		if value <= 0 {
-			continue
-		}
-		pct := value / total * 100
-		label := prettifyModelName(provider.name)
-		colorDot := lipgloss.NewStyle().Foreground(providerColors[provider.name]).Render("■")
-		maxLabelLen := tableLabelMaxLen(innerW)
-		if len(label) > maxLabelLen {
-			label = label[:maxLabelLen-1] + "…"
-		}
-		displayLabel := fmt.Sprintf("%s %d %s", colorDot, idx+1, label)
-		valueStr := fmt.Sprintf("%2.0f%% %s req", pct, shortCompact(provider.requests))
-		if mode == "tokens" {
-			valueStr = fmt.Sprintf("%2.0f%% %s tok · %s req", pct, shortCompact(provider.input+provider.output), shortCompact(provider.requests))
-			if provider.cost > 0 && !hideCosts {
-				valueStr += fmt.Sprintf(" · %s", formatUSD(provider.cost))
-			}
-		} else if mode == "cost" {
-			valueStr = fmt.Sprintf("%2.0f%% %s tok · %s req · %s", pct, shortCompact(provider.input+provider.output), shortCompact(provider.requests), formatUSD(provider.cost))
-		}
-		lines = append(lines, renderDotLeaderRow(displayLabel, valueStr, innerW))
-	}
-	if hiddenCount > 0 {
-		lines = append(lines, dimStyle.Render(fmt.Sprintf("+ %d more providers (Ctrl+O)", hiddenCount)))
 	}
 	return lines, usedKeys
-}
-
-func collectProviderVendorMix(snap core.UsageSnapshot) ([]providerMixEntry, map[string]bool) {
-	entries, usedKeys := core.ExtractProviderBreakdown(snap)
-	providers := make([]providerMixEntry, 0, len(entries))
-	for _, entry := range entries {
-		providers = append(providers, providerMixEntry{
-			name:     entry.Name,
-			cost:     entry.Cost,
-			input:    entry.Input,
-			output:   entry.Output,
-			requests: entry.Requests,
-		})
-	}
-	return providers, usedKeys
 }
 
 func buildUpstreamProviderCompositionLines(snap core.UsageSnapshot, innerW int, expanded bool) ([]string, map[string]bool) {
@@ -148,19 +51,45 @@ func buildUpstreamProviderCompositionLines(snap core.UsageSnapshot, innerW int, 
 
 // buildUpstreamProviderCompositionLinesWithHide is the hide-costs-aware variant.
 func buildUpstreamProviderCompositionLinesWithHide(snap core.UsageSnapshot, innerW int, expanded bool, hideCosts bool) ([]string, map[string]bool) {
-	allProviders, usedKeys := collectUpstreamProviderMix(snap)
-	if len(allProviders) == 0 {
+	entries, usedKeys := core.ExtractUpstreamProviderBreakdown(snap)
+	lines := renderProviderMixSection(snap.AccountID, toProviderMix(entries), upstreamHeadings, innerW, expanded, hideCosts)
+	if lines == nil {
 		return nil, nil
 	}
-	providers, hiddenCount := limitProviderMix(allProviders, expanded, 4)
-	providerColors := buildProviderColorMap(allProviders, snap.AccountID)
+	return lines, usedKeys
+}
 
-	totalCost := float64(0)
-	totalTokens := float64(0)
-	totalRequests := float64(0)
+func collectProviderVendorMix(snap core.UsageSnapshot) ([]providerMixEntry, map[string]bool) {
+	entries, usedKeys := core.ExtractProviderBreakdown(snap)
+	return toProviderMix(entries), usedKeys
+}
+
+func toProviderMix(entries []core.ProviderBreakdownEntry) []providerMixEntry {
+	out := make([]providerMixEntry, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, providerMixEntry{
+			name:     entry.Name,
+			cost:     entry.Cost,
+			input:    entry.Input,
+			output:   entry.Output,
+			tokens:   entry.TotalTokens(),
+			requests: entry.Requests,
+		})
+	}
+	return out
+}
+
+func renderProviderMixSection(accountID string, allProviders []providerMixEntry, headings providerSectionHeadings, innerW int, expanded, hideCosts bool) []string {
+	if len(allProviders) == 0 {
+		return nil
+	}
+	providers, hiddenCount := limitProviderMix(allProviders, expanded, 4)
+	providerColors := buildProviderColorMap(allProviders, accountID)
+
+	var totalCost, totalTokens, totalRequests float64
 	for _, provider := range allProviders {
 		totalCost += provider.cost
-		totalTokens += provider.input + provider.output
+		totalTokens += provider.tokens
 		totalRequests += provider.requests
 	}
 
@@ -172,97 +101,79 @@ func buildUpstreamProviderCompositionLinesWithHide(snap core.UsageSnapshot, inne
 		case totalRequests > 0:
 			mode, total = "requests", totalRequests
 		default:
-			return nil, nil
+			return nil
 		}
 	}
 	if total <= 0 {
-		return nil, nil
+		return nil
 	}
 
-	barW := innerW - 2
-	if barW < 12 {
-		barW = 12
-	}
-	if barW > 40 {
-		barW = 40
-	}
-
-	heading := "Hosting Providers (tokens)"
-	if mode == "cost" {
-		heading = "Hosting Providers (credits)"
-	} else if mode == "requests" {
-		heading = "Hosting Providers (requests)"
+	valueOf := func(p providerMixEntry) float64 {
+		switch mode {
+		case "cost":
+			return p.cost
+		case "tokens":
+			return p.tokens
+		}
+		return p.requests
 	}
 
-	providerClients := make([]clientMixEntry, 0, len(allProviders))
+	heading := headings.requests
+	switch {
+	case mode == "cost":
+		heading = headings.cost
+	case mode == "tokens" && hideCosts && headings.hiddenCostTokens != "":
+		heading = headings.hiddenCostTokens
+	case mode == "tokens":
+		heading = headings.tokens
+	}
+
+	barEntries := make([]clientMixEntry, 0, len(allProviders))
 	for _, provider := range allProviders {
-		value := provider.requests
-		if mode == "cost" {
-			value = provider.cost
-		} else if mode == "tokens" {
-			value = provider.input + provider.output
-		}
-		if value > 0 {
-			providerClients = append(providerClients, clientMixEntry{name: provider.name, total: value})
+		if v := valueOf(provider); v > 0 {
+			barEntries = append(barEntries, clientMixEntry{name: provider.name, total: v})
 		}
 	}
-	if len(providerClients) == 0 {
-		return nil, nil
+	if len(barEntries) == 0 {
+		return nil
 	}
 
+	barW := max(12, min(40, innerW-2))
 	lines := []string{
 		lipgloss.NewStyle().Foreground(colorSubtext).Bold(true).Render(heading),
-		"  " + renderClientMixBar(providerClients, total, barW, providerColors, "tokens"),
+		"  " + renderClientMixBar(barEntries, total, barW, providerColors, "tokens"),
 	}
 
+	maxLabelLen := tableLabelMaxLen(innerW)
 	for idx, provider := range providers {
-		value := provider.requests
-		if mode == "cost" {
-			value = provider.cost
-		} else if mode == "tokens" {
-			value = provider.input + provider.output
-		}
+		value := valueOf(provider)
 		if value <= 0 {
 			continue
 		}
 		pct := value / total * 100
 		label := prettifyModelName(provider.name)
-		colorDot := lipgloss.NewStyle().Foreground(providerColors[provider.name]).Render("■")
-		maxLabelLen := tableLabelMaxLen(innerW)
 		if len(label) > maxLabelLen {
 			label = label[:maxLabelLen-1] + "…"
 		}
+		colorDot := lipgloss.NewStyle().Foreground(providerColors[provider.name]).Render("■")
 		displayLabel := fmt.Sprintf("%s %d %s", colorDot, idx+1, label)
+
 		valueStr := fmt.Sprintf("%2.0f%% %s req", pct, shortCompact(provider.requests))
-		if mode == "tokens" {
-			valueStr = fmt.Sprintf("%2.0f%% %s tok · %s req", pct, shortCompact(provider.input+provider.output), shortCompact(provider.requests))
+		switch mode {
+		case "tokens":
+			valueStr = fmt.Sprintf("%2.0f%% %s tok · %s req", pct, shortCompact(provider.tokens), shortCompact(provider.requests))
 			if provider.cost > 0 && !hideCosts {
-				valueStr += fmt.Sprintf(" · %s", formatUSD(provider.cost))
+				valueStr += " · " + formatUSD(provider.cost)
 			}
-		} else if mode == "cost" {
-			valueStr = fmt.Sprintf("%2.0f%% %s tok · %s req · %s", pct, shortCompact(provider.input+provider.output), shortCompact(provider.requests), formatUSD(provider.cost))
+		case "cost":
+			valueStr = fmt.Sprintf("%2.0f%% %s tok · %s req · %s", pct, shortCompact(provider.tokens), shortCompact(provider.requests), formatUSD(provider.cost))
 		}
 		lines = append(lines, renderDotLeaderRow(displayLabel, valueStr, innerW))
 	}
 	if hiddenCount > 0 {
 		lines = append(lines, dimStyle.Render(fmt.Sprintf("+ %d more providers (Ctrl+O)", hiddenCount)))
 	}
-	return lines, usedKeys
-}
-
-func collectUpstreamProviderMix(snap core.UsageSnapshot) ([]providerMixEntry, map[string]bool) {
-	entries, usedKeys := core.ExtractUpstreamProviderBreakdown(snap)
-	result := make([]providerMixEntry, 0, len(entries))
-	for _, entry := range entries {
-		result = append(result, providerMixEntry{
-			name:     entry.Name,
-			cost:     entry.Cost,
-			input:    entry.Input,
-			output:   entry.Output,
-			requests: entry.Requests,
-		})
-	}
-	return result, usedKeys
+	return lines
 }
 
 func limitProviderMix(providers []providerMixEntry, expanded bool, maxVisible int) ([]providerMixEntry, int) {

@@ -159,20 +159,20 @@ func TestRenderDetailContent_HideCostsNoDollarSign(t *testing.T) {
 }
 
 func TestResolveHideCosts_ModelIntegration(t *testing.T) {
-	// Subscription claude_code account: auto policy hides costs by default.
+	// Subscription codex account: auto policy hides costs by default.
 	subSnap := core.UsageSnapshot{
-		ProviderID: "claude_code",
-		AccountID:  "claude-code",
-		Raw:        map[string]string{"subscription": "active"},
+		ProviderID: "codex",
+		AccountID:  "codex-pro",
+		Raw:        map[string]string{"plan_type": "pro"},
 	}
 	m := Model{}
 	if !m.resolveHideCosts(subSnap) {
-		t.Errorf("default auto policy should hide costs for subscription claude_code")
+		t.Errorf("default auto policy should hide costs for codex pro")
 	}
 
 	// Per-account override beats auto.
 	show := false
-	m.hideCostsByAccount = map[string]*bool{"claude-code": &show}
+	m.hideCostsByAccount = map[string]*bool{"codex-pro": &show}
 	if m.resolveHideCosts(subSnap) {
 		t.Errorf("per-account override false should show costs")
 	}

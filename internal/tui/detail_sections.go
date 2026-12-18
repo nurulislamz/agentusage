@@ -730,19 +730,21 @@ func buildDetailCostSection(snap core.UsageSnapshot, widget core.DashboardWidget
 	}
 
 	// Model cost breakdown.
-	models := core.ExtractAnalyticsModelUsage(snap)
+	// Same source and token definition as the Model Burn section, so the two
+	// never disagree about a model's volume.
+	models, _ := core.ExtractModelBreakdown(snap)
 	if len(models) > 0 {
 		var modelCostLines []string
 		for _, model := range models {
-			if model.CostUSD <= 0 {
+			if model.Cost <= 0 {
 				continue
 			}
 			name := prettifyModelName(model.Name)
 			tokInfo := ""
-			if model.InputTokens > 0 || model.OutputTokens > 0 {
-				tokInfo = fmt.Sprintf(" · %s tok", shortCompact(model.InputTokens+model.OutputTokens))
+			if total := model.TotalTokens(); total > 0 {
+				tokInfo = fmt.Sprintf(" · %s tok", shortCompact(total))
 			}
-			value := formatUSD(model.CostUSD) + tokInfo
+			value := formatUSD(model.Cost) + tokInfo
 			modelCostLines = append(modelCostLines, renderDotLeaderRow("  "+name, value, innerW))
 		}
 		if len(modelCostLines) > 0 {

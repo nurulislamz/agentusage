@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -142,6 +143,7 @@ type oauthAcct struct {
 	DisplayName           string `json:"displayName"`
 	AccountCreatedAt      string `json:"accountCreatedAt"`
 	SubscriptionCreatedAt string `json:"subscriptionCreatedAt"`
+	OrganizationType      string `json:"organizationType"`
 }
 
 type s1mAccess struct {
@@ -328,7 +330,11 @@ func (p *Provider) DetailWidget() core.DetailWidget {
 	return core.CodingToolDetailWidget(true)
 }
 
-// HasChanged reports whether any of the local data sources have been modified since the given time.
+// usageAPIMaxStaleness bounds how old the live quota may get between polls.
+const usageAPIMaxStaleness = 60 * time.Second
+
+// HasChanged reports whether any of the local data sources have been modified
+// since the given time, or the live quota is due for a refresh.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
 	home, _ := os.UserHomeDir()
 	claudeDir := filepath.Join(home, ".claude")
@@ -338,11 +344,22 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 	}
 
 	normalizeLegacyPaths(&acct)
+	accountPath := acct.Path("account_config", filepath.Join(home, ".claude.json"))
+
+	// The 5h/7d quota is remote and moves whenever Claude is used anywhere
+	// (other machines, claude.ai), so cap how long local-file change
+	// detection may hold back a refresh once an account is configured.
+	if time.Since(since) >= usageAPIMaxStaleness {
+		if _, err := os.Stat(accountPath); err == nil {
+			return true, nil
+		}
+	}
+
 	return shared.AnyPathModifiedAfter([]string{
 		filepath.Join(claudeDir, "projects"),
 		filepath.Join(home, ".config", "claude", "projects"),
 		acct.Path("stats_cache", ""),
-		acct.Path("account_config", filepath.Join(home, ".claude.json")),
+		accountPath,
 		filepath.Join(claudeDir, "settings.json"),
 	}, since), nil
 }
@@ -381,16 +398,20 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 
 	statsCandidates := buildStatsCandidates(statsPath, claudeDir, home)
 	snap.Raw["stats_candidates"] = strings.Join(statsCandidates, ", ")
+	// stats-cache.json is optional (current Claude Code builds no longer
+	// write it), so only a file that exists but can't be read is an error.
 	var statsErr error
 	for _, candidate := range statsCandidates {
-		if err := p.readStats(candidate, &snap); err != nil {
-			statsErr = err
-			continue
+		err := p.readStats(candidate, &snap)
+		if err == nil {
+			hasData = true
+			snap.Raw["stats_path"] = candidate
+			statsErr = nil
+			break
 		}
-		hasData = true
-		snap.Raw["stats_path"] = candidate
-		statsErr = nil
-		break
+		if !errors.Is(err, fs.ErrNotExist) {
+			statsErr = err
+		}
 	}
 	if statsErr != nil {
 		snap.Raw["stats_error"] = statsErr.Error()
@@ -627,9 +648,10 @@ func (p *Provider) tryUsageAuthSource(ctx context.Context, src usageAuthSource, 
 	}
 	usage, err := fetchUsageAPIWithAuth(ctx, url, setAuth)
 	if err != nil && src.reauth != nil && strings.Contains(err.Error(), "API returned 401") {
+		rejected := err
 		setAuth, err = src.reauth()
 		if err != nil {
-			return err
+			return fmt.Errorf("%w (renewal failed: %v)", rejected, err)
 		}
 		usage, err = fetchUsageAPIWithAuth(ctx, url, setAuth)
 	}

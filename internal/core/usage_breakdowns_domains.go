@@ -276,6 +276,7 @@ func ExtractProviderBreakdown(s UsageSnapshot) ([]ProviderBreakdownEntry, map[st
 		cost     float64
 		input    float64
 		output   float64
+		total    float64
 		requests float64
 	}
 	type fieldState struct {
@@ -334,6 +335,9 @@ func ExtractProviderBreakdown(s UsageSnapshot) ([]ProviderBreakdownEntry, map[st
 			recordInput(strings.TrimSuffix(strings.TrimPrefix(key, "provider_"), "_input_tokens"), *metric.Used, key)
 		case strings.HasSuffix(key, "_output_tokens"):
 			recordOutput(strings.TrimSuffix(strings.TrimPrefix(key, "provider_"), "_output_tokens"), *metric.Used, key)
+		case strings.HasSuffix(key, "_total_tokens"):
+			ensure(strings.TrimSuffix(strings.TrimPrefix(key, "provider_"), "_total_tokens")).total += *metric.Used
+			usedKeys[key] = true
 		case strings.HasSuffix(key, "_requests"):
 			recordRequests(strings.TrimSuffix(strings.TrimPrefix(key, "provider_"), "_requests"), *metric.Used, key)
 		}
@@ -424,12 +428,13 @@ func ExtractProviderBreakdown(s UsageSnapshot) ([]ProviderBreakdownEntry, map[st
 			Cost:     entry.cost,
 			Input:    entry.input,
 			Output:   entry.output,
+			Total:    entry.total,
 			Requests: entry.requests,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ti := out[i].Input + out[i].Output
-		tj := out[j].Input + out[j].Output
+		ti := out[i].TotalTokens()
+		tj := out[j].TotalTokens()
 		if ti != tj {
 			return ti > tj
 		}
@@ -492,8 +497,8 @@ func ExtractUpstreamProviderBreakdown(s UsageSnapshot) ([]ProviderBreakdownEntry
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ti := out[i].Input + out[i].Output
-		tj := out[j].Input + out[j].Output
+		ti := out[i].TotalTokens()
+		tj := out[j].TotalTokens()
 		if ti != tj {
 			return ti > tj
 		}

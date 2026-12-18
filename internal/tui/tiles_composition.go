@@ -33,6 +33,7 @@ type providerMixEntry struct {
 	cost     float64
 	input    float64
 	output   float64
+	tokens   float64 // billable total; see core.ProviderBreakdownEntry.TotalTokens
 	requests float64
 }
 

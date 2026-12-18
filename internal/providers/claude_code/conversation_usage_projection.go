@@ -109,7 +109,7 @@ func applyConversationUsageProjection(snap *core.UsageSnapshot, p conversationUs
 		setMetricMax(snap, key+"_output_tokens", totals.output, "tokens", "all-time")
 		setMetricMax(snap, key+"_cached_tokens", totals.cached, "tokens", "all-time")
 		setMetricMax(snap, key+"_reasoning_tokens", totals.reasoning, "tokens", "all-time")
-		setMetricMax(snap, key+"_total_tokens", totals.input+totals.output+totals.cached+totals.cacheCreate+totals.reasoning, "tokens", "all-time")
+		setMetricMax(snap, key+"_total_tokens", totals.input+totals.output+totals.cacheCreate+totals.reasoning, "tokens", "all-time") // billable: cache reads excluded
 		setMetricMax(snap, key+"_sessions", totals.sessions, "sessions", "all-time")
 	}
 

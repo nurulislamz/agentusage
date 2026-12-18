@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -515,10 +516,9 @@ func computeDisplayInfoRaw(snap core.UsageSnapshot, widget core.DashboardWidget,
 		info.tagEmoji = "⚡"
 		info.tagLabel = "Usage"
 		info.reason = "usage_five_hour"
-		rem := 100 - *fh.Used
-		if fh.Remaining != nil {
-			rem = *fh.Remaining
-		}
+		// The headline reflects the tightest quota window, not just the 5h
+		// one: a fresh 5h window with a nearly-spent week is still nearly spent.
+		rem, _ := tightestUsageRemaining(snap, time.Now(), claudeQuotaKeys...)
 		if isUsedMode {
 			info.gaugePercent = 100 - rem
 			info.summary = formatPercentSummary(100-rem, true)
@@ -1042,4 +1042,37 @@ func cursorPrimaryRemaining(snap core.UsageSnapshot) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// claudeQuotaKeys are the claude_code usage-API windows, in display order.
+var claudeQuotaKeys = []string{
+	"usage_five_hour", "usage_seven_day", "usage_seven_day_sonnet",
+	"usage_seven_day_opus", "usage_seven_day_cowork",
+}
+
+// tightestUsageRemaining returns the lowest remaining percentage across the
+// given percent-used metrics. A window whose reset time has already passed
+// counts as fully available, since the stored value predates the reset.
+func tightestUsageRemaining(snap core.UsageSnapshot, now time.Time, keys ...string) (float64, bool) {
+	best, found := 100.0, false
+	for _, k := range keys {
+		m, ok := snap.Metrics[k]
+		if !ok || (m.Used == nil && m.Remaining == nil) {
+			continue
+		}
+		rem := 100.0
+		if m.Remaining != nil {
+			rem = *m.Remaining
+		} else {
+			rem = 100 - *m.Used
+		}
+		if r, ok := snap.Resets[k]; ok && !r.IsZero() && !r.After(now) {
+			rem = 100
+		}
+		rem = math.Max(0, math.Min(100, rem))
+		if !found || rem < best {
+			best, found = rem, true
+		}
+	}
+	return best, found
 }

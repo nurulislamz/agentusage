@@ -56,7 +56,17 @@ type ProviderBreakdownEntry struct {
 	Cost     float64
 	Input    float64
 	Output   float64
+	Total    float64 // billable tokens when the source reports them; 0 otherwise
 	Requests float64
+}
+
+// TotalTokens is the provider's billable token volume, falling back to
+// input+output for sources that don't report cache/reasoning tokens.
+func (e ProviderBreakdownEntry) TotalTokens() float64 {
+	if e.Total > 0 {
+		return e.Total
+	}
+	return e.Input + e.Output
 }
 
 type ClientBreakdownEntry struct {
