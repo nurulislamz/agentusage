@@ -119,17 +119,6 @@ type rosterItem struct {
 	Tightest *view.Gauge
 }
 
-// QuotaCells returns the first three gauges as fixed matrix columns.
-func (it rosterItem) QuotaCells() []*view.Gauge {
-	cells := make([]*view.Gauge, 3)
-	for i := range cells {
-		if i < len(it.Gauges) {
-			cells[i] = &it.Gauges[i]
-		}
-	}
-	return cells
-}
-
 func buildPage(env Envelope, in pageInput) pageModel {
 	m := pageModel{
 		Env:            env,
@@ -273,6 +262,9 @@ var templateFuncs = template.FuncMap{
 	"pct":       func(v float64) string { return strconv.FormatFloat(math.Max(0, math.Min(100, v)), 'f', 1, 64) },
 	"sharePct":  func(v float64) string { return strconv.FormatFloat(math.Max(0, math.Min(1, v))*100, 'f', 1, 64) },
 	"pctText":   pctText,
+	"band":      band,
+	"bandTitle": bandTitle,
+	"bentoSpan": bentoSpan,
 	"spark":     sparkline,
 	"dial":      dial,
 	"first":     firstRows,
@@ -314,6 +306,49 @@ func pctText(v float64) string {
 		return strconv.FormatFloat(v, 'f', 1, 64)
 	}
 	return strconv.FormatFloat(math.Round(v), 'f', 0, 64)
+}
+
+// band is the short time-band pill for a gauge: "5h", "7d", "30d", or "Quota".
+func band(g view.Gauge) string {
+	if g.Window != "" {
+		return g.Window
+	}
+	l := strings.ToLower(g.Label)
+	switch {
+	case strings.Contains(l, "5h"), strings.Contains(l, "5-hour"), strings.Contains(l, "five hour"):
+		return "5h"
+	case strings.Contains(l, "week"), strings.Contains(l, "7d"):
+		return "7d"
+	case strings.Contains(l, "month"), strings.Contains(l, "30d"):
+		return "30d"
+	case strings.Contains(l, "daily"), strings.Contains(l, "24h"):
+		return "24h"
+	}
+	return "Quota"
+}
+
+var bandWordsRe = regexp.MustCompile(`(?i)\(\s*(5h|weekly|7d|30d|monthly)?\s*(limit)?\s*\)|\b(5h|5-hour|five hour|weekly|7d|30d|monthly|daily|limit|remaining)\b`)
+
+// bandTitle is the gauge label without the window words the pill shows,
+// e.g. "Gemini (5h Limit)" → "Gemini", "Weekly Quota" → "Quota".
+func bandTitle(g view.Gauge) string {
+	t := strings.Join(strings.Fields(bandWordsRe.ReplaceAllString(g.Label, " ")), " ")
+	t = strings.Trim(t, " -·()")
+	if t == "" {
+		return g.Label
+	}
+	return t
+}
+
+// bentoSpan sizes a bento tile: wide for many quotas so rows don't squash.
+func bentoSpan(a view.Account) string {
+	switch {
+	case len(a.Gauges) > 3:
+		return "wide"
+	case len(a.Gauges) == 0 && len(a.Sections) == 0:
+		return "compact"
+	}
+	return "standard"
 }
 
 // dial renders a radial gauge for g.

@@ -435,6 +435,24 @@ func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload) {
 		}
 	}
 
+	// Synthesize the weekly window if only 5h was emitted. fetchAvailableModels
+	// reports each model's binding (lowest) limit, so a 5h report means the
+	// weekly fraction is at least as high: exact when 5h is full, a
+	// conservative lower bound otherwise. No reset time is known.
+	if _, hasGeminiWk := snap.Metrics["quota_gemini_weekly"]; !hasGeminiWk {
+		if g5, hasGemini5h := snap.Metrics["quota_gemini_5h"]; hasGemini5h && g5.Remaining != nil {
+			rem := *g5.Remaining
+			snap.Metrics["quota_gemini_weekly"] = core.Metric{
+				Limit:     core.Float64Ptr(100),
+				Used:      core.Float64Ptr(100 - rem),
+				Remaining: core.Float64Ptr(rem),
+				Unit:      "%",
+				Window:    "7d",
+			}
+			snap.SetDiagnostic("gemini_weekly", "derived from the 5h report (lower bound)")
+		}
+	}
+
 	// Synthesize 5h window if only weekly was emitted.
 	if _, hasGemini5h := snap.Metrics["quota_gemini_5h"]; !hasGemini5h {
 		if gWk, hasGeminiWk := snap.Metrics["quota_gemini_weekly"]; hasGeminiWk && gWk.Remaining != nil {

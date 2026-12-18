@@ -79,3 +79,19 @@ func TestFetchUsesModelQuotasWhenSummaryForbidden(t *testing.T) {
 		t.Errorf("quota_gemini_weekly = %+v", m)
 	}
 }
+
+func TestGeminiWeeklyDerivedFromFiveHour(t *testing.T) {
+	snap := core.NewUsageSnapshot("antigravity", "a")
+	reset := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	projectSnapshot(&snap, quotaPayload{
+		Quota:      map[string]quotaBucketState{"gemini-5h": {RemainingFraction: frac(0.8), ResetTime: reset}},
+		ReceivedAt: time.Now().UTC(),
+	})
+	wk, ok := snap.Metrics["quota_gemini_weekly"]
+	if !ok || wk.Remaining == nil || *wk.Remaining != 80 || wk.Window != "7d" {
+		t.Fatalf("quota_gemini_weekly = %+v, want derived 80%% lower bound", wk)
+	}
+	if _, hasReset := snap.Resets["quota_gemini_weekly"]; hasReset {
+		t.Errorf("derived weekly should not invent a reset time")
+	}
+}

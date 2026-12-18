@@ -101,13 +101,24 @@
 
 {{define "layout-body"}}{{if eq .Layout.ID "matrix"}}{{template "matrix" .}}{{else if eq .Layout.ID "bento"}}{{template "bento" .}}{{else if eq .Layout.ID "dials"}}{{template "dials" .}}{{else if eq .Layout.ID "strips"}}{{template "strips" .}}{{else}}{{template "bars" .}}{{end}}{{end}}
 
-{{define "card-open"}}hx-get="inspect?account={{urlquery .Key}}" hx-target="#inspect-content" hx-swap="innerHTML" aria-label="Open {{.AccountID}}"{{end}}
+{{define "card-open"}}hx-get="inspect?account={{urlquery .Key}}" hx-target="#inspect-content" hx-swap="innerHTML" aria-label="Inspect {{.AccountID}}"{{end}}
 
-{{define "card-head"}}<div class="card-head"><div class="avatar sm" aria-hidden="true">{{initials .ProviderName}}</div><div class="card-id"><div class="name">{{.AccountID}}</div><div class="dim small">{{.ProviderName}}{{with .Plan}} · {{.}}{{end}}</div></div><span class="pill {{.Tone}}">{{.Badge}}</span></div>{{template "reset-chips" .Resets}}{{end}}
+{{define "group-header"}}<header class="provider-group-header">
+    <div class="provider-group-title"><span class="provider-indicator" aria-hidden="true"></span><span class="provider-name">{{.ProviderName}}</span><span class="provider-count">{{len .Items}} {{if eq (len .Items) 1}}AGENT{{else}}AGENTS{{end}}</span></div>
+    <span class="pill {{.Rollup}}">{{.RollupLabel}}</span>
+  </header>{{end}}
 
-{{define "lin-gauge"}}<div class="gauge"><div class="gauge-head"><span>{{.Label}}</span><span class="{{.Tone}}">{{.Caption}}</span></div><div class="bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></div>{{with .ResetIn}}<div class="dim small">resets in {{.}}</div>{{end}}</div>{{end}}
+{{define "identity"}}<div class="card-identity"><div class="card-avatar">{{initials .ProviderName}}</div><div class="card-id"><div class="agent-name">{{.AccountID}}</div><div class="agent-plan">{{.ProviderName}}{{with .Plan}} · {{.}}{{end}}</div></div></div>{{end}}
 
-{{define "mini-rows"}}{{with first . 3}}<table class="mini">{{range .}}<tr><th scope="row">{{.Label}}</th><td class="{{.Tone}}">{{.Value}}</td></tr>{{end}}</table>{{end}}{{end}}
+{{define "agent-head"}}<div class="agent-head">{{template "identity" .}}<span class="pill {{.Tone}}">{{.Badge}}</span></div>{{end}}
+
+{{define "q-title"}}<span class="q-title"><span class="q-pill">{{band .}}</span> <span class="q-name">{{bandTitle .}}</span>{{if lt .RemainingPercent 0.5}} <span class="limit-flag">Limit reached</span>{{end}}</span>{{end}}
+
+{{define "lin-gauge"}}<div class="quota-row lin-gauge {{.Tone}}"><div class="q-header">{{template "q-title" .}}<span class="q-vals">{{pctText .Percent}}%</span></div><div class="lin-track"><i class="q-bar {{.Tone}}" style="width:{{pct .Percent}}%"></i></div><div class="q-foot"><span>{{.Caption}}</span><span>{{with .ResetIn}}resets in {{.}}{{else}}—{{end}}</span></div></div>{{end}}
+
+{{define "metric-table"}}{{with first . 3}}<table class="metric-table"><tbody>{{range .}}<tr><th scope="row">{{.Label}}</th><td class="{{.Tone}}">{{.Value}}</td></tr>{{end}}</tbody></table>{{end}}{{end}}
+
+{{define "card-footer"}}<div class="card-footer">{{with .NextReset}}<span class="next-reset{{if .Urgent}} urgent{{end}}">next reset {{.Label}} · {{.In}}</span>{{else}}<span>{{with ago .UpdatedAt}}updated {{.}}{{end}}</span>{{end}}<span class="card-inspect">Inspect →</span></div>{{end}}
 
 {{define "matrix"}}<div class="matrix-container" role="grid" aria-label="{{.Layout.Hint}}">
 {{range $i, $g := .Groups}}<section class="provider-group-box">
@@ -117,18 +128,18 @@
   </header>
   <div class="matrix-table-wrap">
     <table class="matrix-table">
-      <colgroup><col style="width:22%"><col style="width:11%"><col style="width:17%"><col style="width:17%"><col style="width:17%"><col style="width:12%">{{if $.HasTrend}}<col style="width:90px">{{end}}<col style="width:32px"></colgroup>
-      {{if eq $i 0}}<thead><tr><th scope="col">Account</th><th scope="col">Status</th><th scope="col">Quota 1</th><th scope="col">Quota 2</th><th scope="col">Quota 3</th><th scope="col">Next reset</th>{{if $.HasTrend}}<th scope="col">Trend</th>{{end}}<th scope="col" aria-label="Expand"></th></tr></thead>{{end}}
+      <colgroup><col style="width:20%"><col style="width:11%"><col><col style="width:13%">{{if $.HasTrend}}<col style="width:90px">{{end}}<col style="width:32px"></colgroup>
+      {{if eq $i 0}}<thead><tr><th scope="col">Account</th><th scope="col">Status</th><th scope="col">Quotas</th><th scope="col">Next reset</th>{{if $.HasTrend}}<th scope="col">Trend</th>{{end}}<th scope="col" aria-label="Expand"></th></tr></thead>{{end}}
       <tbody>{{range $g.Items}}
         <tr class="matrix-row{{if .Active}} selected{{end}}{{if .Expanded}} expanded{{end}}" tabindex="0" hx-get="partial/app?account={{urlquery .Key}}&amp;expand={{urlquery .Key}}" hx-target="#app" hx-swap="outerHTML">
           <td><div class="matrix-app-title">{{.AccountID}}</div>{{with .Plan}}<div class="matrix-sub">{{.}}</div>{{end}}</td>
           <td><span class="pill {{.Tone}}">{{.Badge}}</span></td>
-          {{range .QuotaCells}}<td>{{with .}}<div class="matrix-metric"><span class="matrix-metric-lab">{{.Label}}</span><span class="matrix-metric-bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span><span class="matrix-metric-val {{.Tone}}">{{.Caption}}</span>{{with .ResetIn}}<span class="matrix-cell-reset" title="Resets in {{.}}">↻ {{.}}</span>{{end}}</div>{{else}}<span class="dim">—</span>{{end}}</td>{{end}}
+          <td>{{if .Gauges}}<div class="matrix-quotas">{{range .Gauges}}<div class="matrix-metric {{.Tone}}">{{template "q-title" .}}<span class="matrix-metric-bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span><span class="matrix-metric-val {{.Tone}}">{{.Caption}}</span><span class="matrix-cell-reset">{{with .ResetIn}}↻ {{.}}{{end}}</span></div>{{end}}</div>{{else}}<span class="dim">{{or .Summary "—"}}</span>{{end}}</td>
           <td>{{with .NextReset}}<span class="matrix-reset{{if .Urgent}} urgent{{end}}" title="{{.Title}} · {{.At.Local.Format "Jan 2 15:04"}}"><b>{{.Label}}</b> {{.In}}</span>{{else}}<span class="dim">—</span>{{end}}</td>
           {{if $.HasTrend}}<td>{{with .Trend}}<div class="matrix-trend">{{spark .Points}}</div>{{else}}<span class="dim">—</span>{{end}}</td>{{end}}
           <td><span class="matrix-toggle" aria-hidden="true">{{if .Expanded}}▾{{else}}▸{{end}}</span></td>
         </tr>
-        {{if .Expanded}}<tr class="matrix-drawer-row"><td colspan="{{if $.HasTrend}}8{{else}}7{{end}}"><div class="matrix-drawer">{{template "account" .Account}}</div></td></tr>{{end}}
+        {{if .Expanded}}<tr class="matrix-drawer-row"><td colspan="{{if $.HasTrend}}6{{else}}5{{end}}"><div class="matrix-drawer">{{template "account" .Account}}</div></td></tr>{{end}}
       {{end}}</tbody>
     </table>
   </div>
@@ -137,33 +148,55 @@
 
 {{define "reset-chips"}}{{if .}}<div class="resets" aria-label="Upcoming resets">{{range .}}<span class="reset-chip{{if .Urgent}} urgent{{end}}" title="{{.Title}} resets {{.At.Local.Format "Mon Jan 2 15:04"}}"><b>{{.Label}}</b> ↻ {{.In}}</span>{{end}}</div>{{end}}{{end}}
 
-{{define "bento"}}<div class="grid grid-bento">{{range .Items}}<button type="button" class="card tile{{if .Active}} selected{{end}}" {{template "card-open" .}}>
-  {{template "card-head" .}}
-  {{with .Tightest}}<div class="tile-big {{.Tone}}">{{pctText .Percent}}<small>%</small></div><div class="dim small">{{.Label}} · {{.Caption}}{{with .ResetIn}} · {{.}}{{end}}</div><div class="bar big"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></div>{{else}}<div class="tile-big dim">—</div>{{end}}
-  <div class="item-sub">{{.Summary}}</div>
-</button>{{end}}</div>{{end}}
+{{define "boards"}}<div class="board-container" role="list" aria-label="{{.Layout.Hint}}">
+{{range $g := .Groups}}<section class="provider-group-box">
+  {{template "group-header" $g}}
+  <div class="board-grid board-{{$.Layout.ID}}" data-count="{{len $g.Items}}">
+  {{range $g.Items}}{{if eq $.Layout.ID "dials"}}{{template "dial-card" .}}{{else if eq $.Layout.ID "strips"}}{{template "strip-card" .}}{{else}}{{template "bar-card" .}}{{end}}{{end}}
+  </div>
+</section>{{end}}
+</div>{{end}}
 
-{{define "bars"}}<div class="grid">{{range .Items}}<button type="button" class="card agent{{if .Active}} selected{{end}}" {{template "card-open" .}}>
-  {{template "card-head" .}}
-  {{range .Gauges}}{{template "lin-gauge" .}}{{end}}
-  {{template "mini-rows" .Account}}
-  {{with .Trend}}{{spark .Points}}{{end}}
-  {{if not .Gauges}}{{with .Message}}<p class="dim small">{{.}}</p>{{end}}{{end}}
-</button>{{end}}</div>{{end}}
+{{define "bars"}}{{template "boards" .}}{{end}}
+{{define "dials"}}{{template "boards" .}}{{end}}
+{{define "strips"}}{{template "boards" .}}{{end}}
 
-{{define "dials"}}<div class="grid">{{range .Items}}<button type="button" class="card agent{{if .Active}} selected{{end}}" {{template "card-open" .}}>
-  {{template "card-head" .}}
-  {{if .Gauges}}<div class="dial-row">{{range .Gauges}}<div class="dial">{{dial .}}<span class="small">{{.Label}}</span><span class="dim small">{{.ResetIn}}</span></div>{{end}}</div>{{end}}
-  {{template "mini-rows" .Account}}
-  {{with .Trend}}{{spark .Points}}{{end}}
-  {{if not .Gauges}}{{with .Message}}<p class="dim small">{{.}}</p>{{end}}{{end}}
-</button>{{end}}</div>{{end}}
+{{define "bar-card"}}<button type="button" class="agent agent-card{{if eq .Tone "crit"}} alert{{end}}{{if .Active}} selected{{end}}" {{template "card-open" .}}>
+  {{template "agent-head" .}}
+  <div class="quotas-group">{{if .Gauges}}<div class="lin-list">{{range .Gauges}}{{template "lin-gauge" .}}{{end}}</div>{{end}}
+  {{template "metric-table" .Account}}
+  {{with .Trend}}<div class="agent-foot"><span class="caption">{{.Label}} · {{.Total}}</span><div class="spark-wrap">{{spark .Points}}</div></div>{{end}}
+  {{if and (not .Gauges) (not .Sections)}}<p class="caption">{{or .Message .Summary "No data"}}</p>{{end}}</div>
+  {{template "card-footer" .}}
+</button>{{end}}
 
-{{define "strips"}}<div class="strips">{{range .Items}}<button type="button" class="card strip{{if .Active}} selected{{end}}" {{template "card-open" .}}>
-  {{template "card-head" .}}
-  <div class="strip-gauges">{{range .Gauges}}<div class="strip-gauge"><span class="dim small">{{.Label}}</span><span class="strip-track"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i><em>{{.Caption}}</em></span><span class="dim small">{{.ResetIn}}</span></div>{{else}}<span class="item-sub">{{.Summary}}</span>{{end}}</div>
+{{define "dial-card"}}<button type="button" class="agent agent-card{{if eq .Tone "crit"}} alert{{end}}{{if .Active}} selected{{end}}" {{template "card-open" .}}>
+  {{template "agent-head" .}}
+  {{if .Gauges}}<div class="dial-row">{{range .Gauges}}<div class="dial {{.Tone}}">{{dial .}}<span class="dial-lab"><span class="q-pill">{{band .}}</span> {{bandTitle .}}</span><span class="dial-reset">{{with .ResetIn}}{{.}}{{else}}—{{end}}</span></div>{{end}}</div>{{end}}
+  {{template "metric-table" .Account}}
+  {{with .Trend}}<div class="agent-foot"><span class="caption">{{.Label}} · {{.Total}}</span><div class="spark-wrap">{{spark .Points}}</div></div>{{end}}
+  {{if and (not .Gauges) (not .Sections)}}<p class="caption">{{or .Message .Summary "No data"}}</p>{{end}}
+  {{template "card-footer" .}}
+</button>{{end}}
+
+{{define "strip-card"}}<button type="button" class="agent agent-card strip-card{{if eq .Tone "crit"}} alert{{end}}{{if .Active}} selected{{end}}" {{template "card-open" .}}>
+  <div class="strip-id">{{template "identity" .}}<span class="pill {{.Tone}}">{{.Badge}}</span></div>
+  <div class="strip-gauges">{{range .Gauges}}<div class="strip-metric {{.Tone}}"><span class="strip-lab"><span class="q-pill">{{band .}}</span> {{bandTitle .}}</span><span class="strip-track"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i><em>{{pctText .Percent}}%</em></span><span class="strip-reset">{{with .ResetIn}}{{.}}{{else}}—{{end}}</span></div>{{else}}{{template "metric-table" .Account}}{{end}}</div>
   <div class="strip-trend">{{with .Trend}}{{spark .Points}}{{end}}</div>
-</button>{{end}}</div>{{end}}
+</button>{{end}}
+
+{{define "bento"}}<div class="bento-container" role="grid" aria-label="{{.Layout.Hint}}">
+{{range $g := .Groups}}<section class="provider-group-box">
+  {{template "group-header" $g}}
+  <div class="bento-tiles-grid" data-count="{{len $g.Items}}">
+  {{range $g.Items}}<div role="button" tabindex="0" class="bento-tile agent-card bento-{{bentoSpan .Account}}{{if eq .Tone "crit"}} alert{{end}}{{if .Active}} selected{{end}}" {{template "card-open" .}}>
+    <div class="bento-tile-head">{{template "identity" .}}<span class="pill {{.Tone}}">{{.Badge}}</span></div>
+    <div class="bento-tile-body">{{range .Gauges}}<div class="quota-row bento-quota-row {{.Tone}}">{{template "q-title" .}}<div class="bento-quota-bar"><i class="q-bar {{.Tone}}" style="width:{{pct .Percent}}%"></i></div><span class="q-vals bento-quota-pct">{{.Caption}}</span>{{with .ResetIn}}<span class="bento-row-reset">{{.}}</span>{{end}}</div>{{else}}{{with first .Account 3}}{{range .}}<div class="bento-quota-row"><span class="bento-quota-lab">{{.Label}}</span><span class="dim" style="grid-column:span 2">{{.Value}}</span></div>{{end}}{{else}}<div class="caption">{{or .Summary "No active quotas"}}</div>{{end}}{{end}}</div>
+    <div class="bento-tile-foot card-footer">{{with .NextReset}}<span class="bento-reset-hint{{if .Urgent}} urgent{{end}}">next reset {{.Label}} · {{.In}}</span>{{else}}<span></span>{{end}}{{with .Trend}}<div class="bento-spark-wrap">{{spark .Points}}</div>{{end}}<span class="card-inspect">Inspect →</span></div>
+  </div>{{end}}
+  </div>
+</section>{{end}}
+</div>{{end}}
 
 {{define "inspect"}}<h2 id="inspect-title" class="sr-only" hx-swap-oob="outerHTML">{{.AccountID}}</h2>{{template "account" .}}{{end}}
 

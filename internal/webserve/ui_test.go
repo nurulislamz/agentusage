@@ -121,8 +121,8 @@ func TestEveryLayoutRenders(t *testing.T) {
 	marks := map[string]string{
 		"split":  `class="roster"`,
 		"matrix": `class="matrix-table"`,
-		"bento":  `class="grid grid-bento"`,
-		"bars":   `class="card agent`,
+		"bento":  `class="bento-tiles-grid"`,
+		"bars":   `class="board-grid board-bars"`,
 		"dials":  `class="dial-svg"`,
 		"strips": `class="strip-gauges"`,
 	}
@@ -163,5 +163,25 @@ func TestInspectRendersAccountDetail(t *testing.T) {
 	mustContain(t, w.Body.String(), "<h1>claude-code</h1>", "Usage 5h", "Spending")
 	if w := getHTML(t, srv, "/inspect?account=missing"); w.Code != http.StatusNotFound {
 		t.Errorf("missing account status = %d, want 404", w.Code)
+	}
+}
+
+func TestBandPillAndTitle(t *testing.T) {
+	cases := []struct {
+		g           view.Gauge
+		pill, title string
+	}{
+		{view.Gauge{Label: "Gemini (5h Limit)", Window: "5h"}, "5h", "Gemini"},
+		{view.Gauge{Label: "Claude/Opus (Weekly)", Window: "7d"}, "7d", "Claude/Opus"},
+		{view.Gauge{Label: "Weekly Quota"}, "7d", "Quota"},
+		{view.Gauge{Label: "Included"}, "Quota", "Included"},
+	}
+	for _, c := range cases {
+		if got := band(c.g); got != c.pill {
+			t.Errorf("band(%q) = %q, want %q", c.g.Label, got, c.pill)
+		}
+		if got := bandTitle(c.g); got != c.title {
+			t.Errorf("bandTitle(%q) = %q, want %q", c.g.Label, got, c.title)
+		}
 	}
 }
