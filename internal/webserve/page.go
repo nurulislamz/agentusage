@@ -265,6 +265,7 @@ var templateFuncs = template.FuncMap{
 	"band":      band,
 	"bandTitle": bandTitle,
 	"bentoSpan": bentoSpan,
+	"pools":     pools,
 	"spark":     sparkline,
 	"dial":      dial,
 	"first":     firstRows,
@@ -340,10 +341,33 @@ func bandTitle(g view.Gauge) string {
 	return t
 }
 
+// gaugePool is one quota pool (e.g. "Gemini") with its windows side by side.
+type gaugePool struct {
+	Title  string
+	Gauges []view.Gauge
+}
+
+// pools groups gauges that share a name once the window words are removed,
+// so "Gemini (5h Limit)" and "Gemini (Weekly)" share a row. Order is kept.
+func pools(gauges []view.Gauge) []gaugePool {
+	var out []gaugePool
+	idx := map[string]int{}
+	for _, g := range gauges {
+		t := bandTitle(g)
+		if i, ok := idx[t]; ok {
+			out[i].Gauges = append(out[i].Gauges, g)
+			continue
+		}
+		idx[t] = len(out)
+		out = append(out, gaugePool{Title: t, Gauges: []view.Gauge{g}})
+	}
+	return out
+}
+
 // bentoSpan sizes a bento tile: wide for many quotas so rows don't squash.
 func bentoSpan(a view.Account) string {
 	switch {
-	case len(a.Gauges) > 3:
+	case len(pools(a.Gauges)) > 3:
 		return "wide"
 	case len(a.Gauges) == 0 && len(a.Sections) == 0:
 		return "compact"

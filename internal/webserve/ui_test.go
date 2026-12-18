@@ -1,6 +1,7 @@
 package webserve
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -183,5 +184,22 @@ func TestBandPillAndTitle(t *testing.T) {
 		if got := bandTitle(c.g); got != c.title {
 			t.Errorf("bandTitle(%q) = %q, want %q", c.g.Label, got, c.title)
 		}
+	}
+}
+
+func TestPoolsGroupWindowsByName(t *testing.T) {
+	got := pools([]view.Gauge{
+		{Label: "Gemini (5h Limit)", Window: "5h"},
+		{Label: "Gemini (Weekly)", Window: "7d"},
+		{Label: "Claude/Opus (5h Limit)", Window: "5h"},
+		{Label: "Claude/Opus (Weekly)", Window: "7d"},
+		{Label: "Included"},
+	})
+	var names []string
+	for _, p := range got {
+		names = append(names, fmt.Sprintf("%s:%d", p.Title, len(p.Gauges)))
+	}
+	if strings.Join(names, ",") != "Gemini:2,Claude/Opus:2,Included:1" {
+		t.Errorf("pools = %v", names)
 	}
 }
