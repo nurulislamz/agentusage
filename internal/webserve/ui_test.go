@@ -115,3 +115,53 @@ func TestSelectIndexWraps(t *testing.T) {
 		t.Errorf("empty = %d, want -1", got)
 	}
 }
+
+func TestEveryLayoutRenders(t *testing.T) {
+	srv := testServer(t, Options{Demo: true})
+	marks := map[string]string{
+		"split":  `class="roster"`,
+		"matrix": `class="matrix"`,
+		"bento":  `class="grid grid-bento"`,
+		"bars":   `class="card agent`,
+		"dials":  `class="dial-svg"`,
+		"strips": `class="strip-gauges"`,
+	}
+	for _, l := range layoutList {
+		w := getHTML(t, srv, "/partial/app?layout="+l.ID)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", l.ID, w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		mustContain(t, body, `data-layout="`+l.ID+`"`, marks[l.ID])
+		if !strings.Contains(w.Header().Get("Set-Cookie"), cookieLayout+"="+l.ID) {
+			t.Errorf("%s: layout cookie not set: %q", l.ID, w.Header().Values("Set-Cookie"))
+		}
+	}
+}
+
+func TestLayoutActionCycles(t *testing.T) {
+	srv := testServer(t, Options{Demo: true})
+	w := postForm(t, srv, "/actions/layout", "layout=next")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	mustContain(t, w.Body.String(), `data-layout="matrix"`)
+	if got := cycleLayout("split", -1); got != "strips" {
+		t.Errorf("prev from split = %q, want strips", got)
+	}
+	if got := layoutFor("nope").ID; got != "split" {
+		t.Errorf("unknown layout = %q, want split", got)
+	}
+}
+
+func TestInspectRendersAccountDetail(t *testing.T) {
+	srv := testServer(t, Options{Demo: true})
+	w := getHTML(t, srv, "/inspect?account=claude-code")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	mustContain(t, w.Body.String(), "<h1>claude-code</h1>", "Usage 5h", "Spending")
+	if w := getHTML(t, srv, "/inspect?account=missing"); w.Code != http.StatusNotFound {
+		t.Errorf("missing account status = %d, want 404", w.Code)
+	}
+}

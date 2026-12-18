@@ -121,6 +121,57 @@ details[open] summary { margin-bottom: 8px; }
 .providers-signin input, [data-key-form] input { flex: 1; min-width: 160px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-2); background: var(--bg); }
 body.is-dragging { user-select: none; cursor: grabbing; }
 
+/* Card layouts (matrix, bento, bars, dials, strips) */
+.board { flex: 1; overflow-y: auto; padding: 18px 20px 40px; min-height: 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; align-items: start; }
+.grid-bento { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+button.card { display: block; width: 100%; text-align: left; margin: 0; cursor: pointer; }
+.card.selected, .matrix-row.selected { outline: 2px solid var(--accent); outline-offset: -1px; }
+button.card:hover { border-color: var(--border-2); }
+.card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.card-id { flex: 1; min-width: 0; }
+.card-id .name, .matrix .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar.sm { width: 30px; height: 30px; border-radius: 8px; font-size: 12px; }
+.agent .gauge { margin-bottom: 10px; }
+.agent .spark { height: 32px; margin-top: 6px; }
+table.mini { margin-top: 6px; font-size: 13px; }
+.tile-big { font: 700 38px/1.1 var(--font); letter-spacing: -.02em; margin: 4px 0 2px; }
+.tile-big small { font-size: 18px; font-weight: 600; }
+.tile .item-sub { margin-top: 8px; }
+.dial-row { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 6px; }
+.dial { display: grid; justify-items: center; width: 92px; text-align: center; }
+.dial-svg { width: 88px; height: 58px; }
+.dial-track, .dial-fill { fill: none; stroke-width: 8; stroke-linecap: round; }
+.dial-track { stroke: var(--border); }
+.dial-fill { stroke: var(--ok); }
+.dial-fill.warn { stroke: var(--warn); } .dial-fill.crit { stroke: var(--crit); }
+.dial-svg text { fill: var(--fg); font: 700 15px var(--font); }
+.strips { display: grid; gap: 10px; }
+.strip { display: grid !important; grid-template-columns: minmax(200px, 260px) 1fr 160px; gap: 16px; align-items: center; }
+.strip .card-head { margin: 0; }
+.strip-gauges { display: grid; gap: 6px; }
+.strip-gauge { display: grid; grid-template-columns: 110px 1fr 70px; gap: 10px; align-items: center; }
+.strip-track { position: relative; height: 20px; border-radius: 6px; background: var(--border); overflow: hidden; }
+.strip-track i { position: absolute; inset: 0 auto 0 0; background: var(--ok); }
+.strip-track i.warn { background: var(--warn); } .strip-track i.crit { background: var(--crit); }
+.strip-track em { position: relative; font: 600 11px/20px var(--font); font-style: normal; padding-left: 8px; color: var(--fg); text-shadow: 0 1px 2px rgb(0 0 0 / .5); }
+.strip-trend .spark { height: 36px; }
+.matrix { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.matrix th, .matrix td { padding: 8px 12px; text-align: left; vertical-align: middle; }
+.matrix thead th { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); font-weight: 700; }
+.matrix-row { cursor: pointer; }
+.matrix-row:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.matrix-gauges { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.matrix-gauges .cell { display: inline-grid; grid-template-columns: auto 70px auto; gap: 6px; align-items: center; font-size: 12px; white-space: nowrap; }
+.matrix-sum { color: var(--fg-2); font-size: 13px; }
+
+/* Inspect modal */
+.inspect-card { position: relative; width: min(1000px, 94vw); max-height: 88vh; overflow-y: auto; display: block; padding: 20px 22px; }
+.inspect-close { position: absolute; top: 14px; right: 14px; z-index: 1; }
+.inspect-card .back { display: none !important; }
+.inspect-card .account-head { padding-right: 40px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
 /* Narrow screens: one pane at a time. */
 @media (max-width: 760px) {
   .body { grid-template-columns: 1fr; }
@@ -130,4 +181,8 @@ body.is-dragging { user-select: none; cursor: grabbing; }
   .back { display: inline-flex; }
   .sections { grid-template-columns: 1fr; }
   .search { min-width: 0; }
+  .board { padding: 12px; }
+  .strip { grid-template-columns: 1fr; gap: 10px; }
+  .matrix thead { display: none; }
+  .matrix-row td:nth-child(4), .matrix-row td:nth-child(5) { display: none; }
 }
