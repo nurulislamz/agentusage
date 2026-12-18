@@ -196,11 +196,18 @@ func TestSkipUnchangedProvider(t *testing.T) {
 	svc.pollState["acc1"] = &providerPollState{
 		hasSnap:     true,
 		lastSnap:    cachedSnap,
-		lastFetchAt: time.Now().Add(-5 * time.Minute),
+		lastFetchAt: time.Now().Add(-time.Minute),
 	}
 	if snap := svc.skipUnchangedProvider(detector, acct); snap == nil || snap.AccountID != "acc1" {
 		t.Errorf("expected cached snapshot, got %+v", snap)
 	}
+
+	// 3b. Unchanged but older than maxUnchangedSkipAge -> forces a refetch
+	svc.pollState["acc1"].lastFetchAt = time.Now().Add(-maxUnchangedSkipAge - time.Second)
+	if snap := svc.skipUnchangedProvider(detector, acct); snap != nil {
+		t.Error("expected nil once the cached snapshot exceeds maxUnchangedSkipAge")
+	}
+	svc.pollState["acc1"].lastFetchAt = time.Now().Add(-time.Minute)
 
 	// 4. Changed=true -> returns nil
 	detector.changed = true

@@ -165,6 +165,9 @@ func (s *Service) doPollTargeted(ctx context.Context, targetAccountID string, ma
 	}
 }
 
+// maxUnchangedSkipAge bounds how long change detection may reuse a snapshot.
+const maxUnchangedSkipAge = 5 * time.Minute
+
 // skipUnchangedProvider checks if a provider's data source has changed since the last
 // fetch. Returns the cached snapshot if unchanged, nil if a fresh Fetch() is needed.
 func (s *Service) skipUnchangedProvider(provider core.UsageProvider, acct core.AccountConfig) *core.UsageSnapshot {
@@ -182,6 +185,11 @@ func (s *Service) skipUnchangedProvider(provider core.UsageProvider, acct core.A
 	}
 
 	now := s.now()
+	// Local change detection can't see remote state (live quota APIs), so
+	// never serve a skipped snapshot older than maxUnchangedSkipAge.
+	if now.Sub(state.lastFetchAt) >= maxUnchangedSkipAge {
+		return nil
+	}
 	if snapshotResetPassed(state.lastSnap, state.lastFetchAt, now) {
 		core.Tracef("[poll] %s/%s: forcing refresh because a reset boundary passed after %s", acct.Provider, acct.ID, state.lastFetchAt.Format(time.RFC3339))
 		return nil
