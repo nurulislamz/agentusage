@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
-	"github.com/nurulislamz/agentusage/internal/tui"
 	"github.com/nurulislamz/agentusage/internal/webserve"
 )
 
@@ -354,7 +354,7 @@ func TestFetchAccountSnapshot_ErrorSemantics(t *testing.T) {
 	}
 }
 
-func TestParityFixtures_Get_Web_TUI(t *testing.T) {
+func TestFixture_GetAndViewAgree(t *testing.T) {
 	fixedNow := time.Now().UTC().Truncate(time.Second)
 	resetTime := fixedNow.Add(2 * time.Hour)
 	limit := 100.0
@@ -430,29 +430,20 @@ func TestParityFixtures_Get_Web_TUI(t *testing.T) {
 		t.Errorf("web account ID = %q, want antigravity-nurulz", webView.AccountID)
 	}
 
-	// Verify TUI-Web parity tool reports 0 issues
-	issues := webserve.VerifyTUIWebParity(opts, env)
-	if len(issues) > 0 {
-		t.Fatalf("VerifyTUIWebParity issues: %+v", issues)
+	// 3. The same view model drives the TUI, so checking it covers both.
+	found := false
+	for _, g := range webView.Gauges {
+		if g.Key == "quota_gemini_5h" {
+			found = true
+			if math.Abs(g.RemainingPercent()-85) > 0.01 {
+				t.Errorf("gauge remaining = %v, want 85", g.RemainingPercent())
+			}
+		}
 	}
-
-	// 3. Presentation: TUI model detail projection
-	cfg := config.DefaultConfig()
-	cfg.Data.TimeWindow = "5h"
-	proj := tui.NewWebProjectorFromConfig(cfg)
-	proj.Now = fixedNow
-	tuiSnapMap := map[string]core.UsageSnapshot{
-		"antigravity-nurulz": snap,
+	if !found {
+		t.Errorf("view has no quota_gemini_5h gauge: %+v", webView.Gauges)
 	}
-	ordered := proj.OrderSnapshots(tuiSnapMap)
-	if len(ordered) != 1 {
-		t.Fatalf("tui ordered snapshots count = %d, want 1", len(ordered))
-	}
-	tuiSnap := ordered[0]
-	if tuiSnap.Metrics["quota_gemini_5h"].Remaining == nil || *tuiSnap.Metrics["quota_gemini_5h"].Remaining != 85.0 {
-		t.Errorf("tui remaining = %v, want 85.0", tuiSnap.Metrics["quota_gemini_5h"].Remaining)
-	}
-	if tuiSnap.Status != core.StatusOK {
-		t.Errorf("tui status = %v, want StatusOK", tuiSnap.Status)
+	if webView.Status != core.StatusOK {
+		t.Errorf("view status = %v, want OK", webView.Status)
 	}
 }

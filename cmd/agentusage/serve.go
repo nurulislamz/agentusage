@@ -17,7 +17,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/telemetry"
-	"github.com/nurulislamz/agentusage/internal/tui"
 	"github.com/nurulislamz/agentusage/internal/version"
 	"github.com/nurulislamz/agentusage/internal/webserve"
 	"github.com/spf13/cobra"
@@ -35,7 +34,6 @@ func newServeCommand() *cobra.Command {
 		openBrowser bool
 		noOpen      bool
 		allowPublic bool
-		verify      bool
 		detach      bool
 		stop        bool
 	)
@@ -55,11 +53,8 @@ func newServeCommand() *cobra.Command {
 			"exposes the dashboard under a URL prefix (Tailscale Serve --set-path=/agentusage).",
 			"UI assets and /api/v1/* are then served under that prefix.",
 			"",
-			"Pass --verify to collect the same payload the web port serves and compare it to",
-			"TUI-rendered detail (accounts, badges, percents, timers). Exits 1 on mismatch.",
-			"",
 			"Pass --detach to run in the background (pid + log under the agentusage state dir).",
-			"Stop that process with --stop. --detach, --stop, and --verify are mutually exclusive.",
+			"Stop that process with --stop. --detach and --stop are mutually exclusive.",
 			"",
 			"Security: without AGENTUSAGE_SERVE_TOKEN the server refuses to bind a non-loopback",
 			"interface unless you pass --allow-public.",
@@ -68,8 +63,6 @@ func newServeCommand() *cobra.Command {
 			"  agentusage serve",
 			"  agentusage serve --demo",
 			"  agentusage serve --listen 127.0.0.1:9090 --no-open",
-			"  agentusage serve --verify",
-			"  agentusage serve --verify --demo",
 			"  agentusage serve --listen 127.0.0.1:8088 --base-path /agentusage --no-open",
 			"  agentusage serve --listen 127.0.0.1:8088 --base-path /agentusage --detach",
 			"  agentusage serve --stop",
@@ -98,14 +91,8 @@ func newServeCommand() *cobra.Command {
 				AllowPublic:    allowPublic,
 				Config:         &cfg,
 			}
-			if err := webserve.ValidateServeMode(detach, stop, verify); err != nil {
-				return err
-			}
 			if stop {
 				return stopDetachedServe()
-			}
-			if verify {
-				return runVerify(opts)
 			}
 			if detach {
 				return detachServe(opts)
@@ -128,10 +115,9 @@ func newServeCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&openBrowser, "open", false, "Open the dashboard in the default browser")
 	cmd.Flags().BoolVar(&noOpen, "no-open", false, "Do not open a browser")
 	cmd.Flags().BoolVar(&allowPublic, "allow-public", false, "Allow binding a non-loopback interface without AGENTUSAGE_SERVE_TOKEN")
-	cmd.Flags().BoolVar(&verify, "verify", false, "Compare TUI detail to the web snapshot payload and exit")
 	cmd.Flags().BoolVar(&detach, "detach", false, "Run the dashboard in the background")
 	cmd.Flags().BoolVar(&stop, "stop", false, "Stop a dashboard started with --detach")
-	cmd.MarkFlagsMutuallyExclusive("detach", "stop", "verify")
+	cmd.MarkFlagsMutuallyExclusive("detach", "stop")
 	return cmd
 }
 
@@ -230,37 +216,8 @@ func transientGoBuildPath(path string) bool {
 	return strings.HasPrefix(normalized, tmpRoot+"/go-build")
 }
 
-func runVerify(opts webserve.Options) error {
-	if opts.Config != nil {
-		if err := tui.LoadThemes(config.ConfigDir()); err != nil && core.DebugEnabled() {
-			log.Printf("serve: theme load: %v", err)
-		}
-		tui.SetThemeByName(opts.Config.Theme)
-	}
-	env, issues, err := webserve.VerifyServeParity(opts)
-	if err != nil {
-		return err
-	}
-	if len(issues) > 0 {
-		fmt.Fprintf(os.Stderr, "tui/web information parity: %d mismatch(es)\n", len(issues))
-		for _, issue := range issues {
-			fmt.Fprintf(os.Stderr, "  %s\n", issue)
-		}
-		return fmt.Errorf("tui and web dashboard information do not match")
-	}
-	fmt.Printf("tui/web information parity: OK (%d accounts)\n", len(env.Views))
-	return nil
-}
-
 func runServe(opts webserve.Options, openBrowser bool) error {
 	log.SetOutput(os.Stderr)
-	if opts.Config != nil {
-		if err := tui.LoadThemes(config.ConfigDir()); err != nil && core.DebugEnabled() {
-			log.Printf("serve: theme load: %v", err)
-		}
-		tui.SetThemeByName(opts.Config.Theme)
-	}
-
 	srv, err := webserve.NewServer(opts)
 	if err != nil {
 		return err

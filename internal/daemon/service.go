@@ -194,17 +194,6 @@ func InstallService(socketPath string) error {
 	return manager.Install()
 }
 
-func InstallServiceWithExecutable(socketPath, exePath string) error {
-	manager, err := NewServiceManagerWithExecutable(socketPath, exePath)
-	if err != nil {
-		return err
-	}
-	if !manager.IsSupported() {
-		return fmt.Errorf("daemon service install is unsupported on %s", runtime.GOOS)
-	}
-	return manager.Install()
-}
-
 func UninstallService(socketPath string) error {
 	manager, err := NewServiceManager(socketPath)
 	if err != nil {
@@ -503,43 +492,4 @@ func ResolveStableExecutable(currentExe string) string {
 	}
 
 	return currentExe
-}
-
-// IsTransientExecutablePath reports whether the path appears to be a temporary
-// or transient binary from `go run` or `go test`.
-func IsTransientExecutablePath(path string) bool {
-	return isTransientExecutablePath(path)
-}
-
-// BuildStableBinary builds a binary into the local bin/ directory using go build.
-func BuildStableBinary() (string, error) {
-	return buildStableBinary()
-}
-
-func buildStableBinary() (string, error) {
-	goExe, err := exec.LookPath("go")
-	if err != nil {
-		return "", err
-	}
-	workDir := "."
-	if _, err := os.Stat("go.mod"); err != nil {
-		if _, err := os.Stat("../go.mod"); err == nil {
-			workDir = ".."
-		} else {
-			return "", fmt.Errorf("cannot locate go.mod: %w", err)
-		}
-	}
-	binDir := filepath.Join(workDir, "bin")
-	_ = os.MkdirAll(binDir, 0o755)
-	binName := "agentusage"
-	if runtime.GOOS == "windows" {
-		binName = "agentusage.exe"
-	}
-	outPath := filepath.Join(binDir, binName)
-	cmd := exec.Command(goExe, "build", "-o", outPath, "./cmd/agentusage")
-	cmd.Dir = workDir
-	if err := cmd.Run(); err != nil {
-		return "", err
-	}
-	return filepath.Abs(outPath)
 }

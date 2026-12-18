@@ -1,22 +1,20 @@
 package webserve
 
 import (
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/config"
-	"github.com/nurulislamz/agentusage/internal/tui"
+	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/theme"
 )
 
 const (
-	cookieLayout   = "au_layout"
-	cookieAccount  = "au_account"
-	cookieFilter   = "au_filter"
-	cookieExpanded = "au_expanded"
-	cookieView     = "au_view"
+	cookieAccount = "au_account"
+	cookieFilter  = "au_filter"
+	cookieView    = "au_view"
 	// cookieProviderOrder stores the drag-ordered provider ids, pipe-separated.
 	cookieProviderOrder = "au_provider_order"
 )
@@ -54,31 +52,6 @@ func readUICookie(r *http.Request, name string) string {
 	return c.Value
 }
 
-func requestPort(r *http.Request) string {
-	_, port, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		return ""
-	}
-	return port
-}
-
-// resolveLayout resolves the active layout: explicit query, then stored choice,
-// then the historical deploy-variant port heuristic.
-func (s *Server) resolveLayout(r *http.Request) string {
-	if q := strings.TrimSpace(r.URL.Query().Get("layout")); q != "" {
-		return normalizeLayoutID(q)
-	}
-	if c := readUICookie(r, cookieLayout); c != "" {
-		return normalizeLayoutID(c)
-	}
-	if port := requestPort(r); port != "" {
-		if l := layoutFromPort(port); l != "" {
-			return l
-		}
-	}
-	return "split"
-}
-
 // resolveFilter resolves the filter: an explicit q parameter wins (including an
 // empty value that clears the filter), otherwise the stored choice.
 func (s *Server) resolveFilter(r *http.Request) string {
@@ -98,23 +71,12 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	themeSlug := "ceramic-studio"
-	themeColor := "#f5f5f7"
-	env := s.envelopeOrError()
-	if env.ThemeTokens.Name != "" {
-		themeSlug = strings.ToLower(strings.ReplaceAll(env.ThemeTokens.Name, " ", "-"))
-		if env.ThemeTokens.Base != "" {
-			themeColor = env.ThemeTokens.Base
-		}
-	} else if s.collector != nil && s.collector.opts.Theme != "" {
-		themeSlug = strings.ToLower(strings.ReplaceAll(s.collector.opts.Theme, " ", "-"))
-	}
+	active := theme.ActiveTheme()
+	themeSlugValue := themeSlug(active.Name)
+	themeColor := core.FirstNonEmpty(active.Base, "#0C0E16")
 	filter := s.resolveFilter(r)
 	if r.URL.Query().Has("q") {
 		s.setUICookie(w, cookieFilter, filter)
-	}
-	if r.URL.Query().Has("layout") {
-		s.setUICookie(w, cookieLayout, s.resolveLayout(r))
 	}
 	if r.URL.Query().Has("account") {
 		s.setUICookie(w, cookieAccount, strings.TrimSpace(r.URL.Query().Get("account")))
@@ -124,7 +86,7 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 	}
 	data := shellData{
 		Filter:     filter,
-		ThemeSlug:  themeSlug,
+		ThemeSlug:  themeSlugValue,
 		ThemeColor: themeColor,
 	}
 	if err := executeTemplate(w, "shell", data); err != nil {
@@ -149,16 +111,13 @@ func (s *Server) handleAppFragment(w http.ResponseWriter, r *http.Request) {
 	if account != "" && q.Has("account") {
 		view = "detail"
 	}
-	in := renderInput{
-		Layout:          s.resolveLayout(r),
-		Filter:          s.resolveFilter(r),
-		Account:         account,
-		Dir:             strings.TrimSpace(q.Get("dir")),
-		Expand:          strings.TrimSpace(q.Get("expand")),
-		ExpandedAccount: readUICookie(r, cookieExpanded),
-		MobileView:      view,
-		ProviderOrder:   s.resolveProviderOrder(r),
-		Toast:           strings.TrimSpace(q.Get("toast")),
+	in := pageInput{
+		Filter:        s.resolveFilter(r),
+		Account:       account,
+		Dir:           strings.TrimSpace(q.Get("dir")),
+		MobileView:    view,
+		ProviderOrder: s.resolveProviderOrder(r),
+		Toast:         strings.TrimSpace(q.Get("toast")),
 	}
 	focus := strings.TrimSpace(q.Get("focus"))
 	if focus == "" {
@@ -168,48 +127,6 @@ func (s *Server) handleAppFragment(w http.ResponseWriter, r *http.Request) {
 		focus = strings.TrimSpace(q.Get("account"))
 	}
 	s.renderApp(w, r, in, q.Get("refresh") == "1", focus)
-}
-
-func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	if !s.checkAuth(w, r) {
-		return
-	}
-	account := strings.TrimSpace(r.URL.Query().Get("account"))
-	if account == "" {
-		account = strings.TrimSpace(r.URL.Query().Get("account_id"))
-	}
-	if account == "" {
-		account = readUICookie(r, cookieAccount)
-	}
-	refresh := r.URL.Query().Get("refresh") == "1"
-	env, err := s.collector.envelopeRefresh(refresh, account)
-	if err != nil {
-		env = Envelope{Error: err.Error()}
-	}
-	model := buildRenderModel(env, renderInput{
-		Layout:          s.resolveLayout(r),
-		Filter:          s.resolveFilter(r),
-		Account:         account,
-		ExpandedAccount: readUICookie(r, cookieExpanded),
-		MobileView:      "detail",
-		ProviderOrder:   s.resolveProviderOrder(r),
-		Auth:            s.AuthEnabled(),
-		Now:             time.Now(),
-	})
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if model.Selected == nil {
-		_, _ = w.Write([]byte(`<p class="dim">No account data.</p>`))
-		return
-	}
-	s.setUICookie(w, cookieAccount, model.Selected.AccountID)
-	if err := executeTemplate(w, "inspect", cockpitCtx{M: model, V: *model.Selected}); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
 }
 
 func (s *Server) handleThemeAction(w http.ResponseWriter, r *http.Request) {
@@ -233,7 +150,7 @@ func (s *Server) handleThemeAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.renderAppEnv(w, r, env, "Theme: "+env.ThemeTokens.Name, "", "")
+	s.renderAppEnv(w, r, env, "Theme: "+env.ThemeTokens.Name, "")
 }
 
 func (s *Server) handleUsageModeAction(w http.ResponseWriter, r *http.Request) {
@@ -250,36 +167,7 @@ func (s *Server) handleUsageModeAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.renderAppEnv(w, r, env, "Usage mode: "+usageModeLabel(env), "", "")
-}
-
-func (s *Server) handleLayoutAction(w http.ResponseWriter, r *http.Request) {
-	if !s.requireUIAction(w, r) {
-		return
-	}
-	_ = r.ParseForm()
-	current := readUICookie(r, cookieLayout)
-	if current == "" {
-		current = s.resolveLayout(r)
-	}
-	target := strings.TrimSpace(r.PostFormValue("layout"))
-	if target == "" {
-		target = strings.TrimSpace(r.FormValue("layout"))
-	}
-	id := ""
-	switch target {
-	case "next":
-		id = cycleLayoutID(current, layoutList)
-	case "nextmain":
-		id = cycleLayoutID(current, []layoutMeta{layoutMetaFor("split"), layoutMetaFor("matrix"), layoutMetaFor("bento")})
-	case "":
-		id = current
-	default:
-		id = normalizeLayoutID(target)
-	}
-	s.setUICookie(w, cookieLayout, id)
-	env := s.envelopeOrError()
-	s.renderAppEnv(w, r, env, "Layout: "+layoutMetaFor(id).Label, id, "")
+	s.renderAppEnv(w, r, env, "Showing "+env.UsageMode+" quota", "")
 }
 
 func (s *Server) handleViewAction(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +180,7 @@ func (s *Server) handleViewAction(w http.ResponseWriter, r *http.Request) {
 		view = "detail"
 	}
 	s.setUICookie(w, cookieView, view)
-	s.renderAppEnv(w, r, s.envelopeOrError(), "", "", view)
+	s.renderAppEnv(w, r, s.envelopeOrError(), "", view)
 }
 
 // handleProviderOrderAction stores the drag-reordered provider ids.
@@ -333,7 +221,7 @@ func (s *Server) handleProviderOrderAction(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	s.renderAppEnv(w, r, s.envelopeOrError(), "Provider order saved", "", "")
+	s.renderAppEnv(w, r, s.envelopeOrError(), "Provider order saved", "")
 }
 
 // resolveProviderOrder returns the stored provider-id order, if any.
@@ -350,17 +238,6 @@ func (s *Server) resolveProviderOrder(r *http.Request) string {
 		return strings.Join(cfg.Dashboard.ProviderOrder, "|")
 	}
 	return ""
-}
-
-func cycleLayoutID(current string, ids []layoutMeta) string {
-	idx := -1
-	for i, l := range ids {
-		if l.ID == normalizeLayoutID(current) {
-			idx = i
-			break
-		}
-	}
-	return ids[(idx+1)%len(ids)].ID
 }
 
 func (s *Server) requireUIAction(w http.ResponseWriter, r *http.Request) bool {
@@ -392,25 +269,25 @@ func (s *Server) applyTheme(target string, backward bool) (Envelope, error) {
 	targetTheme := strings.TrimSpace(target)
 	if targetTheme == "" {
 		if backward {
-			targetTheme = tui.CycleThemeBackward()
+			targetTheme = theme.CycleThemeBackward()
 		} else {
-			targetTheme = tui.CycleTheme()
+			targetTheme = theme.CycleTheme()
 		}
 	} else {
-		if !tui.SetThemeByName(targetTheme) {
+		if !theme.SetThemeByName(targetTheme) {
 			cleaned := strings.ReplaceAll(targetTheme, "-", " ")
-			if !tui.SetThemeByName(cleaned) {
-				for _, name := range tui.AvailableThemeNames() {
+			if !theme.SetThemeByName(cleaned) {
+				for _, name := range theme.AvailableThemeNames() {
 					slug := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
 					if strings.EqualFold(slug, targetTheme) || strings.EqualFold(name, targetTheme) {
-						tui.SetThemeByName(name)
+						theme.SetThemeByName(name)
 						break
 					}
 				}
 			}
 		}
 	}
-	if activeName := tui.ActiveTheme().Name; activeName != "" {
+	if activeName := theme.ActiveTheme().Name; activeName != "" {
 		targetTheme = activeName
 	}
 	if !s.collector.demo {
@@ -506,13 +383,12 @@ func (s *Server) handleProviderAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	env := s.envelopeOrError()
-	in := renderInput{
-		Layout:          s.resolveLayout(r),
-		Filter:          s.resolveFilter(r),
-		Account:         readUICookie(r, cookieAccount),
-		ExpandedAccount: readUICookie(r, cookieExpanded),
-		MobileView:      readUICookie(r, cookieView),
-		Toast:           toast,
+	in := pageInput{
+		Filter:        s.resolveFilter(r),
+		Account:       readUICookie(r, cookieAccount),
+		MobileView:    readUICookie(r, cookieView),
+		ProviderOrder: s.resolveProviderOrder(r),
+		Toast:         toast,
 	}
 	model := s.appModel(env, in)
 	s.setAppCookies(w, model)
@@ -528,36 +404,26 @@ func (s *Server) handleProviderAction(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in renderInput, refresh bool, focus string) {
+func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in pageInput, refresh bool, focus string) {
 	env, err := s.collector.envelopeRefresh(refresh, focus)
 	if err != nil {
 		env = Envelope{Error: err.Error()}
 	}
-	s.writeApp(w, r, env, in)
+	s.writeApp(w, env, in)
 }
 
-func (s *Server) renderAppEnv(w http.ResponseWriter, r *http.Request, env Envelope, toast, layoutOverride, viewOverride string) {
-	account := readUICookie(r, cookieAccount)
-	view := viewOverride
-	if view == "" {
-		view = readUICookie(r, cookieView)
+func (s *Server) renderAppEnv(w http.ResponseWriter, r *http.Request, env Envelope, toast, viewOverride string) {
+	in := pageInput{
+		Filter:        s.resolveFilter(r),
+		Account:       readUICookie(r, cookieAccount),
+		MobileView:    core.FirstNonEmpty(viewOverride, readUICookie(r, cookieView)),
+		ProviderOrder: s.resolveProviderOrder(r),
+		Toast:         toast,
 	}
-	in := renderInput{
-		Layout:          layoutOverride,
-		Filter:          s.resolveFilter(r),
-		Account:         account,
-		ExpandedAccount: readUICookie(r, cookieExpanded),
-		MobileView:      view,
-		ProviderOrder:   s.resolveProviderOrder(r),
-		Toast:           toast,
-	}
-	if in.Layout == "" {
-		in.Layout = s.resolveLayout(r)
-	}
-	s.writeApp(w, r, env, in)
+	s.writeApp(w, env, in)
 }
 
-func (s *Server) writeApp(w http.ResponseWriter, r *http.Request, env Envelope, in renderInput) {
+func (s *Server) writeApp(w http.ResponseWriter, env Envelope, in pageInput) {
 	model := s.appModel(env, in)
 	s.setAppCookies(w, model)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -567,24 +433,22 @@ func (s *Server) writeApp(w http.ResponseWriter, r *http.Request, env Envelope, 
 	}
 }
 
-// appModel builds the dashboard render model for one request.
-func (s *Server) appModel(env Envelope, in renderInput) renderModel {
+// appModel builds the dashboard page model for one request.
+func (s *Server) appModel(env Envelope, in pageInput) pageModel {
 	in.Auth = s.AuthEnabled()
 	if in.Now.IsZero() {
 		in.Now = time.Now()
 	}
-	return buildRenderModel(env, in)
+	return buildPage(env, in)
 }
 
 // setAppCookies persists the dashboard UI state the request resolved to.
-func (s *Server) setAppCookies(w http.ResponseWriter, model renderModel) {
-	s.setUICookie(w, cookieLayout, model.Layout.ID)
+func (s *Server) setAppCookies(w http.ResponseWriter, model pageModel) {
+	selected := ""
 	if model.Selected != nil {
-		s.setUICookie(w, cookieAccount, model.Selected.AccountID)
-	} else {
-		s.setUICookie(w, cookieAccount, "")
+		selected = model.Selected.AccountID
 	}
+	s.setUICookie(w, cookieAccount, selected)
 	s.setUICookie(w, cookieFilter, model.Filter)
-	s.setUICookie(w, cookieExpanded, model.ExpandedKey)
 	s.setUICookie(w, cookieView, model.MobileView)
 }

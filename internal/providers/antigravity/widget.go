@@ -14,17 +14,13 @@ func dashboardWidget() core.DashboardWidget {
 			"quota_gemini_weekly",
 			"quota_claude_5h",
 			"quota_claude_weekly",
-			"quota_3p_5h",
-			"quota_3p_weekly",
 			"quota_opus_sonnet_5h",
 			"quota_opus_sonnet_weekly",
 			"quota_gemini",
 			"quota_claude",
-			"quota_3p",
 			"quota_opus_sonnet",
 			"quota_gemini_flash",
 			"quota_gemini_pro",
-			"quota",
 		),
 		providerbase.WithCompactRows(
 			core.DashboardCompactRow{

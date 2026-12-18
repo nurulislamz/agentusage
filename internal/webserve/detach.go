@@ -32,23 +32,6 @@ func LogFile(stateDir string) string {
 	return filepath.Join(stateDir, "serve.log")
 }
 
-func ValidateServeMode(detach, stop, verify bool) error {
-	n := 0
-	if detach {
-		n++
-	}
-	if stop {
-		n++
-	}
-	if verify {
-		n++
-	}
-	if n > 1 {
-		return fmt.Errorf("serve: --detach, --stop, and --verify are mutually exclusive")
-	}
-	return nil
-}
-
 // ChildServeArgs builds argv for a detached child from os.Args.
 // It drops the executable, --detach/--stop/--open, and always passes --no-open.
 func ChildServeArgs(osArgs []string) []string {

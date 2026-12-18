@@ -214,18 +214,3 @@ func TestStopDetachedIdempotentWhenNotRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func TestValidateServeMode(t *testing.T) {
-	if err := ValidateServeMode(true, true, false); err == nil {
-		t.Fatal("detach+stop should error")
-	}
-	if err := ValidateServeMode(true, false, true); err == nil {
-		t.Fatal("detach+verify should error")
-	}
-	if err := ValidateServeMode(false, true, true); err == nil {
-		t.Fatal("stop+verify should error")
-	}
-	if err := ValidateServeMode(true, false, false); err != nil {
-		t.Fatal(err)
-	}
-}

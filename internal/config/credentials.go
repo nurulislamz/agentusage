@@ -186,14 +186,6 @@ func DeleteCredentialFrom(path, accountID string) error {
 	return writeCredentials(path, creds)
 }
 
-// SaveSession persists a browser-session credential under the given account.
-// The credential is protected only via filesystem perms (0o600) — the
-// same posture as API keys in this store. Cookie values must never travel
-// outside this file or the runtime memory of the daemon.
-func SaveSession(accountID string, session BrowserSession) error {
-	return SaveSessionTo(CredentialsPath(), accountID, session)
-}
-
 func SaveSessionTo(path, accountID string, session BrowserSession) error {
 	accountID = normalizeAccountID(accountID)
 	if accountID == "" {
@@ -218,12 +210,6 @@ func SaveSessionTo(path, accountID string, session BrowserSession) error {
 	}
 	creds.Sessions[accountID] = session
 	return writeCredentials(path, creds)
-}
-
-// DeleteSession removes a browser-session credential. Safe to call when no
-// entry exists.
-func DeleteSession(accountID string) error {
-	return DeleteSessionFrom(CredentialsPath(), accountID)
 }
 
 func DeleteSessionFrom(path, accountID string) error {

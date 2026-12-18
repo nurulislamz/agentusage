@@ -738,11 +738,6 @@ func SaveDashboardProviderOrderTo(path string, order []string) error {
 	})
 }
 
-// SaveDashboardView persists dashboard view preference into the config file (read-modify-write).
-func SaveDashboardView(view string) error {
-	return SaveDashboardViewTo(ConfigPath(), view)
-}
-
 func SaveDashboardViewTo(path string, view string) error {
 	return modifyConfig(path, func(cfg *Config) {
 		cfg.Dashboard.View = normalizeDashboardView(view)
@@ -760,72 +755,15 @@ func SaveDashboardUsageModeTo(path string, mode string) error {
 	})
 }
 
-// SaveDashboardWidgetSections persists dashboard widget section preferences
-// into the config file (read-modify-write).
-func SaveDashboardWidgetSections(sections []DashboardWidgetSection) error {
-	return SaveDashboardWidgetSectionsTo(ConfigPath(), sections)
-}
-
 func SaveDashboardWidgetSectionsTo(path string, sections []DashboardWidgetSection) error {
 	return modifyConfig(path, func(cfg *Config) {
 		cfg.Dashboard.WidgetSections = normalizeDashboardWidgetSections(sections)
 	})
 }
 
-// SaveDetailWidgetSections persists detail view section preferences
-// into the config file (read-modify-write).
-func SaveDetailWidgetSections(sections []DetailWidgetSection) error {
-	return SaveDetailWidgetSectionsTo(ConfigPath(), sections)
-}
-
-func SaveDetailWidgetSectionsTo(path string, sections []DetailWidgetSection) error {
-	return modifyConfig(path, func(cfg *Config) {
-		cfg.Dashboard.DetailSections = normalizeDetailWidgetSections(sections)
-	})
-}
-
-// SaveDashboardHideSectionsWithNoData persists whether empty dashboard widget
-// sections should be hidden in the config file (read-modify-write).
-func SaveDashboardHideSectionsWithNoData(hide bool) error {
-	return SaveDashboardHideSectionsWithNoDataTo(ConfigPath(), hide)
-}
-
 func SaveDashboardHideSectionsWithNoDataTo(path string, hide bool) error {
 	return modifyConfig(path, func(cfg *Config) {
 		cfg.Dashboard.HideSectionsWithNoData = hide
-	})
-}
-
-// SaveDashboardProviderHideCosts persists the per-account hide_costs override.
-// Pass nil to clear the override (fall through to global / auto).
-//
-// If no DashboardProviderConfig exists for accountID yet, one is appended with
-// Enabled=true so the override sticks.
-func SaveDashboardProviderHideCosts(accountID string, hide *bool) error {
-	return SaveDashboardProviderHideCostsTo(ConfigPath(), accountID, hide)
-}
-
-func SaveDashboardProviderHideCostsTo(path string, accountID string, hide *bool) error {
-	accountID = normalizeAccountID(accountID)
-	if accountID == "" {
-		return fmt.Errorf("save dashboard provider hide_costs: account_id must be non-empty")
-	}
-	return modifyConfig(path, func(cfg *Config) {
-		found := false
-		for i := range cfg.Dashboard.Providers {
-			if cfg.Dashboard.Providers[i].AccountID == accountID {
-				cfg.Dashboard.Providers[i].HideCosts = hide
-				found = true
-				break
-			}
-		}
-		if !found {
-			cfg.Dashboard.Providers = append(cfg.Dashboard.Providers, DashboardProviderConfig{
-				AccountID: accountID,
-				Enabled:   true,
-				HideCosts: hide,
-			})
-		}
 	})
 }
 
@@ -838,22 +776,10 @@ func SaveAutoDetectedTo(path string, accounts []core.AccountConfig) error {
 	return modifyConfig(path, func(cfg *Config) { cfg.AutoDetectedAccounts = accounts })
 }
 
-// SaveTimeWindow persists a time window into the config file (read-modify-write).
-func SaveTimeWindow(window string) error {
-	return SaveTimeWindowTo(ConfigPath(), window)
-}
-
 func SaveTimeWindowTo(path string, window string) error {
 	return modifyConfig(path, func(cfg *Config) {
 		cfg.Data.TimeWindow = string(core.ParseTimeWindow(window))
 	})
-}
-
-// SaveProviderLink persists a single telemetry provider link into the config file
-// (read-modify-write). Source and target are normalized (lowercased, trimmed). An empty
-// source or target is rejected as an error.
-func SaveProviderLink(source, target string) error {
-	return SaveProviderLinkTo(ConfigPath(), source, target)
 }
 
 func SaveProviderLinkTo(path string, source, target string) error {
@@ -870,13 +796,6 @@ func SaveProviderLinkTo(path string, source, target string) error {
 	})
 }
 
-// DeleteProviderLink removes a user-defined telemetry provider link. If the link only
-// exists as a built-in default, this is a no-op (the default cannot be erased without
-// adding a tombstone, and we don't model that today).
-func DeleteProviderLink(source string) error {
-	return DeleteProviderLinkTo(ConfigPath(), source)
-}
-
 func DeleteProviderLinkTo(path string, source string) error {
 	source = strings.ToLower(strings.TrimSpace(source))
 	if source == "" {
@@ -888,11 +807,6 @@ func DeleteProviderLinkTo(path string, source string) error {
 		}
 		delete(cfg.Telemetry.ProviderLinks, source)
 	})
-}
-
-// SaveAccount persists a new or updated account configuration into the config file.
-func SaveAccount(acct core.AccountConfig) error {
-	return SaveAccountTo(ConfigPath(), acct)
 }
 
 // SaveAccountTo saves an account configuration to a specific config file path.

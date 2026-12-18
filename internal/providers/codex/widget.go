@@ -10,7 +10,6 @@ func dashboardWidget() core.DashboardWidget {
 		providerbase.WithColorRole(core.DashboardColorRoleLavender),
 		providerbase.WithGaugePriority(
 			"codex_credit_percent_used", "rate_limit_primary", "rate_limit_secondary", "rate_limit_code_review_primary", "context_window",
-			"plan_auto_percent_used", "plan_api_percent_used", "cache_hit_ratio",
 		),
 		providerbase.WithCompactRows(
 			core.DashboardCompactRow{Label: "Credits", Keys: []string{"codex_credit_percent_used", "codex_credit_limit", "codex_credit_burn_rate", "codex_credit_runout_hours", "credit_balance"}, MaxSegments: 5},

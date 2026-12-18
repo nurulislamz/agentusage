@@ -6,7 +6,7 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/tui"
+	"github.com/nurulislamz/agentusage/internal/view"
 )
 
 // ProviderPanelRow is one account row in the providers dropdown.
@@ -15,6 +15,7 @@ type ProviderPanelRow struct {
 	ProviderID  string
 	Status      string
 	StatusBadge string
+	Tone        string
 	Enabled     bool
 	// NeedsKey: AUTH_REQUIRED on an API-key provider; the row offers a key box.
 	NeedsKey bool
@@ -56,9 +57,11 @@ func (s *Server) providerPanelGroups(env Envelope, providerOrder ...string) []Pr
 			continue
 		}
 		snapByID[id] = snap
+		acct := view.Build(snap, view.Options{})
 		status[id] = ProviderPanelRow{
-			Status:      string(core.EffectiveStatus(snap)),
-			StatusBadge: tui.StripANSI(tui.SnapshotStatusBadge(snap)),
+			Status:      string(acct.Status),
+			StatusBadge: acct.Badge,
+			Tone:        string(acct.Tone),
 		}
 	}
 

@@ -236,7 +236,7 @@ func TestUsageModePOSTReprojectsViews(t *testing.T) {
 	if len(remaining.Views) == 0 {
 		t.Fatal("expected views")
 	}
-	remPct := remaining.Views[0].GaugePercent
+	remPct := firstGaugePercent(t, remaining)
 
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/usage-mode", strings.NewReader(`{"usage_mode":"used"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -258,7 +258,7 @@ func TestUsageModePOSTReprojectsViews(t *testing.T) {
 	if used.Views[0].AccountID != remaining.Views[0].AccountID {
 		t.Fatalf("account changed %q → %q", remaining.Views[0].AccountID, used.Views[0].AccountID)
 	}
-	if used.Views[0].GaugePercent == remPct {
+	if firstGaugePercent(t, used) == remPct {
 		t.Fatalf("gauge_percent stayed %v after switching to used", remPct)
 	}
 }
@@ -613,4 +613,18 @@ func TestNewServerRejectsInvalidBasePath(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected invalid base path to fail")
 	}
+}
+
+// firstGaugePercent returns the drawn percent of the first gauge in env.
+func firstGaugePercent(t *testing.T, env Envelope) float64 {
+	t.Helper()
+	for _, v := range env.Views {
+		for _, g := range v.Gauges {
+			if g.UsedPercent != 50 {
+				return g.Percent
+			}
+		}
+	}
+	t.Fatal("no gauge in envelope")
+	return 0
 }
