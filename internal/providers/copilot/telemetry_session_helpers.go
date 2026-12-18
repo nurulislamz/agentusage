@@ -349,46 +349,15 @@ func decodeCopilotTelemetryJSONAny(raw any) any {
 	}
 }
 
-func extractCopilotTelemetryCommand(input any) string {
-	var command string
-	var walk func(any)
-	walk = func(value any) {
-		if command != "" || value == nil {
-			return
-		}
-		switch v := value.(type) {
-		case map[string]any:
-			for key, child := range v {
-				k := strings.ToLower(strings.TrimSpace(key))
-				if (k == "command" || k == "cmd" || k == "script" || k == "shell_command") && child != nil {
-					if s, ok := child.(string); ok {
-						command = strings.TrimSpace(s)
-						return
-					}
-				}
-			}
-			for _, child := range v {
-				walk(child)
-			}
-		case []any:
-			for _, child := range v {
-				walk(child)
-			}
-		}
-	}
-	walk(input)
-	return command
-}
-
 func estimateCopilotTelemetryLineDelta(input any) (int, int) {
 	if input == nil {
 		return 0, 0
 	}
-	encoded, err := json.Marshal(map[string]any{"arguments": input})
+	encoded, err := json.Marshal(input)
 	if err != nil {
 		return 0, 0
 	}
-	return estimateCopilotToolLineDelta(encoded)
+	return shared.EstimateToolLineDelta(shared.DecodeToolPayload(encoded), true)
 }
 
 func copilotUpstreamProviderForModel(model string) string {

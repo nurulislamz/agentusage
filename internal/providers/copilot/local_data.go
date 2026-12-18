@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 func (p *Provider) readSessions(copilotDir string, snap *core.UsageSnapshot, logs logSummary) {
@@ -223,21 +224,21 @@ func (p *Provider) readSessions(copilotDir string, snap *core.UsageSnapshot, log
 								}
 								toolUsageCounts[toolName]++
 								toolLower := strings.ToLower(strings.TrimSpace(toolName))
-								paths := extractCopilotToolPaths(toolReq)
+								paths := shared.ExtractFilePathsFromPayload(shared.DecodeToolPayload(toolReq))
 								for _, path := range paths {
-									if lang := inferCopilotLanguageFromPath(path); lang != "" {
+									if lang := shared.InferLanguageFromPath(path); lang != "" {
 										languageUsageCounts[lang]++
 									}
-									if isCopilotMutatingTool(toolLower) {
+									if shared.IsMutatingTool(toolLower) {
 										changedFiles[path] = true
 									}
 								}
-								if isCopilotMutatingTool(toolLower) {
-									added, removed := estimateCopilotToolLineDelta(toolReq)
+								if shared.IsMutatingTool(toolLower) {
+									added, removed := shared.EstimateToolLineDelta(shared.DecodeToolPayload(toolReq), true)
 									inferredLinesAdded += added
 									inferredLinesRemoved += removed
 								}
-								cmd := extractCopilotToolCommand(toolReq)
+								cmd := shared.ExtractToolCommand(shared.DecodeToolPayload(toolReq))
 								if cmd != "" {
 									if strings.Contains(strings.ToLower(cmd), "git commit") && !commitCommands[cmd] {
 										commitCommands[cmd] = true

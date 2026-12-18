@@ -240,12 +240,12 @@ func applyTelemetryToolInputPayload(payload map[string]any, input any) {
 		return
 	}
 	payload["tool_input"] = input
-	if cmd := extractCopilotTelemetryCommand(input); cmd != "" {
+	if cmd := shared.ExtractToolCommand(input); cmd != "" {
 		payload["command"] = cmd
 	}
 	if paths := shared.ExtractFilePathsFromPayload(input); len(paths) > 0 {
 		payload["file"] = paths[0]
-		if lang := inferCopilotLanguageFromPath(paths[0]); lang != "" {
+		if lang := shared.InferLanguageFromPath(paths[0]); lang != "" {
 			payload["language"] = lang
 		}
 	}
@@ -257,20 +257,20 @@ func applyTelemetryToolInputPayload(payload map[string]any, input any) {
 
 func applyTelemetryFallbackPayload(payload map[string]any, rawReq json.RawMessage) {
 	if _, ok := payload["command"]; !ok {
-		if cmd := extractCopilotToolCommand(rawReq); cmd != "" {
+		if cmd := shared.ExtractToolCommand(shared.DecodeToolPayload(rawReq)); cmd != "" {
 			payload["command"] = cmd
 		}
 	}
 	if _, ok := payload["file"]; !ok {
-		if paths := extractCopilotToolPaths(rawReq); len(paths) > 0 {
+		if paths := shared.ExtractFilePathsFromPayload(shared.DecodeToolPayload(rawReq)); len(paths) > 0 {
 			payload["file"] = paths[0]
-			if lang := inferCopilotLanguageFromPath(paths[0]); lang != "" {
+			if lang := shared.InferLanguageFromPath(paths[0]); lang != "" {
 				payload["language"] = lang
 			}
 		}
 	}
 	if _, ok := payload["lines_added"]; !ok {
-		added, removed := estimateCopilotToolLineDelta(rawReq)
+		added, removed := shared.EstimateToolLineDelta(shared.DecodeToolPayload(rawReq), true)
 		if added > 0 || removed > 0 {
 			payload["lines_added"] = added
 			payload["lines_removed"] = removed
@@ -458,7 +458,7 @@ func appendWorkspaceFileChangedEvent(out *[]shared.TelemetryEvent, state *copilo
 	payload := copilotTelemetryBasePayload(state.path, lineNum, state.clientLabel, state.repo, state.cwd, "session.workspace_file_changed")
 	payload["file"] = filePath
 	payload["operation"] = strings.TrimSpace(changed.Operation)
-	if lang := inferCopilotLanguageFromPath(filePath); lang != "" {
+	if lang := shared.InferLanguageFromPath(filePath); lang != "" {
 		payload["language"] = lang
 	}
 

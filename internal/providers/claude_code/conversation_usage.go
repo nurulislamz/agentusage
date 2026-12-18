@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 func (p *Provider) readConversationJSONL(projectsDir, altProjectsDir string, snap *core.UsageSnapshot) error {
@@ -192,21 +193,21 @@ func (p *Provider) readConversationJSONL(projectsDir, altProjectsDir string, sna
 			toolUsageCounts[toolName]++
 			allTimeToolCalls++
 
-			pathCandidates := extractToolPathCandidates(item.Input)
+			pathCandidates := shared.ExtractFilePathsFromPayload(item.Input)
 			for _, candidate := range pathCandidates {
-				if lang := inferLanguageFromPath(candidate); lang != "" {
+				if lang := shared.InferLanguageFromPath(candidate); lang != "" {
 					languageUsageCounts[lang]++
 				}
-				if isMutatingTool(toolName) {
+				if shared.IsMutatingTool(toolName) {
 					changedFiles[candidate] = true
 				}
 			}
-			if isMutatingTool(toolName) {
-				added, removed := estimateToolLineDelta(toolName, item.Input)
+			if shared.IsMutatingTool(toolName) {
+				added, removed := shared.EstimateToolLineDelta(item.Input, isContentWriteTool(toolName))
 				allTimeLinesAdded += added
 				allTimeLinesRemoved += removed
 			}
-			if cmd := extractToolCommand(item.Input); cmd != "" && strings.Contains(strings.ToLower(cmd), "git commit") {
+			if cmd := shared.ExtractToolCommand(item.Input); cmd != "" && strings.Contains(strings.ToLower(cmd), "git commit") {
 				if !seenCommitCommands[cmd] {
 					seenCommitCommands[cmd] = true
 					allTimeCommitCount++

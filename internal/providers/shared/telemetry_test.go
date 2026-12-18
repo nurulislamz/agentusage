@@ -454,22 +454,22 @@ func TestExtractFilePathsFromPayload(t *testing.T) {
 
 func TestExtractPathTokens_EdgeCases(t *testing.T) {
 	t.Run("empty string", func(t *testing.T) {
-		if got := extractPathTokens("   "); got != nil {
-			t.Errorf("extractPathTokens(empty) = %v, want nil", got)
+		if got := ExtractPathTokens("   "); got != nil {
+			t.Errorf("ExtractPathTokens(empty) = %v, want nil", got)
 		}
 	})
 
 	t.Run("urls and flags filtered", func(t *testing.T) {
 		raw := "http://test.com https://test.com file://foo/bar --verbose -flag /valid/path.go"
-		got := extractPathTokens(raw)
+		got := ExtractPathTokens(raw)
 		if len(got) != 1 || got[0] != "/valid/path.go" {
-			t.Errorf("extractPathTokens() = %v, want [/valid/path.go]", got)
+			t.Errorf("ExtractPathTokens() = %v, want [/valid/path.go]", got)
 		}
 	})
 
 	t.Run("trimmed quotes and punctuation", func(t *testing.T) {
 		raw := "('path/to/a.txt', [\"path/to/b.py\"]) <path/to/c.rs>:"
-		got := extractPathTokens(raw)
+		got := ExtractPathTokens(raw)
 		if len(got) != 3 {
 			t.Fatalf("len(got) = %d, want 3: %v", len(got), got)
 		}

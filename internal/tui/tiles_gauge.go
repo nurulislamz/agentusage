@@ -93,19 +93,7 @@ func (m Model) buildTileGaugeLines(snap core.UsageSnapshot, widget core.Dashboar
 				}
 			}
 		} else {
-			remainingPct := 100 - usedPct
-			if met.Remaining != nil && (met.Limit == nil || *met.Limit <= 0) {
-				remainingPct = *met.Remaining
-			} else if met.Limit != nil && met.Remaining != nil && *met.Limit > 0 {
-				remainingPct = *met.Remaining / *met.Limit * 100
-			}
-			if remainingPct < 0 {
-				remainingPct = 0
-			}
-			if remainingPct > 100 {
-				remainingPct = 100
-			}
-			gauge = RenderGauge(remainingPct, gaugeW, m.warnThreshold, m.critThreshold)
+			gauge = RenderGauge(metricRemainingPercent(met, usedPct), gaugeW, m.warnThreshold, m.critThreshold)
 		}
 
 		labelR := lipgloss.NewStyle().Foreground(colorSubtext).Width(maxLabelW).Render(label)

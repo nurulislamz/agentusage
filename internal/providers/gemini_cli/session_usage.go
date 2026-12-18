@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 	"github.com/samber/lo"
 )
 
@@ -191,18 +192,18 @@ func (p *Provider) readSessionUsageBreakdowns(tmpDir string, snap *core.UsageSna
 
 					toolLower := strings.ToLower(toolName)
 					successfulToolCall := isGeminiToolCallSuccessful(status)
-					for _, path := range extractGeminiToolPaths(tc.Args) {
+					for _, path := range shared.ExtractFilePathsFromPayload(shared.DecodeToolPayload(tc.Args)) {
 						if successfulToolCall {
-							if lang := inferGeminiLanguageFromPath(path); lang != "" {
+							if lang := shared.InferLanguageFromPath(path); lang != "" {
 								languageUsageCounts[lang]++
 							}
 						}
-						if successfulToolCall && isGeminiMutatingTool(toolLower) {
+						if successfulToolCall && shared.IsMutatingTool(toolLower) {
 							changedFiles[path] = true
 						}
 					}
 
-					if successfulToolCall && isGeminiMutatingTool(toolLower) {
+					if successfulToolCall && shared.IsMutatingTool(toolLower) {
 						if diff, ok := extractGeminiToolDiffStat(tc.ResultDisplay); ok {
 							modelLinesAdded += diff.ModelAddedLines
 							modelLinesRemoved += diff.ModelRemovedLines
@@ -214,7 +215,7 @@ func (p *Provider) readSessionUsageBreakdowns(tmpDir string, snap *core.UsageSna
 							userCharsRemoved += diff.UserRemovedChars
 							diffStatEvents++
 						} else {
-							added, removed := estimateGeminiToolLineDelta(tc.Args)
+							added, removed := shared.EstimateToolLineDelta(shared.DecodeToolPayload(tc.Args), true)
 							modelLinesAdded += added
 							modelLinesRemoved += removed
 						}
@@ -223,7 +224,7 @@ func (p *Provider) readSessionUsageBreakdowns(tmpDir string, snap *core.UsageSna
 					if !successfulToolCall {
 						continue
 					}
-					cmd := strings.ToLower(extractGeminiToolCommand(tc.Args))
+					cmd := strings.ToLower(shared.ExtractToolCommand(shared.DecodeToolPayload(tc.Args)))
 					if strings.Contains(cmd, "git commit") {
 						if !commitCommands[cmd] {
 							commitCommands[cmd] = true

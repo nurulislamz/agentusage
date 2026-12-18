@@ -193,7 +193,7 @@ func buildSessionStoreFileEvent(dbPath, sessionID, filePath, toolRaw, tsRaw, cwd
 	for key, value := range meta {
 		payload[key] = value
 	}
-	if lang := inferCopilotLanguageFromPath(filePath); lang != "" {
+	if lang := shared.InferLanguageFromPath(filePath); lang != "" {
 		payload["language"] = lang
 	}
 	if strings.TrimSpace(repo) != "" {

@@ -127,14 +127,7 @@ func (m Model) buildTileMetricLinesWithHide(snap core.UsageSnapshot, widget core
 			if m.isUsageModeUsed() {
 				gauge = RenderUsageGauge(usedPct, gaugeW, m.warnThreshold, m.critThreshold)
 			} else {
-				remainingPct := 100 - usedPct
-				if remainingPct < 0 {
-					remainingPct = 0
-				}
-				if remainingPct > 100 {
-					remainingPct = 100
-				}
-				gauge = RenderGauge(remainingPct, gaugeW, m.warnThreshold, m.critThreshold)
+				gauge = RenderGauge(clampPercent(100-usedPct), gaugeW, m.warnThreshold, m.critThreshold)
 			}
 			labelR := lipgloss.NewStyle().Foreground(colorSubtext).Width(maxLabel).Render(label)
 			lines = append(lines, labelR+" "+gauge)

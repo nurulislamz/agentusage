@@ -308,7 +308,7 @@ func ExtractFilePathsFromPayload(input any) []string {
 			if !hinted {
 				return
 			}
-			for _, token := range extractPathTokens(v) {
+			for _, token := range ExtractPathTokens(v) {
 				candidates[token] = true
 			}
 		}
@@ -318,7 +318,8 @@ func ExtractFilePathsFromPayload(input any) []string {
 	return core.SortedStringKeys(candidates)
 }
 
-func extractPathTokens(raw string) []string {
+// ExtractPathTokens splits raw text into path-like tokens, skipping URLs and flags.
+func ExtractPathTokens(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
