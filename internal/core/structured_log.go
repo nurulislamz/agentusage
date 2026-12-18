@@ -29,23 +29,9 @@ func NewLogger(component string) *StructuredLogger {
 	return &StructuredLogger{component: component, verbose: alwaysTrue}
 }
 
-// WithVerbose returns a copy of the logger that only emits when verbose()
-// returns true. Use to gate on a runtime --verbose flag.
-func (l *StructuredLogger) WithVerbose(verbose func() bool) *StructuredLogger {
-	if verbose == nil {
-		verbose = alwaysTrue
-	}
-	return &StructuredLogger{component: l.component, verbose: verbose}
-}
-
 // Infof emits an info-level line.
 func (l *StructuredLogger) Infof(event, format string, args ...any) {
 	l.emit("info", event, format, args...)
-}
-
-// Warnf emits a warn-level line.
-func (l *StructuredLogger) Warnf(event, format string, args ...any) {
-	l.emit("warn", event, format, args...)
 }
 
 func (l *StructuredLogger) emit(level, event, format string, args ...any) {
