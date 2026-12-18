@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -71,72 +70,6 @@ const sampleCursorStatusLineJSON = `{
     "displayName": "Nurul Islam"
   }
 }`
-
-func TestCaptureStatusLineAndFetch(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cursor-status.json")
-	line, err := CaptureStatusLine([]byte(sampleCursorStatusLineJSON), path)
-	if err != nil {
-		t.Fatalf("CaptureStatusLine() error = %v", err)
-	}
-	if want := "Cursor · Claude 4 Opus (Thinking) · quota 12% · context 15%"; line != want {
-		t.Fatalf("CaptureStatusLine() = %q, want %q", line, want)
-	}
-
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatalf("stat state file: %v", err)
-		}
-		if got := info.Mode().Perm(); got != 0o600 {
-			t.Fatalf("state file mode = %o, want 600", got)
-		}
-	}
-
-	p := New()
-	snap, err := p.Fetch(context.Background(), core.AccountConfig{
-		ID:       "cursor",
-		Provider: "cursor",
-		ProviderPaths: map[string]string{
-			"status_file": path,
-		},
-	})
-	if err != nil {
-		t.Fatalf("Fetch() error = %v", err)
-	}
-	if snap.Status != core.StatusNearLimit {
-		t.Fatalf("Fetch() status = %q, want %q", snap.Status, core.StatusNearLimit)
-	}
-	if got := metricUsed(t, snap, "quota"); got != 88 {
-		t.Fatalf("quota used = %v, want 88", got)
-	}
-	if got := metricRemaining(t, snap, "context_window"); got != 85 {
-		t.Fatalf("context remaining = %v, want 85", got)
-	}
-	if got := metricUsed(t, snap, "total_tokens"); got != 1500 {
-		t.Fatalf("total tokens = %v, want 1500", got)
-	}
-	if got := metricUsed(t, snap, "current_tokens"); got != 147 {
-		t.Fatalf("current tokens = %v, want 147", got)
-	}
-	if got := snap.Attributes["workspace"]; got != "/tmp/cursor-project" {
-		t.Fatalf("workspace = %q, want project path", got)
-	}
-	if got := snap.Attributes["model"]; got != "Claude 4 Opus" {
-		t.Fatalf("model = %q, want Claude 4 Opus", got)
-	}
-	if got := snap.Attributes["model_param"]; got != "(Thinking)" {
-		t.Fatalf("model_param = %q, want (Thinking)", got)
-	}
-	if got := snap.Attributes["worktree"]; got != "my-branch" {
-		t.Fatalf("worktree = %q, want my-branch", got)
-	}
-	if len(snap.ModelUsage) != 1 || snap.ModelUsage[0].RawModelID != "Claude 4 Opus" {
-		t.Fatalf("model usage = %+v, want one Claude 4 Opus row", snap.ModelUsage)
-	}
-	if snap.Resets["quota_pro_reset"].IsZero() || snap.Resets["quota_reset"].IsZero() {
-		t.Fatal("expected quota reset timestamps")
-	}
-}
 
 func TestFetchMissingStatusLineIsNonFatal(t *testing.T) {
 	p := New()

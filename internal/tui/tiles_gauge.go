@@ -996,4 +996,3 @@ func buildCodexUsageLines(snap core.UsageSnapshot, innerW int, isUsed bool, now 
 
 	return lines
 }
-

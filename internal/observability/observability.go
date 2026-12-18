@@ -20,7 +20,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
-	"go.opentelemetry.io/otel/trace"
 )
 
 type Config struct {
@@ -37,7 +36,6 @@ var (
 	logger         *slog.Logger
 	tracerProvider *sdktrace.TracerProvider
 	loggerProvider *sdklog.LoggerProvider
-	tracer         trace.Tracer
 )
 
 var (
@@ -108,7 +106,6 @@ func Init(ctx context.Context, cfg Config) error {
 	)
 	otel.SetTracerProvider(tp)
 	tracerProvider = tp
-	tracer = tp.Tracer("agentusage")
 
 	// Log Exporter
 	logOpts := []otlploghttp.Option{
@@ -142,15 +139,6 @@ func IsEnabled() bool {
 	return enabled
 }
 
-func Tracer() trace.Tracer {
-	mu.RLock()
-	defer mu.RUnlock()
-	if tracer == nil {
-		return otel.GetTracerProvider().Tracer("agentusage")
-	}
-	return tracer
-}
-
 func EmitLog(ctx context.Context, level slog.Level, component, event, msg string, attrs ...slog.Attr) {
 	mu.RLock()
 	l := logger
@@ -174,38 +162,6 @@ func EmitLog(ctx context.Context, level slog.Level, component, event, msg string
 	}
 
 	l.LogAttrs(ctx, level, safeMsg, allAttrs...)
-}
-
-func EmitInfo(component, event, format string, args ...any) {
-	msg := format
-	if len(args) > 0 {
-		msg = fmt.Sprintf(format, args...)
-	}
-	EmitLog(context.Background(), slog.LevelInfo, component, event, msg)
-}
-
-func EmitWarn(component, event, format string, args ...any) {
-	msg := format
-	if len(args) > 0 {
-		msg = fmt.Sprintf(format, args...)
-	}
-	EmitLog(context.Background(), slog.LevelWarn, component, event, msg)
-}
-
-func EmitError(component, event, format string, args ...any) {
-	msg := format
-	if len(args) > 0 {
-		msg = fmt.Sprintf(format, args...)
-	}
-	EmitLog(context.Background(), slog.LevelError, component, event, msg)
-}
-
-func EmitDebug(component, event, format string, args ...any) {
-	msg := format
-	if len(args) > 0 {
-		msg = fmt.Sprintf(format, args...)
-	}
-	EmitLog(context.Background(), slog.LevelDebug, component, event, msg)
 }
 
 func RedactSensitive(s string) string {
@@ -239,7 +195,6 @@ func ResetForTesting() {
 	logger = nil
 	tracerProvider = nil
 	loggerProvider = nil
-	tracer = nil
 }
 
 func Shutdown(ctx context.Context) error {

@@ -25,12 +25,6 @@ type detailSection struct {
 	hasOwnHeader bool // true when lines already contain a styled heading (composition sections)
 }
 
-func DetailTabs(snap core.UsageSnapshot) []string {
-	// Single scrollable dashboard — no tabs needed.
-	// All sections are shown in a well-organized card layout.
-	return []string{"All"}
-}
-
 // RenderDetailContent is the pure render function for the detail panel.
 // `now` is the reference time used for "X ago" labels — pass m.viewNow() in
 // production paths, or time.Now() in tests that don't care about pinning.

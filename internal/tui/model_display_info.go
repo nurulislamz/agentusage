@@ -941,10 +941,6 @@ func computeDetailedCreditsDisplayInfo(snap core.UsageSnapshot, info providerDis
 	return info
 }
 
-func windowActivityLine(snap core.UsageSnapshot, tw core.TimeWindow) string {
-	return windowActivityLineWithHide(snap, tw, false)
-}
-
 // windowActivityLineWithHide is the hide-costs-aware variant. When hideCosts
 // is true the $ segment is dropped so the line reads "1889 reqs · 5.3M tok in
 // 3 Days" rather than including a dollar figure.

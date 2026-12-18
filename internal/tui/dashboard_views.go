@@ -63,15 +63,6 @@ func normalizeDashboardViewMode(raw string) dashboardViewMode {
 	}
 }
 
-func dashboardViewLabel(mode dashboardViewMode) string {
-	for _, opt := range dashboardViewOptions {
-		if opt.ID == mode {
-			return opt.Label
-		}
-	}
-	return "Split"
-}
-
 func dashboardViewIndex(mode dashboardViewMode) int {
 	for i, opt := range dashboardViewOptions {
 		if opt.ID == mode {
@@ -104,10 +95,6 @@ func (m Model) activeDashboardView() dashboardViewMode {
 		return m.dashboardView
 	}
 	return dashboardViewSplit
-}
-
-func (m Model) dashboardViewStatusLabel() string {
-	return dashboardViewLabel(m.activeDashboardView())
 }
 
 func (m *Model) setDashboardView(mode dashboardViewMode) {

@@ -2,9 +2,6 @@ package pricing
 
 import "sort"
 
-// canonical tier thresholds (in tokens) supported by the resolver.
-var tierThresholds = []int{128_000, 200_000, 256_000, 272_000}
-
 // ResolveTier walks a tier ladder (sorted ascending by AppliesAbove) and
 // returns the most specific Price whose threshold the supplied contextLen
 // crosses. If no entry matches, it returns the lowest tier (base) or a

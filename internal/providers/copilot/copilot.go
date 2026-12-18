@@ -261,17 +261,6 @@ type sessionInfoData struct {
 	Message  string `json:"message"`
 }
 
-type sessionWorkspace struct {
-	ID        string `yaml:"id" json:"id"`
-	CWD       string `yaml:"cwd" json:"cwd"`
-	GitRoot   string `yaml:"git_root" json:"git_root"`
-	Repo      string `yaml:"repository" json:"repository"`
-	Branch    string `yaml:"branch" json:"branch"`
-	Summary   string `yaml:"summary" json:"summary"`
-	CreatedAt string `yaml:"created_at" json:"created_at"`
-	UpdatedAt string `yaml:"updated_at" json:"updated_at"`
-}
-
 type logTokenEntry struct {
 	Timestamp time.Time
 	Used      int

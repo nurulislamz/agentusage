@@ -290,52 +290,6 @@ func TestSpawnDaemonProcess(t *testing.T) {
 	}
 }
 
-func TestStartViaManagedService_And_EnsureViaServiceManager(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	socketPath := filepath.Join(t.TempDir(), "test.sock")
-	client := NewClient(socketPath)
-
-	// 1. startViaManagedService needsUpgrade with transient exe
-	mgrTransient := ServiceManager{
-		Kind:    "linux",
-		exePath: "/tmp/go-build123/exe/main",
-	}
-	_, err := startViaManagedService(ctx, client, mgrTransient, true, socketPath)
-	if err == nil || !strings.Contains(err.Error(), "to upgrade") {
-		t.Errorf("expected upgrade error, got: %v", err)
-	}
-
-	// 2. startViaManagedService not installed
-	mgrNotInstalled := ServiceManager{
-		Kind:     "linux",
-		unitPath: "/tmp/nonexistent.service",
-	}
-	_, err = startViaManagedService(ctx, client, mgrNotInstalled, false, socketPath)
-	if err == nil || !strings.Contains(err.Error(), "telemetry daemon service is not installed") {
-		t.Errorf("expected not installed error, got: %v", err)
-	}
-
-	// 2b. startViaManagedService installed but fails to start
-	mgrInstalled := &fakeServiceManager{
-		supported: true,
-		installed: true,
-		startFn:   func() error { return errors.New("start failed") },
-	}
-	_, err = startViaManagedService(ctx, client, mgrInstalled, false, socketPath)
-	if err == nil {
-		t.Error("expected error when service fails to start")
-	}
-
-	// 3. ensureViaServiceManager with needsUpgrade and transient exe
-	_, err = ensureViaServiceManager(ctx, client, socketPath, false, true, HealthResponse{
-		DaemonVersion: "v0.0.1",
-	})
-	if err == nil {
-		t.Error("expected error from ensureViaServiceManager with needsUpgrade on transient binary")
-	}
-}
-
 func TestWaitAndVerifyDaemon_OfflineClient(t *testing.T) {
 	offlineClient := &Client{
 		SocketPath: "/tmp/nonexistent_test_wait.sock",

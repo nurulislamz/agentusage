@@ -66,21 +66,3 @@ func WriteFiveHourCache(pct float64) {
 		_ = os.Remove(tmpName)
 	}
 }
-
-// ReadFiveHourCache returns the cached 5h usage %, its age, and whether it was
-// readable. Callers decide their own staleness tolerance from the age.
-func ReadFiveHourCache() (pct float64, age time.Duration, ok bool) {
-	p := UsageCachePath()
-	if p == "" {
-		return 0, 0, false
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return 0, 0, false
-	}
-	var c usageCacheEntry
-	if json.Unmarshal(b, &c) != nil || c.TS.IsZero() {
-		return 0, 0, false
-	}
-	return c.Pct, time.Since(c.TS), true
-}

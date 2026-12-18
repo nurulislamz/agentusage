@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,61 +25,6 @@ var pingMetrics = &pingMetricsState{
 	durations:    make(map[string]float64),
 	lastPingTime: make(map[string]int64),
 	lastStatus:   make(map[string]int),
-}
-
-// RecordBoxPing records metrics and emits structured logging for an agy-box ping.
-func RecordBoxPing(box, accountID, reason string, duration time.Duration, err error) {
-	if box == "" {
-		box = "default"
-	}
-	if accountID == "" {
-		accountID = "antigravity"
-	}
-	if reason == "" {
-		reason = "unknown"
-	}
-	status := "success"
-	statusVal := 1
-	if err != nil {
-		status = "error"
-		statusVal = 0
-	}
-
-	pingMetrics.mu.Lock()
-	labelKey := fmt.Sprintf("%s|%s|%s|%s", box, accountID, reason, status)
-	pingMetrics.pingsByLabel[labelKey]++
-	pingMetrics.durations[box] = duration.Seconds()
-	nowUnix := time.Now().UTC().Unix()
-	pingMetrics.lastPingTime[box] = nowUnix
-	pingMetrics.lastStatus[box] = statusVal
-	pingMetrics.mu.Unlock()
-
-	// Console / daemon log
-	if err != nil {
-		log.Printf("[antigravity] agy-box ping box=%s account=%s reason=%s duration=%s status=error err=%v",
-			box, accountID, reason, duration.Round(time.Millisecond), err)
-	} else {
-		log.Printf("[antigravity] agy-box ping box=%s account=%s reason=%s duration=%s status=success",
-			box, accountID, reason, duration.Round(time.Millisecond))
-	}
-
-	// Persistent log line in ~/.local/state/agentusage/agy-pings.log (synchronous to avoid test cleanup races)
-	if home, _ := os.UserHomeDir(); home != "" {
-		logDir := filepath.Join(home, ".local", "state", "agentusage")
-		logFile := filepath.Join(logDir, "agy-pings.log")
-		if err := os.MkdirAll(logDir, 0o755); err == nil {
-			if f, oerr := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); oerr == nil {
-				defer f.Close()
-				errMsg := ""
-				if err != nil {
-					errMsg = err.Error()
-				}
-				line := fmt.Sprintf("%s box=%s account=%s reason=%s duration_ms=%d status=%s error=%q\n",
-					time.Now().UTC().Format(time.RFC3339), box, accountID, reason, duration.Milliseconds(), status, errMsg)
-				_, _ = f.WriteString(line)
-			}
-		}
-	}
 }
 
 func syncFromDiskLog(pings map[string]int64, durations map[string]float64, lastTimes map[string]int64, lastStatus map[string]int) {
@@ -219,14 +163,4 @@ func WritePrometheusMetrics(w io.Writer) {
 			fmt.Fprintf(w, "agy_box_last_ping_status{box=%q} %d\n", b, st)
 		}
 	}
-}
-
-// ResetMetricsForTesting clears metrics state for isolated tests.
-func ResetMetricsForTesting() {
-	pingMetrics.mu.Lock()
-	defer pingMetrics.mu.Unlock()
-	pingMetrics.pingsByLabel = make(map[string]int64)
-	pingMetrics.durations = make(map[string]float64)
-	pingMetrics.lastPingTime = make(map[string]int64)
-	pingMetrics.lastStatus = make(map[string]int)
 }

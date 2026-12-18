@@ -796,18 +796,6 @@ func SaveDashboardHideSectionsWithNoDataTo(path string, hide bool) error {
 	})
 }
 
-// SaveDashboardHideCosts persists the global hide_costs toggle. Pass nil to clear
-// the override (return to plan-aware auto behavior).
-func SaveDashboardHideCosts(hide *bool) error {
-	return SaveDashboardHideCostsTo(ConfigPath(), hide)
-}
-
-func SaveDashboardHideCostsTo(path string, hide *bool) error {
-	return modifyConfig(path, func(cfg *Config) {
-		cfg.Dashboard.HideCosts = hide
-	})
-}
-
 // SaveDashboardProviderHideCosts persists the per-account hide_costs override.
 // Pass nil to clear the override (fall through to global / auto).
 //
@@ -899,20 +887,6 @@ func DeleteProviderLinkTo(path string, source string) error {
 			return
 		}
 		delete(cfg.Telemetry.ProviderLinks, source)
-	})
-}
-
-// SaveIntegrationState persists an integration state into the config file (read-modify-write).
-func SaveIntegrationState(id string, state IntegrationState) error {
-	return SaveIntegrationStateTo(ConfigPath(), id, state)
-}
-
-func SaveIntegrationStateTo(path string, id string, state IntegrationState) error {
-	return modifyConfig(path, func(cfg *Config) {
-		if cfg.Integrations == nil {
-			cfg.Integrations = make(map[string]IntegrationState)
-		}
-		cfg.Integrations[id] = state
 	})
 }
 
@@ -1011,15 +985,4 @@ func normalizeObservabilityConfig(in ObservabilityConfig) ObservabilityConfig {
 func parseBoolEnv(val string) bool {
 	v := strings.ToLower(strings.TrimSpace(val))
 	return v == "1" || v == "true" || v == "yes" || v == "on"
-}
-
-// SaveObservability persists observability settings into the config file (read-modify-write).
-func SaveObservability(obs ObservabilityConfig) error {
-	return SaveObservabilityTo(ConfigPath(), obs)
-}
-
-func SaveObservabilityTo(path string, obs ObservabilityConfig) error {
-	return modifyConfig(path, func(cfg *Config) {
-		cfg.Observability = obs
-	})
 }

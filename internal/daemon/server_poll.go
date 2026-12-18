@@ -60,10 +60,6 @@ func (s *Service) pollProvidersTargeted(ctx context.Context, targetAccountID str
 	s.doPollTargeted(execCtx, targetAccountID, manual, force)
 }
 
-func (s *Service) doPoll(ctx context.Context) {
-	s.doPollTargeted(ctx, "", false, false)
-}
-
 func (s *Service) doPollTargeted(ctx context.Context, targetAccountID string, manual bool, force bool) {
 	s.pollMu.Lock()
 	defer s.pollMu.Unlock()

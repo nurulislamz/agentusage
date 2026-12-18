@@ -28,20 +28,6 @@ func (s *Store) MetaGet(ctx context.Context, key string) (string, bool, error) {
 	return v, true, nil
 }
 
-// MetaSet upserts a daemon_meta value.
-func (s *Store) MetaSet(ctx context.Context, key, value string) error {
-	if s == nil || s.db == nil {
-		return nil
-	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO daemon_meta (key, value) VALUES (?, ?)
-		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
-	if err != nil {
-		return fmt.Errorf("telemetry: meta set %q: %w", key, err)
-	}
-	return nil
-}
-
 // RollupWatermark returns the last fully-rolled day (YYYY-MM-DD), or "" if the
 // rollup has never run.
 func (s *Store) RollupWatermark(ctx context.Context) (string, error) {

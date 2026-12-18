@@ -21,10 +21,6 @@ func RenderSparkline(values []float64, w int, color lipgloss.Color) string {
 	return renderNTSparkline(values, w, color)
 }
 
-func RenderHBarChart(items []chartItem, maxBarW, labelW int) string {
-	return renderNTHBarChart(items, maxBarW, labelW)
-}
-
 func RenderBudgetGauge(label string, used, limit float64, barW, labelW int, color lipgloss.Color, burnRate float64) string {
 	if barW < 4 {
 		barW = 4

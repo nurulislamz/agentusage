@@ -135,4 +135,3 @@ func TestSplashKeyAndMouse_EnterTriggersSetupAndRetry(t *testing.T) {
 		}
 	})
 }
-

@@ -206,4 +206,3 @@ func TestDetectCodex_ContainerProfiles(t *testing.T) {
 		t.Errorf("expected codex-clientbox account in results: %+v", result.Accounts)
 	}
 }
-

@@ -45,8 +45,6 @@ func detectCodex(result *Result) {
 				hasBoxSessions := dirExists(boxSessionsDir)
 				hasBoxAuth := fileExists(boxAuthFile)
 
-
-
 				acct := core.AccountConfig{
 					ID:           fmt.Sprintf("codex-%s", boxName),
 					Provider:     "codex",

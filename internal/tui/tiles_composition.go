@@ -57,17 +57,6 @@ type projectMixEntry struct {
 	series     []core.TimePoint
 }
 
-type sourceMixEntry struct {
-	name       string
-	requests   float64
-	requests1d float64
-	series     []core.TimePoint
-}
-
-func buildProviderModelCompositionLines(snap core.UsageSnapshot, innerW int, expanded bool) ([]string, map[string]bool) {
-	return buildProviderModelCompositionLinesWithHide(snap, innerW, expanded, false)
-}
-
 // buildProviderModelCompositionLinesWithHide is the hide-costs-aware variant.
 // When hideCosts is true: when burn mode would be "cost", we fall back to
 // "tokens" or "requests" so the section no longer summarises dollars; the

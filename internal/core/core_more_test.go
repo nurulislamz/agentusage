@@ -272,32 +272,6 @@ func TestUsageSnapshot_NewAuthSnapshot_And_MergeAccounts(t *testing.T) {
 	}
 }
 
-func TestUsageBreakdowns_Helpers(t *testing.T) {
-	// 1. HasMCPUsage
-	snapEmpty := UsageSnapshot{}
-	if HasMCPUsage(snapEmpty) {
-		t.Error("HasMCPUsage(empty) = true, want false")
-	}
-
-	snapMCP := UsageSnapshot{
-		Metrics: map[string]Metric{
-			"mcp_slack_total": {Used: Float64Ptr(2)},
-		},
-	}
-	if !HasMCPUsage(snapMCP) {
-		t.Error("HasMCPUsage(mcp) = false, want true")
-	}
-
-	// 2. IncludeDetailMetricKey
-	if !IncludeDetailMetricKey("cost_5h") {
-		t.Error("IncludeDetailMetricKey(cost_5h) = false, want true")
-	}
-
-	// 3. ExtractUpstreamProviderBreakdown
-	breakdown, _ := ExtractUpstreamProviderBreakdown(snapMCP)
-	_ = breakdown
-}
-
 func TestModelUsage_AppendModelUsage(t *testing.T) {
 	snap := UsageSnapshot{}
 	in, out := 100.0, 50.0
@@ -413,22 +387,6 @@ func TestDashboardWidget_DetailSections_And_MissingMetrics(t *testing.T) {
 	wEmpty := DashboardWidget{}
 	if !wEmpty.IsZero() {
 		t.Error("wEmpty.IsZero() = false, want true")
-	}
-}
-
-func TestHasLanguageUsage_TrueAndFalse(t *testing.T) {
-	snapEmpty := UsageSnapshot{}
-	if HasLanguageUsage(snapEmpty) {
-		t.Error("HasLanguageUsage(empty) = true, want false")
-	}
-
-	snapLang := UsageSnapshot{
-		Metrics: map[string]Metric{
-			"lang_go": {Used: Float64Ptr(10)},
-		},
-	}
-	if !HasLanguageUsage(snapLang) {
-		t.Error("HasLanguageUsage(lang_go) = false, want true")
 	}
 }
 

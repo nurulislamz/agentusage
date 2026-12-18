@@ -222,4 +222,3 @@ func resolveExecutableForInstall(currentExe string) string {
 	}
 	return currentExe
 }
-
