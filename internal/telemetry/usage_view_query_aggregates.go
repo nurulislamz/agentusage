@@ -302,7 +302,7 @@ func queryProviderAgg(ctx context.Context, db *sql.DB, filter usageFilter) ([]te
 			SUM(COALESCE(requests, 1)) AS requests,
 			SUM(COALESCE(input_tokens, 0)) AS input_tokens,
 			SUM(COALESCE(output_tokens, 0)) AS output_tokens,
-			SUM(`+billableTokensExpr+`) AS tokens
+			SUM(` + billableTokensExpr + `) AS tokens
 		FROM deduped_usage
 		WHERE 1=1
 		  AND event_type = 'message_usage'
