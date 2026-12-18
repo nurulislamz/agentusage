@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 func TestReadSessions_AccumulatesShutdownEvents(t *testing.T) {
@@ -422,11 +423,11 @@ func TestReadSessions_UsageEventsMultipleSessions(t *testing.T) {
 
 func TestExtractCopilotToolPathsAndLanguage(t *testing.T) {
 	raw := json.RawMessage(`{"name":"read_file","args":{"path":"internal/providers/copilot/copilot.go"}}`)
-	paths := extractCopilotToolPaths(raw)
+	paths := shared.ExtractFilePathsFromPayload(shared.DecodeToolPayload(raw))
 	if len(paths) != 1 || paths[0] != "internal/providers/copilot/copilot.go" {
 		t.Fatalf("extractCopilotToolPaths = %v", paths)
 	}
-	if lang := inferCopilotLanguageFromPath(paths[0]); lang != "go" {
+	if lang := shared.InferLanguageFromPath(paths[0]); lang != "go" {
 		t.Fatalf("inferCopilotLanguageFromPath = %q, want go", lang)
 	}
 }

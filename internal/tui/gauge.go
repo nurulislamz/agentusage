@@ -8,6 +8,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/samber/lo"
+
+	"github.com/nurulislamz/agentusage/internal/core"
 )
 
 var blockChars = []string{" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉"}
@@ -518,4 +520,36 @@ func RenderQuotaStatusAndTimerLineWithMode(remaining float64, resetAt time.Time,
 
 	sep := lipgloss.NewStyle().Foreground(colorOverlay).Render(" · ")
 	return pctText + sep + timerTag
+}
+
+// clampPercent bounds a percentage to [0, 100].
+func clampPercent(p float64) float64 {
+	return math.Max(0, math.Min(100, p))
+}
+
+// metricRemainingPercent returns the remaining share of a quota metric,
+// preferring its explicit Remaining/Limit over 100-used.
+func metricRemainingPercent(met core.Metric, usedPct float64) float64 {
+	switch {
+	case met.Remaining != nil && met.Limit != nil && *met.Limit > 0:
+		return clampPercent(*met.Remaining / *met.Limit * 100)
+	case met.Remaining != nil:
+		return clampPercent(*met.Remaining)
+	default:
+		return clampPercent(100 - usedPct)
+	}
+}
+
+// gaugePaceFraction is the used fraction per elapsed minute of the metric's
+// window, or 0 when the window is unknown or nothing has elapsed yet.
+func gaugePaceFraction(window string, usedPct float64, resetIn time.Duration) float64 {
+	windowDur, ok := gaugeWindowDuration(window)
+	if !ok || usedPct <= 0 {
+		return 0
+	}
+	elapsedMin := (windowDur - resetIn).Minutes()
+	if elapsedMin <= 0 {
+		return 0
+	}
+	return (usedPct / 100) / elapsedMin
 }

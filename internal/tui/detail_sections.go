@@ -604,57 +604,22 @@ func buildDetailGaugeLines(snap core.UsageSnapshot, widget core.DashboardWidget,
 			label = label[:maxLabelW-1] + "…"
 		}
 
-		var gauge string
-		if isUsedMode {
-			gauge = RenderUsageGauge(usedPct, gaugeW, warnThresh, critThresh)
-		} else {
-			remainingPct := 100 - usedPct
-			if met.Remaining != nil && (met.Limit == nil || *met.Limit <= 0) {
-				remainingPct = *met.Remaining
-			} else if met.Limit != nil && met.Remaining != nil && *met.Limit > 0 {
-				remainingPct = *met.Remaining / *met.Limit * 100
-			}
-			if remainingPct < 0 {
-				remainingPct = 0
-			}
-			if remainingPct > 100 {
-				remainingPct = 100
-			}
-			gauge = RenderGauge(remainingPct, gaugeW, warnThresh, critThresh)
-		}
+		remainingPct := metricRemainingPercent(met, usedPct)
 		resetAt, hasReset := snap.Resets[key]
 		if !hasReset {
 			resetAt, hasReset = snap.Resets[key+"_reset"]
 		}
-		if hasReset && !resetAt.IsZero() {
+		var gauge string
+		switch {
+		case hasReset && !resetAt.IsZero() && isUsedMode:
 			resetIn := resetAt.Sub(now)
-			windowDur, hasWindow := gaugeWindowDuration(met.Window)
-			var paceFraction float64
-			if hasWindow {
-				elapsed := windowDur - resetIn
-				if elapsed > 0 && usedPct > 0 {
-					if elapsedMin := elapsed.Minutes(); elapsedMin > 0 {
-						paceFraction = (usedPct / 100) / elapsedMin
-					}
-				}
-			}
-			if isUsedMode {
-				gauge = RenderUsageGaugeWithProjection(usedPct, gaugeW, warnThresh, critThresh, paceFraction, resetIn)
-			} else {
-				remainingPct := 100 - usedPct
-				if met.Remaining != nil && (met.Limit == nil || *met.Limit <= 0) {
-					remainingPct = *met.Remaining
-				} else if met.Limit != nil && met.Remaining != nil && *met.Limit > 0 {
-					remainingPct = *met.Remaining / *met.Limit * 100
-				}
-				if remainingPct < 0 {
-					remainingPct = 0
-				}
-				if remainingPct > 100 {
-					remainingPct = 100
-				}
-				gauge = RenderGaugeWithProjection(remainingPct, gaugeW, warnThresh, critThresh, resetIn)
-			}
+			gauge = RenderUsageGaugeWithProjection(usedPct, gaugeW, warnThresh, critThresh, gaugePaceFraction(met.Window, usedPct, resetIn), resetIn)
+		case hasReset && !resetAt.IsZero():
+			gauge = RenderGaugeWithProjection(remainingPct, gaugeW, warnThresh, critThresh, resetAt.Sub(now))
+		case isUsedMode:
+			gauge = RenderUsageGauge(usedPct, gaugeW, warnThresh, critThresh)
+		default:
+			gauge = RenderGauge(remainingPct, gaugeW, warnThresh, critThresh)
 		}
 
 		labelR := lipgloss.NewStyle().Foreground(colorSubtext).Width(maxLabelW).Render(label)

@@ -135,7 +135,7 @@ func parseGeminiTelemetrySessionFile(path string) ([]shared.TelemetryEvent, erro
 				payload[key] = value
 			}
 			if tc.Args != nil {
-				for _, fp := range extractGeminiToolPaths(tc.Args) {
+				for _, fp := range shared.ExtractFilePathsFromPayload(shared.DecodeToolPayload(tc.Args)) {
 					payload["file"] = fp
 					break
 				}
@@ -390,7 +390,7 @@ func extractGeminiResultDisplayFile(raw json.RawMessage) string {
 	}
 	for _, key := range []string{"filePath", "file_path", "path", "file"} {
 		if value, ok := root[key].(string); ok {
-			for _, token := range extractGeminiPathTokens(value) {
+			for _, token := range shared.ExtractPathTokens(value) {
 				if token != "" {
 					return token
 				}
