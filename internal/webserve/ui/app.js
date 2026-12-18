@@ -101,6 +101,7 @@
     if (!t || !t.closest) return;
     if (t.closest(".btn-search-clear")) { ev.preventDefault(); clearFilter(); return; }
     if (t.closest("#search-box")) { openFilter(); return; }
+    if (t.closest("#footer-btn-keys")) { showToast(KEYS_HINT); return; }
     if (t.closest("#status-bar")) { $("status-bar").hidden = true; }
   });
 

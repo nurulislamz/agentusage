@@ -2,18 +2,20 @@
   <header class="top">
     <span class="logo" aria-hidden="true">{{template "apple-logo"}}</span>
     <span class="brand"><b>agent</b>Usage</span>
-    <span id="fetching" class="fetching htmx-indicator">refreshing…</span>
+    <span class="layout-tag">{{.Layout.Icon}} {{.Layout.Label}}</span>
+    <span id="fetching" class="fetching htmx-indicator"><span class="spin" aria-hidden="true"></span>refreshing</span>
     <span class="spacer"></span>
     <button type="button" class="search{{if .Filtered}} has-query{{end}}" id="search-box" aria-label="Filter accounts (/)">
-      <kbd>/</kbd> <span class="search-text">{{if .Filtered}}{{.Filter}}{{else}}filter{{end}}</span>
+      {{template "icon-search"}}<span class="search-text">{{if .Filtered}}{{.Filter}}{{else}}Filter accounts{{end}}</span><kbd>/</kbd>
     </button>
     {{if .Filtered}}<button type="button" class="icon-btn btn-search-clear" title="Clear filter" aria-label="Clear filter">✕</button>{{end}}
   </header>
+  <div class="hairline" aria-hidden="true"></div>
 
   {{if eq .Layout.ID "split"}}<div class="body">
     <nav class="roster" aria-label="Accounts" hx-target="#app" hx-swap="outerHTML">
       {{range .Groups}}<div class="group">{{.ProviderName}}</div>
-      {{range .Items}}<button type="button" class="item{{if .Active}} selected{{end}}" hx-get="partial/app?account={{urlquery .Key}}">
+      {{range .Items}}<button type="button" class="item {{.Tone}}{{if .Active}} selected{{end}}" hx-get="partial/app?account={{urlquery .Key}}">
         <span class="item-head"><span class="name">{{.AccountID}}</span><span class="pill {{.Tone}}">{{.Badge}}</span></span>
         {{with .Tightest}}<span class="bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span>{{end}}
         <span class="item-sub"><span class="item-summary">{{.Summary}}</span>{{with .NextReset}}<span class="item-reset{{if .Urgent}} urgent{{end}}" title="{{.Title}}"><b>{{.Label}}</b> ↻ {{.In}}</span>{{end}}</span>
@@ -29,13 +31,17 @@
   </main>{{end}}
 
   <footer class="bottom">
-    <span class="dim">{{.FleetNote}} · refresh {{.RefreshSeconds}}s</span>
+    <span class="live-dot" aria-hidden="true"></span>
+    <span class="fleet-note">{{.FleetNote}} · auto-refresh {{.RefreshSeconds}}s</span>
     <span class="spacer"></span>
-    <select class="btn" id="footer-layout-select" name="layout" aria-label="Layout (v)" hx-post="actions/layout" hx-include="this" hx-trigger="change">{{$cur := .Layout.ID}}{{range .Layouts}}<option value="{{.ID}}"{{if eq .ID $cur}} selected{{end}}>{{.Icon}} {{.Label}}</option>{{end}}</select>
-    <button type="button" class="btn" id="footer-btn-mode" hx-post="actions/usage-mode" title="Toggle used / remaining (u)">{{.UsageModeLabel}}</button>
-    <button type="button" class="btn" id="footer-btn-refresh-all" hx-get="partial/app?refresh=1" title="Refresh all (R)">refresh</button>
-    <button type="button" class="btn" id="footer-btn-providers" hx-get="partial/providers" hx-target="#providers-content" hx-swap="innerHTML" title="Providers (p)">providers</button>
-    <select class="btn" id="footer-theme-select" name="theme" aria-label="Theme" hx-post="actions/theme" hx-include="this" hx-trigger="change">{{$active := .Env.ThemeTokens.Name}}{{range .Env.AvailableThemes}}<option value="{{.}}"{{if eq . $active}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <nav class="dock" aria-label="Quick actions">
+      <button type="button" class="dock-btn" id="footer-btn-mode" hx-post="actions/usage-mode" title="Toggle used / remaining (u)"><span class="btn-icon">{{template "icon-contrast"}}</span><span class="btn-label">{{.UsageModeLabel}}</span></button>
+      <label class="dock-btn dock-select" title="Layout (v)"><span class="btn-icon">{{template "icon-grid"}}</span><select id="footer-layout-select" name="layout" aria-label="Layout" hx-post="actions/layout" hx-include="this" hx-trigger="change">{{$cur := .Layout.ID}}{{range .Layouts}}<option value="{{.ID}}"{{if eq .ID $cur}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+      <button type="button" class="dock-btn" id="footer-btn-refresh-all" hx-get="partial/app?refresh=1" title="Refresh all (R)"><span class="btn-icon">{{template "icon-refresh"}}</span><span class="btn-label">refresh</span></button>
+      <button type="button" class="dock-btn" id="footer-btn-providers" hx-get="partial/providers" hx-target="#providers-content" hx-swap="innerHTML" title="Providers (p)"><span class="btn-icon">{{template "icon-boxes"}}</span><span class="btn-label">providers</span></button>
+      <button type="button" class="dock-btn" id="footer-btn-keys" title="Keyboard shortcuts (?)"><span class="btn-icon">{{template "icon-keyboard"}}</span><span class="btn-label">keys</span></button>
+      <label class="dock-btn dock-select" title="Theme (t)"><span class="btn-icon">{{template "icon-theme"}}</span><select id="footer-theme-select" name="theme" aria-label="Theme" hx-post="actions/theme" hx-include="this" hx-trigger="change">{{$active := .Env.ThemeTokens.Name}}{{range .Env.AvailableThemes}}<option value="{{.}}"{{if eq . $active}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+    </nav>
   </footer>
 
   <span hidden aria-hidden="true">
@@ -67,12 +73,16 @@
   {{template "reset-chips" .Resets}}
   {{with .Message}}<p class="message">{{.}}</p>{{end}}
 
-  {{if .Gauges}}<section class="card">
+  {{if .Gauges}}<section class="card quota-card">
     <h2>Quota</h2>
-    {{range .Gauges}}<div class="gauge">
-      <div class="gauge-head"><span>{{.Label}}</span><span class="{{.Tone}}">{{.Caption}}</span></div>
-      <div class="bar big"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></div>
-      {{with .ResetIn}}<div class="dim small">resets in {{.}}</div>{{end}}
+    {{range pools .Gauges}}<div class="pool">
+      <div class="pool-title">{{.Title}}</div>
+      <div class="pool-tiles">{{range .Gauges}}<div class="gauge-tile {{.Tone}}">
+        <div class="gauge-tile-head"><span class="q-pill">{{band .}}</span>{{with .ResetIn}}<span class="gauge-reset">↻ {{.}}</span>{{end}}</div>
+        <div class="gauge-big {{.Tone}}">{{pctText .Percent}}<small>%</small></div>
+        <div class="lin-track"><i class="q-bar {{.Tone}}" style="width:{{pct .Percent}}%"></i></div>
+        <div class="gauge-caption">{{.Caption}}</div>
+      </div>{{end}}</div>
     </div>{{end}}
   </section>{{end}}
 
