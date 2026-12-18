@@ -16,27 +16,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/parsers"
 )
 
-func CreateStandardRequest(ctx context.Context, baseURL, endpoint, apiKey string, headers map[string]string) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+endpoint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
-	}
-	for key, value := range headers {
-		req.Header.Set(key, value)
-	}
-	if _, hasAuth := headers["Authorization"]; !hasAuth {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	return req, nil
-}
-
-func ProcessStandardResponse(resp *http.Response, acct core.AccountConfig, providerID string) (core.UsageSnapshot, error) {
-	snap := core.NewUsageSnapshot(providerID, acct.ID)
-	snap.Raw = parsers.RedactHeaders(resp.Header)
-	ApplyStatusFromResponse(resp, &snap)
-	return snap, nil
-}
-
 // ApplyStatusFromResponse sets snap.Status and snap.Message based on the HTTP
 // status code. Centralises the 401/403 → StatusAuth, 429 → StatusLimited
 // mapping that providers with custom response handling (mistral, gemini_api,

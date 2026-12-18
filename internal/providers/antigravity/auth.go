@@ -408,33 +408,6 @@ func tokenExpired(tok oauthToken, now time.Time) bool {
 	return !parsed.After(now.Add(tokenExpirySkew))
 }
 
-// oauthClientCredentials resolves the Google OAuth client for token refresh:
-// explicit env vars first, then the CLI's own installed-application client
-// extracted from the local CLI binary, so a default install can always
-// refresh tokens.
-// oauthClientCredentials resolves the Google OAuth client for token refresh:
-// explicit env vars first, then the CLI's installed-application client
-// extracted from the local CLI binary. With candidates, the caller probes
-// each pair against the token endpoint (invalid_client = wrong pairing).
-func oauthClientCredentials() (clientID, clientSecret string, ok bool) {
-	clientID = strings.TrimSpace(os.Getenv(oauthClientIDEnv))
-	if clientID == "" {
-		clientID = strings.TrimSpace(os.Getenv(oauthClientIDEnvAlias))
-	}
-	clientSecret = strings.TrimSpace(os.Getenv(oauthClientSecretEnv))
-	if clientSecret == "" {
-		clientSecret = strings.TrimSpace(os.Getenv(oauthClientSecretEnvAlias))
-	}
-	if clientID == "" || clientSecret == "" {
-		pairs := fallbackOAuthClient()
-		if len(pairs) == 0 {
-			return "", "", false
-		}
-		return pairs[0].id, pairs[0].secret, true
-	}
-	return clientID, clientSecret, true
-}
-
 // fallbackClientCandidates returns every (id, secret) pair extracted from the
 // CLI binary; the working pair is discovered by probing (invalid_client = wrong pair).
 // Env vars override; a previously-discovered working pair goes first.
@@ -687,11 +660,4 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 	}
 
 	return newTok.AccessToken, path, true, nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

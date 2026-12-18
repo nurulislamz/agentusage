@@ -445,73 +445,6 @@ func TestSelectBurnMode_PrefersCostThenTokensThenRequests(t *testing.T) {
 	}
 }
 
-func TestCompositionBars_AreStableAcrossCollapsedAndExpanded(t *testing.T) {
-	snap := core.UsageSnapshot{
-		AccountID: "acct-test",
-		Metrics:   make(map[string]core.Metric),
-	}
-
-	for i := 1; i <= 6; i++ {
-		in := float64(1000 - i*90)
-		out := float64(300 - i*20)
-		snap.Metrics[fmt.Sprintf("model_m%d_input_tokens", i)] = core.Metric{Used: float64Ptr(in), Unit: "tokens"}
-		snap.Metrics[fmt.Sprintf("model_m%d_output_tokens", i)] = core.Metric{Used: float64Ptr(out), Unit: "tokens"}
-	}
-
-	for i := 1; i <= 5; i++ {
-		in := float64(1800 - i*130)
-		out := float64(600 - i*40)
-		req := float64(200 - i*12)
-		snap.Metrics[fmt.Sprintf("provider_p%d_input_tokens", i)] = core.Metric{Used: float64Ptr(in), Unit: "tokens"}
-		snap.Metrics[fmt.Sprintf("provider_p%d_output_tokens", i)] = core.Metric{Used: float64Ptr(out), Unit: "tokens"}
-		snap.Metrics[fmt.Sprintf("provider_p%d_requests", i)] = core.Metric{Used: float64Ptr(req), Unit: "requests"}
-	}
-
-	for i := 1; i <= 8; i++ {
-		req := float64(900 - i*70)
-		snap.Metrics[fmt.Sprintf("source_src%d_requests", i)] = core.Metric{Used: float64Ptr(req), Unit: "requests"}
-	}
-
-	for i := 1; i <= 6; i++ {
-		tok := float64(1500 - i*120)
-		req := float64(400 - i*25)
-		sess := float64(20 - i)
-		snap.Metrics[fmt.Sprintf("client_client%d_total_tokens", i)] = core.Metric{Used: float64Ptr(tok), Unit: "tokens"}
-		snap.Metrics[fmt.Sprintf("client_client%d_requests", i)] = core.Metric{Used: float64Ptr(req), Unit: "requests"}
-		snap.Metrics[fmt.Sprintf("client_client%d_sessions", i)] = core.Metric{Used: float64Ptr(sess), Unit: "sessions"}
-	}
-
-	for i := 1; i <= 7; i++ {
-		calls := float64(1200 - i*90)
-		snap.Metrics[fmt.Sprintf("interface_iface%d", i)] = core.Metric{Used: float64Ptr(calls), Unit: "calls"}
-	}
-
-	for i := 1; i <= 7; i++ {
-		calls := float64(1200 - i*90)
-		snap.Metrics[fmt.Sprintf("tool_tool%d", i)] = core.Metric{Used: float64Ptr(calls), Unit: "calls"}
-	}
-
-	type sectionCheck struct {
-		name string
-		fn   func(core.UsageSnapshot, int, bool) ([]string, map[string]bool)
-	}
-	checks := []sectionCheck{
-		{name: "model", fn: buildProviderModelCompositionLines},
-		{name: "provider", fn: buildProviderVendorCompositionLines},
-	}
-
-	for _, tc := range checks {
-		collapsed, _ := tc.fn(snap, 120, false)
-		expanded, _ := tc.fn(snap, 120, true)
-		if len(collapsed) < 2 || len(expanded) < 2 {
-			t.Fatalf("%s section missing expected heading/bar lines; collapsed=%d expanded=%d", tc.name, len(collapsed), len(expanded))
-		}
-		if collapsed[1] != expanded[1] {
-			t.Fatalf("%s bar changed between collapsed and expanded modes", tc.name)
-		}
-	}
-}
-
 func TestRenderModelTokenBreakdown_HidesZeroColumns(t *testing.T) {
 	// Claude-style: heavy cache reads, no reasoning, no cache writes
 	claudeModel := modelMixEntry{
@@ -641,48 +574,6 @@ func TestGeminiPrimaryQuotaMetricKey_UsesHighestModelUsage(t *testing.T) {
 	}
 }
 
-func TestFilterGeminiPrimaryQuotaReset_OnlyKeepsPrimaryQuota(t *testing.T) {
-	now := time.Now()
-	entries := []resetEntry{
-		{key: "quota_model_gemini_2_5_flash_requests_reset", label: "flash", at: now.Add(2 * time.Hour), dur: 2 * time.Hour},
-		{key: "quota_model_gemini_3_pro_preview_requests_reset", label: "pro", at: now.Add(8 * time.Hour), dur: 8 * time.Hour},
-		{key: "quota_flash_reset", label: "flash agg", at: now.Add(2 * time.Hour), dur: 2 * time.Hour},
-		{key: "usage_seven_day", label: "Usage 7d", at: now.Add(24 * time.Hour), dur: 24 * time.Hour},
-	}
-	snap := core.UsageSnapshot{
-		ProviderID: "gemini_cli",
-		Metrics: map[string]core.Metric{
-			"quota_model_gemini_3_pro_preview_requests": quotaMetricForTest(98),
-			"quota_model_gemini_2_5_flash_requests":     quotaMetricForTest(20),
-		},
-	}
-
-	filtered := filterGeminiPrimaryQuotaReset(entries, snap)
-	if len(filtered) != 2 {
-		t.Fatalf("filtered len = %d, want 2", len(filtered))
-	}
-
-	hasPrimary := false
-	hasNonQuota := false
-	for _, entry := range filtered {
-		if entry.key == "quota_model_gemini_3_pro_preview_requests_reset" {
-			hasPrimary = true
-		}
-		if entry.key == "usage_seven_day" {
-			hasNonQuota = true
-		}
-		if isGeminiQuotaResetKey(entry.key) && entry.key != "quota_model_gemini_3_pro_preview_requests_reset" {
-			t.Fatalf("unexpected secondary quota reset kept: %q", entry.key)
-		}
-	}
-	if !hasPrimary {
-		t.Fatal("expected primary quota reset to be kept")
-	}
-	if !hasNonQuota {
-		t.Fatal("expected non-quota reset to be preserved")
-	}
-}
-
 func TestBuildGeminiOtherQuotaLines_ExcludesPrimaryAndUsesRemaining(t *testing.T) {
 	now := time.Now()
 	snap := core.UsageSnapshot{
@@ -767,5 +658,76 @@ func TestCollectActiveResetEntries_PrefersRateLimitWindowLabels(t *testing.T) {
 	}
 	if entries[1].label != "Usage 7d" {
 		t.Fatalf("entries[1].label = %q, want Usage 7d", entries[1].label)
+	}
+}
+
+func TestCompositionBars_AreStableAcrossCollapsedAndExpanded(t *testing.T) {
+	snap := core.UsageSnapshot{
+		AccountID: "acct-test",
+		Metrics:   make(map[string]core.Metric),
+	}
+
+	for i := 1; i <= 6; i++ {
+		in := float64(1000 - i*90)
+		out := float64(300 - i*20)
+		snap.Metrics[fmt.Sprintf("model_m%d_input_tokens", i)] = core.Metric{Used: float64Ptr(in), Unit: "tokens"}
+		snap.Metrics[fmt.Sprintf("model_m%d_output_tokens", i)] = core.Metric{Used: float64Ptr(out), Unit: "tokens"}
+	}
+
+	for i := 1; i <= 5; i++ {
+		in := float64(1800 - i*130)
+		out := float64(600 - i*40)
+		req := float64(200 - i*12)
+		snap.Metrics[fmt.Sprintf("provider_p%d_input_tokens", i)] = core.Metric{Used: float64Ptr(in), Unit: "tokens"}
+		snap.Metrics[fmt.Sprintf("provider_p%d_output_tokens", i)] = core.Metric{Used: float64Ptr(out), Unit: "tokens"}
+		snap.Metrics[fmt.Sprintf("provider_p%d_requests", i)] = core.Metric{Used: float64Ptr(req), Unit: "requests"}
+	}
+
+	for i := 1; i <= 8; i++ {
+		req := float64(900 - i*70)
+		snap.Metrics[fmt.Sprintf("source_src%d_requests", i)] = core.Metric{Used: float64Ptr(req), Unit: "requests"}
+	}
+
+	for i := 1; i <= 6; i++ {
+		tok := float64(1500 - i*120)
+		req := float64(400 - i*25)
+		sess := float64(20 - i)
+		snap.Metrics[fmt.Sprintf("client_client%d_total_tokens", i)] = core.Metric{Used: float64Ptr(tok), Unit: "tokens"}
+		snap.Metrics[fmt.Sprintf("client_client%d_requests", i)] = core.Metric{Used: float64Ptr(req), Unit: "requests"}
+		snap.Metrics[fmt.Sprintf("client_client%d_sessions", i)] = core.Metric{Used: float64Ptr(sess), Unit: "sessions"}
+	}
+
+	for i := 1; i <= 7; i++ {
+		calls := float64(1200 - i*90)
+		snap.Metrics[fmt.Sprintf("interface_iface%d", i)] = core.Metric{Used: float64Ptr(calls), Unit: "calls"}
+	}
+
+	for i := 1; i <= 7; i++ {
+		calls := float64(1200 - i*90)
+		snap.Metrics[fmt.Sprintf("tool_tool%d", i)] = core.Metric{Used: float64Ptr(calls), Unit: "calls"}
+	}
+
+	type sectionCheck struct {
+		name string
+		fn   func(core.UsageSnapshot, int, bool) ([]string, map[string]bool)
+	}
+	checks := []sectionCheck{
+		{name: "model", fn: func(s core.UsageSnapshot, w int, exp bool) ([]string, map[string]bool) {
+			return buildProviderModelCompositionLinesWithHide(s, w, exp, false)
+		}},
+		{name: "provider", fn: func(s core.UsageSnapshot, w int, exp bool) ([]string, map[string]bool) {
+			return buildProviderVendorCompositionLinesWithHide(s, w, exp, false)
+		}},
+	}
+
+	for _, tc := range checks {
+		collapsed, _ := tc.fn(snap, 120, false)
+		expanded, _ := tc.fn(snap, 120, true)
+		if len(collapsed) < 2 || len(expanded) < 2 {
+			t.Fatalf("%s section missing expected heading/bar lines; collapsed=%d expanded=%d", tc.name, len(collapsed), len(expanded))
+		}
+		if collapsed[1] != expanded[1] {
+			t.Fatalf("%s bar changed between collapsed and expanded modes", tc.name)
+		}
 	}
 }

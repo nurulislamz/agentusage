@@ -101,42 +101,6 @@ func EnsureRunning(ctx context.Context, socketPath string, verbose bool) (*Clien
 	return client, nil
 }
 
-func ensureViaServiceManager(
-	ctx context.Context,
-	client *Client,
-	socketPath string,
-	verbose bool,
-	needsUpgrade bool,
-	health HealthResponse,
-) (*Client, error) {
-	manager, err := serviceManagerFactory(socketPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if needsUpgrade {
-		return nil, fmt.Errorf(
-			"telemetry daemon is out of date (running=%s expected=%s); run `%s` to upgrade",
-			HealthVersion(health), strings.TrimSpace(version.Version), manager.InstallHint(),
-		)
-	}
-
-	if manager.IsSupported() && manager.IsInstalled() {
-		return startViaManagedService(ctx, client, manager, needsUpgrade, socketPath)
-	}
-
-	if err := spawnDaemonFunc(socketPath, verbose); err != nil {
-		if waitErr := waitAndVerifyDaemon(ctx, client, socketPath); waitErr == nil {
-			return client, nil
-		}
-		return nil, fmt.Errorf("start telemetry daemon: %w", err)
-	}
-	if err := waitAndVerifyDaemon(ctx, client, socketPath); err != nil {
-		return nil, err
-	}
-	return client, nil
-}
-
 func startViaManagedService(
 	ctx context.Context,
 	client *Client,

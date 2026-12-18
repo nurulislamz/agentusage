@@ -134,4 +134,3 @@ func TestResolveExecutableForInstall(t *testing.T) {
 		}
 	})
 }
-

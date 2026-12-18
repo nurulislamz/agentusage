@@ -16,8 +16,6 @@ const (
 	analyticsSortCount      = 3
 )
 
-var sortByLabels = []string{"Cost \u2193", "Name \u2191", "Tokens \u2193"}
-
 type costData struct {
 	timeWindow    core.TimeWindow
 	totalCost     float64
@@ -117,16 +115,6 @@ type projectAnalyticsEntry struct {
 	color    lipgloss.Color
 }
 
-type collapsedGaugeGroup struct {
-	provider string
-	name     string
-	count    int
-	pctUsed  float64
-	window   string
-	color    lipgloss.Color
-	resetIn  string
-}
-
 type analyticsSummary struct {
 	dailyCost         []core.TimePoint
 	dailyTokens       []core.TimePoint
@@ -145,19 +133,6 @@ type analyticsSummary struct {
 	tokenVolatility   float64
 	concentrationTop3 float64
 	activeDays        int
-}
-
-type analyticsInsight struct {
-	label    string
-	detail   string
-	severity lipgloss.Color
-}
-
-type analyticsScatterPoint struct {
-	label string
-	x     float64
-	y     float64
-	color lipgloss.Color
 }
 
 func extractCostData(snapshots map[string]core.UsageSnapshot, filter string, timeWindow core.TimeWindow) costData {

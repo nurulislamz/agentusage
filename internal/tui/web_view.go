@@ -36,30 +36,30 @@ type WebProjector struct {
 
 // WebAccountView is the structured payload for one provider account in the browser UI.
 type WebAccountView struct {
-	Key            string             `json:"key"`
-	ProviderID     string             `json:"provider_id"`
-	ProviderName   string             `json:"provider_name"`
-	AccountID      string             `json:"account_id"`
-	Status         string             `json:"status"`
-	StatusBadge    string             `json:"status_badge"`
-	StatusIcon     string             `json:"status_icon"`
-	AccentColor    string             `json:"accent_color"`
-	Summary        string             `json:"summary"`
-	Detail         string             `json:"detail,omitempty"`
-	TagEmoji       string             `json:"tag_emoji,omitempty"`
-	TagLabel       string             `json:"tag_label,omitempty"`
-	GaugePercent   float64            `json:"gauge_percent,omitempty"`
-	Message        string             `json:"message,omitempty"`
-	Timestamp      time.Time          `json:"timestamp"`
-	TileLines      []string           `json:"tile_lines"`
-	DetailSections []WebDetailSection `json:"detail_sections"`
-	DetailCards    []WebDetailCard    `json:"detail_cards,omitempty"`
-	UsageLines     []WebUsageLine     `json:"usage_lines,omitempty"`
-	Resets         []WebResetPill     `json:"resets,omitempty"`
-	DailyCost      []core.TimePoint   `json:"daily_cost,omitempty"`
-	CycleSchedule  string             `json:"cycle_schedule,omitempty"`
-	LastRefreshed  string             `json:"last_refreshed,omitempty"`
-	NextReset      string             `json:"next_reset,omitempty"`
+	Key                   string             `json:"key"`
+	ProviderID            string             `json:"provider_id"`
+	ProviderName          string             `json:"provider_name"`
+	AccountID             string             `json:"account_id"`
+	Status                string             `json:"status"`
+	StatusBadge           string             `json:"status_badge"`
+	StatusIcon            string             `json:"status_icon"`
+	AccentColor           string             `json:"accent_color"`
+	Summary               string             `json:"summary"`
+	Detail                string             `json:"detail,omitempty"`
+	TagEmoji              string             `json:"tag_emoji,omitempty"`
+	TagLabel              string             `json:"tag_label,omitempty"`
+	GaugePercent          float64            `json:"gauge_percent,omitempty"`
+	Message               string             `json:"message,omitempty"`
+	Timestamp             time.Time          `json:"timestamp"`
+	TileLines             []string           `json:"tile_lines"`
+	DetailSections        []WebDetailSection `json:"detail_sections"`
+	DetailCards           []WebDetailCard    `json:"detail_cards,omitempty"`
+	UsageLines            []WebUsageLine     `json:"usage_lines,omitempty"`
+	Resets                []WebResetPill     `json:"resets,omitempty"`
+	DailyCost             []core.TimePoint   `json:"daily_cost,omitempty"`
+	CycleSchedule         string             `json:"cycle_schedule,omitempty"`
+	LastRefreshed         string             `json:"last_refreshed,omitempty"`
+	NextReset             string             `json:"next_reset,omitempty"`
 	HasGauge              bool               `json:"has_gauge,omitempty"`
 	HeaderTone            string             `json:"header_tone,omitempty"`
 	RecentlyActive        bool               `json:"recently_active,omitempty"`

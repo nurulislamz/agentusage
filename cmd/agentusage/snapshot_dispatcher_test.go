@@ -80,25 +80,25 @@ func TestSnapshotDispatcher_RefreshRoutesThroughViewRuntime(t *testing.T) {
 			}, nil
 		}
 		if req.URL.Path == "/v1/read-model" {
-					readModelCount++
-					resp := daemon.ReadModelResponse{
-						Snapshots: map[string]core.UsageSnapshot{
-							"acct-refreshed": {
-								ProviderID: "prov",
-								AccountID:  "acct-refreshed",
-								Status:     core.StatusOK,
-							},
-						},
-					}
-					body, _ := json.Marshal(resp)
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Body:       io.NopCloser(bytes.NewReader(body)),
-						Header:     make(http.Header),
-					}, nil
-				}
-				return &http.Response{StatusCode: http.StatusNotFound}, nil
-			}))
+			readModelCount++
+			resp := daemon.ReadModelResponse{
+				Snapshots: map[string]core.UsageSnapshot{
+					"acct-refreshed": {
+						ProviderID: "prov",
+						AccountID:  "acct-refreshed",
+						Status:     core.StatusOK,
+					},
+				},
+			}
+			body, _ := json.Marshal(resp)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Header:     make(http.Header),
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound}, nil
+	}))
 
 	rt := daemon.NewViewRuntime(nil, "/tmp/mock.sock", false)
 	rt.SetClient(mockClient)

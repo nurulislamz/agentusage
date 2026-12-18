@@ -186,27 +186,6 @@ func TestDetailDeclutter_NoVerboseModelsTierDescription(t *testing.T) {
 	}
 }
 
-func TestListDeclutter_NoDuplicateTagBadge(t *testing.T) {
-	accounts := []core.AccountConfig{
-		{ID: "opencode-test", Provider: "opencode"},
-	}
-	m := NewModel(0.2, 0.05, false, config.DashboardConfig{}, accounts, core.TimeWindow30d)
-
-	snap := core.UsageSnapshot{
-		ProviderID: "opencode",
-		AccountID:  "opencode-test",
-		Status:     core.StatusOK,
-		Metrics: map[string]core.Metric{
-			"rolling_usage": {Remaining: func(f float64) *float64 { return &f }(80)},
-		},
-	}
-
-	item := m.renderListItem(snap, false, 80)
-	if strings.Contains(item, "⚡ Usage") || strings.Contains(item, "Usage OK") {
-		t.Errorf("expected list item not to have redundant '⚡ Usage' tag before badge, got:\n%s", item)
-	}
-}
-
 func TestOpenCode_MonthlyUsageResetTimer(t *testing.T) {
 	accounts := []core.AccountConfig{
 		{ID: "opencode-test", Provider: "opencode"},

@@ -41,12 +41,6 @@ func NewDiskCacheAt(dir string) *DiskCache {
 	return &DiskCache{dir: dir, ttl: ResolveTTL()}
 }
 
-// Dir returns the directory the cache writes to.
-func (c *DiskCache) Dir() string { return c.dir }
-
-// TTL returns the configured freshness window.
-func (c *DiskCache) TTL() time.Duration { return c.ttl }
-
 // SetTTL overrides the freshness window. Provided mainly for tests.
 func (c *DiskCache) SetTTL(ttl time.Duration) { c.ttl = ttl }
 

@@ -2,17 +2,14 @@ package export
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
-	"github.com/nurulislamz/agentusage/internal/version"
 )
 
 // runner bundles the orchestration dependencies so tests can swap them out.
@@ -22,17 +19,6 @@ type runner struct {
 	stderr     io.Writer
 	now        func() time.Time
 	openOutput func(path string) (io.WriteCloser, error)
-}
-
-// Run is the entry point invoked from the cobra command. It resolves
-// defaults, picks the right collection source, encodes the envelope, and
-// writes it to the requested destination.
-func Run(opts Options) error {
-	if err := validateOptions(&opts); err != nil {
-		return err
-	}
-	r := newRunner(opts)
-	return r.run(context.Background(), opts)
 }
 
 // Collect resolves the requested source and returns the current usage
@@ -72,55 +58,6 @@ func newRunner(opts Options) *runner {
 	}
 }
 
-func validateOptions(opts *Options) error {
-	if strings.TrimSpace(opts.Output) == "" {
-		return errors.New("export: --output is required (use '-' for stdout)")
-	}
-	if opts.Format == "" {
-		opts.Format = FormatJSON
-	}
-	switch opts.Format {
-	case FormatJSON, FormatCSV:
-	default:
-		return fmt.Errorf("export: unsupported --format %q (use json or csv)", opts.Format)
-	}
-	if opts.Source == "" {
-		opts.Source = SourceAuto
-	}
-	switch opts.Source {
-	case SourceAuto, SourceDirect, SourceDaemon:
-	default:
-		return fmt.Errorf("export: unsupported --source %q (use auto, direct, or daemon)", opts.Source)
-	}
-	return nil
-}
-
-func (r *runner) run(ctx context.Context, opts Options) error {
-	snaps, resolvedSource, err := r.collect(ctx, opts.Source)
-	if err != nil {
-		return err
-	}
-
-	env := ExportEnvelope{
-		SchemaVersion:     SchemaVersion,
-		GeneratedAt:       r.now(),
-		AgentUsageVersion: resolveVersion(opts.Version),
-		Source:            resolvedSource,
-		Snapshots:         snaps,
-	}
-	if env.Snapshots == nil {
-		env.Snapshots = []core.UsageSnapshot{}
-	}
-
-	writer, err := r.openOutput(opts.Output)
-	if err != nil {
-		return err
-	}
-	defer writer.Close()
-
-	return encode(writer, env, opts.Format)
-}
-
 // collect picks the collection path based on opts.Source. SourceAuto tries
 // the daemon first; on any daemon failure it logs to stderr and falls back to
 // the direct collector. SourceDaemon never falls back; if the socket is not
@@ -149,13 +86,6 @@ func (r *runner) collect(ctx context.Context, src Source) ([]core.UsageSnapshot,
 	}
 
 	return nil, src, fmt.Errorf("export: unsupported source %q", src)
-}
-
-func resolveVersion(override string) string {
-	if v := strings.TrimSpace(override); v != "" {
-		return v
-	}
-	return strings.TrimSpace(version.Version)
 }
 
 // defaultOpenOutput translates the user-facing output path into a writer.

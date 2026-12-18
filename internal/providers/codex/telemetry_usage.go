@@ -349,13 +349,6 @@ func DefaultTelemetrySessionsDir() string {
 	return filepath.Join(home, defaultCodexConfigDir, "sessions")
 }
 
-// ParseTelemetrySessionFile parses a Codex session JSONL file into normalized telemetry events.
-func ParseTelemetrySessionFile(path string) ([]shared.TelemetryEvent, error) {
-	state := newTelemetryParserState(path)
-	events, _, _, err := parseTelemetrySessionFileFrom(path, 0, 0, state)
-	return events, err
-}
-
 type telemetryParserState struct {
 	sessionID          string
 	model              string

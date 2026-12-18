@@ -641,4 +641,3 @@ func TestComputeDisplayInfo_AntigravityModelActivePool(t *testing.T) {
 		t.Fatalf("expected gaugePercent 90.0 for Claude active pool, got %f", got.gaugePercent)
 	}
 }
-

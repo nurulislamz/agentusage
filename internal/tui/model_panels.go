@@ -202,63 +202,6 @@ func (m Model) renderSplitPanes(w, h int) string {
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, renderVerticalSep(h), right)
 }
 
-func (m Model) renderComparePanes(w, h int) string {
-	ids := m.filteredIDs()
-	if len(ids) == 0 {
-		return m.renderTiles(w, h)
-	}
-	if len(ids) == 1 || w < 72 {
-		return m.renderWidgetPanelByIndex(m.cursor, w, h, m.tileOffset, true)
-	}
-
-	gapW := tileGapH
-	colW := (w - gapW) / 2
-	if colW < 30 {
-		return m.renderWidgetPanelByIndex(m.cursor, w, h, m.tileOffset, true)
-	}
-
-	primary := clamp(m.cursor, 0, len(ids)-1)
-	secondary := primary + 1
-	if secondary >= len(ids) {
-		secondary = primary - 1
-	}
-	if secondary < 0 {
-		secondary = primary
-	}
-
-	left := m.renderWidgetPanelByIndex(primary, colW, h, m.tileOffset, true)
-	right := m.renderWidgetPanelByIndex(secondary, colW, h, 0, false)
-	return padToSize(lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gapW), right), w, h)
-}
-
-func (m Model) renderWidgetPanelByIndex(index, w, h, bodyOffset int, selected bool) string {
-	ids := m.filteredIDs()
-	if len(ids) == 0 || index < 0 || index >= len(ids) {
-		return padToSize("", w, h)
-	}
-
-	id := ids[index]
-	snap := m.snapshots[id]
-	modelMixExpanded := index == m.cursor && m.expandedModelMixTiles[id]
-
-	tileW := w - 2 - tileBorderH
-	if tileW < tileMinWidth {
-		tileW = tileMinWidth
-	}
-	contentH := h - tileBorderV
-	if contentH < tileMinHeight {
-		contentH = tileMinHeight
-	}
-
-	rendered := m.renderTile(snap, selected, modelMixExpanded, tileW, contentH, bodyOffset)
-	return normalizeAnsiBlock(rendered, w, h)
-}
-
-func (m Model) renderListItem(snap core.UsageSnapshot, selected bool, w int) string {
-	pColor := providerThemeColor(snap.ProviderID)
-	return m.renderListItemWithGroup(snap, selected, false, pColor, w)
-}
-
 func (m Model) renderListItemWithGroup(snap core.UsageSnapshot, selected bool, inActiveGroup bool, pColor lipgloss.Color, w int) string {
 	di := computeDisplayInfo(snap, dashboardWidget(snap.ProviderID), m.resolveHideCosts(snap), m.usageMode)
 

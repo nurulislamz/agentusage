@@ -13,10 +13,6 @@ func renderVerticalScrollBarLine(width, offset, visible, total int) string {
 	return renderScrollBarLine(width, offset, visible, total, "vertical")
 }
 
-func renderHorizontalScrollBarLine(width, offset, visible, total int) string {
-	return renderScrollBarLine(width, offset, visible, total, "horizontal")
-}
-
 func renderScrollBarLine(width, offset, visible, total int, axis string) string {
 	if width <= 0 || visible <= 0 || total <= 0 || total <= visible {
 		return ""

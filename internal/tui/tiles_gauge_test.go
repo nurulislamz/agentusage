@@ -391,29 +391,6 @@ func TestTileGaugeProjectionAnnotation_PaceOnlyWhenResetInPast(t *testing.T) {
 	}
 }
 
-func TestRenderQuotaStatusAndTimerLine(t *testing.T) {
-	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-
-	// Case 1: Healthy quota with countdown
-	resetAt := now.Add(2*time.Hour + 30*time.Minute)
-	out := RenderQuotaStatusAndTimerLine(100.0, resetAt, now)
-	if !strings.Contains(out, "100.00% remaining") {
-		t.Errorf("expected 100.00%% remaining, got %q", out)
-	}
-	if !strings.Contains(out, "Resets in 2h 30m") {
-		t.Errorf("expected Resets in 2h 30m, got %q", out)
-	}
-
-	// Case 2: Exhausted quota with prominent countdown
-	outExhausted := RenderQuotaStatusAndTimerLine(0.0, resetAt, now)
-	if !strings.Contains(outExhausted, "0.00% remaining") {
-		t.Errorf("expected 0.00%% remaining, got %q", outExhausted)
-	}
-	if !strings.Contains(outExhausted, "Resets in 2h 30m") {
-		t.Errorf("expected Resets in 2h 30m, got %q", outExhausted)
-	}
-}
-
 func TestBuildTileGaugeLines_CustomProviders(t *testing.T) {
 	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
 	m := tileGaugeTestModel(now)
@@ -583,58 +560,5 @@ func TestBuildTileGaugeLines_Codex(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected Codex tile gauge lines to contain %q, got:\n%s", want, joined)
 		}
-	}
-}
-
-func TestBuildTileMetricLines_EnforceBarGraphOrError(t *testing.T) {
-	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	m := tileGaugeTestModel(now)
-	widget := core.DashboardWidget{}
-
-	snap := core.UsageSnapshot{
-		ProviderID: "openai",
-		Metrics: map[string]core.Metric{
-			// Gaugeable metric (has limit & used)
-			"requests_quota": {
-				Used:  core.Float64Ptr(30.0),
-				Limit: core.Float64Ptr(100.0),
-			},
-			// Metric with daily series (can render as sparkline)
-			"daily_tokens": {
-				Used: core.Float64Ptr(50000),
-			},
-			// Metric without limit or series (cannot render as bar or graph -> error)
-			"orphan_stat": {
-				Used: core.Float64Ptr(42),
-			},
-		},
-		DailySeries: map[string][]core.TimePoint{
-			"daily_tokens": {
-				{Value: 1000},
-				{Value: 2000},
-				{Value: 3000},
-			},
-		},
-	}
-
-	lines := m.buildTileMetricLines(snap, widget, 60, nil)
-	joined := strings.Join(lines, "\n")
-
-	// 1. Gaugeable metric should render gauge bar
-	if !strings.Contains(joined, "Requests Quota") {
-		t.Errorf("expected Requests Quota gauge line, got:\n%s", joined)
-	}
-
-	// 2. Daily series metric should render sparkline
-	if !strings.Contains(joined, "Daily Tokens") {
-		t.Errorf("expected Daily Tokens sparkline line, got:\n%s", joined)
-	}
-
-	// 3. Orphan metric must render big error banner, NOT plain numbers "42"
-	if strings.Contains(joined, "···· 42") || strings.Contains(joined, "42") {
-		t.Errorf("plain numeric metric formatting found in output:\n%s", joined)
-	}
-	if !strings.Contains(joined, "ERROR") || !strings.Contains(joined, "Orphan Stat: cannot render as bar or graph") {
-		t.Errorf("expected prominent error message for orphan_stat, got:\n%s", joined)
 	}
 }

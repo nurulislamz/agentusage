@@ -178,4 +178,3 @@ func TestProvidersPanel_DragReorderAndMainBoardCleanliness(t *testing.T) {
 		t.Errorf("expected codex (%d) to appear before cursor (%d) after ordering", idxCodex, idxCursor)
 	}
 }
-

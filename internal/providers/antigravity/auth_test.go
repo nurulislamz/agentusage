@@ -245,20 +245,6 @@ func TestLoadOAuthToken_And_WriteOAuthToken(t *testing.T) {
 	}
 }
 
-// stubCLIPayload builds a fake CLI binary blob containing an OAuth client.
-// The patterns are assembled at runtime so the fixtures never match the
-// literals GitHub push protection scans for (the values are test fakes).
-func stubCLIPayload() []byte {
-	id1 := "1071006060591-abc123x." + "apps." + "googleusercontent" + ".com"
-	id2 := "884354919052-xyz789w." + "apps." + "googleusercontent" + ".com"
-	// Secrets glued together like the real CLI string table.
-	glued := "GO" + "CSPX-" + "ZZZTESTSECRETAAA1111111111" +
-		"GO" + "CSPX-" + "ZZZTESTSECRETBBB2222222222"
-	blob := "id=" + id1 + " secret=" + glued + " id=" + id2
-	out := bytes.Repeat([]byte{0x00}, 2048)
-	return append(out, []byte(blob)...)
-}
-
 func TestTokenExpired_Matrix(t *testing.T) {
 	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 
@@ -315,55 +301,6 @@ func TestTokenExpired_Matrix(t *testing.T) {
 	}
 	if tokenExpired(tokBadDate, now) {
 		t.Error("token with bad date string should return false")
-	}
-}
-
-func TestOAuthClientCredentials(t *testing.T) {
-	// Neither set: falls back to the CLI's installed-application client
-	// candidates extracted from a binary stub.
-	t.Setenv(oauthClientIDEnv, "")
-	t.Setenv(oauthClientSecretEnv, "")
-	t.Setenv(oauthClientIDEnvAlias, "")
-	t.Setenv(oauthClientSecretEnvAlias, "")
-	cliBin := filepath.Join(t.TempDir(), "agy")
-	payload := stubCLIPayload()
-	if err := os.WriteFile(cliBin, payload, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	restorePath := cliOAuthClientPath
-	cliOAuthClientPath = func() string { return cliBin }
-	defer func() { cliOAuthClientPath = restorePath }()
-	resetCLIOAuthClientCache()
-	pairs := fallbackClientCandidates()
-	if len(pairs) == 0 {
-		t.Fatal("fallbackClientCandidates() returned no candidates")
-	}
-	for _, p := range pairs {
-		if !strings.HasSuffix(p.id, ".apps.googleusercontent.com") || !strings.HasPrefix(p.secret, "GOCSPX-") {
-			t.Errorf("fallback candidate = (%q, %q), want CLI-extracted client shapes", p.id, p.secret)
-		}
-	}
-	// A stub binary with a glued secret table must yield two clean secrets.
-	if len(pairs) < 2 {
-		t.Errorf("expected glued secret split into multiple candidates, got %d", len(pairs))
-	}
-
-	// Primary env vars
-	t.Setenv(oauthClientIDEnv, "my-client-id")
-	t.Setenv(oauthClientSecretEnv, "my-secret")
-	id, secret, ok := oauthClientCredentials()
-	if !ok || id != "my-client-id" || secret != "my-secret" {
-		t.Errorf("oauthClientCredentials() = (%q, %q, %v), want (my-client-id, my-secret, true)", id, secret, ok)
-	}
-
-	// Aliases fallback
-	t.Setenv(oauthClientIDEnv, "")
-	t.Setenv(oauthClientSecretEnv, "")
-	t.Setenv(oauthClientIDEnvAlias, "alias-client-id")
-	t.Setenv(oauthClientSecretEnvAlias, "alias-secret")
-	id, secret, ok = oauthClientCredentials()
-	if !ok || id != "alias-client-id" || secret != "alias-secret" {
-		t.Errorf("oauthClientCredentials() with aliases = (%q, %q, %v), want (alias-client-id, alias-secret, true)", id, secret, ok)
 	}
 }
 
@@ -464,12 +401,6 @@ func TestRefreshAccessToken_Branches(t *testing.T) {
 	if strings.Contains(err.Error(), "body-secret") {
 		t.Errorf("transient refresh error leaked response body: %v", err)
 	}
-}
-
-type roundTripFunc func(req *http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
 }
 
 func TestEnsureAccessToken_Flows(t *testing.T) {

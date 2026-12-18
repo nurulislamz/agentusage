@@ -263,13 +263,6 @@ func LoadSessionFrom(path, accountID string) (BrowserSession, bool, error) {
 	return s, ok, nil
 }
 
-// SaveOAuthToken persists agentusage's own OAuth sign-in for an account.
-// Like API keys and browser sessions, it is protected only by the
-// credentials file's 0o600 permissions.
-func SaveOAuthToken(accountID string, token OAuthToken) error {
-	return SaveOAuthTokenTo(CredentialsPath(), accountID, token)
-}
-
 func SaveOAuthTokenTo(path, accountID string, token OAuthToken) error {
 	accountID = normalizeAccountID(accountID)
 	if accountID == "" {
@@ -311,12 +304,6 @@ func DeleteOAuthTokenFrom(path, accountID string) error {
 	}
 	delete(creds.OAuth, accountID)
 	return writeCredentials(path, creds)
-}
-
-// LoadOAuthToken returns the stored OAuth sign-in for an account along with a
-// found flag.
-func LoadOAuthToken(accountID string) (OAuthToken, bool, error) {
-	return LoadOAuthTokenFrom(CredentialsPath(), accountID)
 }
 
 func LoadOAuthTokenFrom(path, accountID string) (OAuthToken, bool, error) {

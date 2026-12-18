@@ -345,56 +345,6 @@ func RenderCompactBlockStrip(percent float64, segments int, fillColor lipgloss.C
 	return b.String()
 }
 
-func RenderMiniGauge(remainingPercent float64, width int) string {
-	if width < 3 {
-		width = 3
-	}
-	if remainingPercent < 0 {
-		return strings.Repeat(" ", width)
-	}
-	if remainingPercent > 100 {
-		remainingPercent = 100
-	}
-
-	var color lipgloss.Color
-	switch {
-	case remainingPercent <= 10:
-		color = colorCrit // low remaining -> red
-	case remainingPercent <= 25:
-		color = colorPeach // low remaining -> orange
-	case remainingPercent <= 50:
-		color = colorYellow // medium remaining -> yellow
-	default:
-		color = colorOK // high remaining -> green
-	}
-	return renderGaugeBar(remainingPercent, width, color)
-}
-
-func RenderMiniUsageGauge(usedPercent float64, width int) string {
-	if width < 3 {
-		width = 3
-	}
-	if usedPercent < 0 {
-		return lipgloss.NewStyle().Foreground(colorLine).Render(strings.Repeat("░", width))
-	}
-	if usedPercent > 100 {
-		usedPercent = 100
-	}
-
-	var color lipgloss.Color
-	switch {
-	case usedPercent >= 90:
-		color = colorCrit // high used -> red
-	case usedPercent >= 75:
-		color = colorPeach // high used -> orange
-	case usedPercent >= 50:
-		color = colorYellow // medium used -> yellow
-	default:
-		color = colorOK // low used -> green
-	}
-	return renderUsageGaugeBar(usedPercent, width, color)
-}
-
 // GaugeSegment represents one colored segment of a stacked gauge bar.
 type GaugeSegment struct {
 	Percent float64
@@ -507,11 +457,6 @@ func RenderShimmerGauge(width, frame int) string {
 	}
 
 	return b.String() + dimStyle.Render("   ···")
-}
-
-// RenderQuotaStatusAndTimerLine formats a prominent quota status line with a bold, obvious reset countdown.
-func RenderQuotaStatusAndTimerLine(remaining float64, resetAt time.Time, now time.Time) string {
-	return RenderQuotaStatusAndTimerLineWithMode(remaining, resetAt, now, false)
 }
 
 // RenderQuotaStatusAndTimerLineWithMode formats a prominent quota status line in either remaining or used mode.

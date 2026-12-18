@@ -267,28 +267,6 @@ func TestRenderStackedUsageGauge_NarrowWidth(t *testing.T) {
 	}
 }
 
-func TestRenderMiniUsageGauge(t *testing.T) {
-	out := RenderMiniUsageGauge(30.0, 10)
-	if out == "" {
-		t.Fatal("expected non-empty output for 30% used")
-	}
-
-	outWarn := RenderMiniUsageGauge(60.0, 10)
-	if outWarn == "" {
-		t.Fatal("expected non-empty output for 60% used")
-	}
-
-	outCrit := RenderMiniUsageGauge(90.0, 10)
-	if outCrit == "" {
-		t.Fatal("expected non-empty output for 90% used")
-	}
-
-	outNeg := RenderMiniUsageGauge(-1, 10)
-	if !strings.Contains(outNeg, "░") {
-		t.Errorf("expected track characters for negative percent, got %q", outNeg)
-	}
-}
-
 func TestRenderGauge_NoConsumedTrack(t *testing.T) {
 	out := RenderGauge(25, 20, 0.30, 0.15)
 	if !strings.Contains(out, "25.00%") {

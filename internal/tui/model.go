@@ -279,8 +279,6 @@ type Model struct {
 
 	analyticsFilter      filterState
 	analyticsSortBy      int             // 0=cost↓, 1=name↑, 2=tokens↓
-	analyticsTab         int             // 0=overview, 1=models, 2=spend, 3=activity
-	analyticsModelCursor int             // selected model index in the Models tab
 	analyticsModelExpand map[string]bool // expanded models in the Models tab
 	analyticsScrollY     int             // vertical scroll offset for analytics content
 
@@ -537,22 +535,6 @@ func (m Model) selectedTileID(ids []string) string {
 	return ids[m.cursor]
 }
 
-func (m Model) tileScrollStep() int {
-	step := m.height / 4
-	if step < 3 {
-		step = 3
-	}
-	return step
-}
-
-func (m Model) widgetScrollStep() int {
-	step := m.height / 8
-	if step < 2 {
-		step = 2
-	}
-	return step
-}
-
 func (m Model) mouseScrollStep() int {
 	step := m.height / 10
 	if step < 3 {
@@ -567,17 +549,6 @@ func (m Model) listPageStep() int {
 		step = 3
 	}
 	return step
-}
-
-func (m Model) shouldUseWidgetScroll() bool {
-	if m.screen != screenDashboard || m.mode != modeList {
-		return false
-	}
-	return true
-}
-
-func (m Model) shouldUsePanelScroll() bool {
-	return false
 }
 
 func (m *Model) applyDashboardConfig(dashboardCfg config.DashboardConfig, accounts []core.AccountConfig) {
@@ -693,13 +664,6 @@ func (m *Model) toggleUsageMode() {
 	m.invalidateRenderCaches()
 }
 
-func (m Model) usageModeStatusLabel() string {
-	if m.isUsageModeUsed() {
-		return "Used"
-	}
-	return "Remaining"
-}
-
 func (m *Model) ensureSnapshotProvidersKnown() {
 	if len(m.snapshots) == 0 {
 		return
@@ -792,10 +756,6 @@ func (m *Model) applyWidgetSectionOverrides() {
 	setDashboardWidgetSectionOverrides(visible)
 }
 
-func (m Model) defaultWidgetSectionEntries() []config.DashboardWidgetSection {
-	return defaultSections(dashboardSectionTrait)
-}
-
 func (m Model) widgetSectionEntries() []config.DashboardWidgetSection {
 	return m.resolvedWidgetSectionEntries()
 }
@@ -850,10 +810,6 @@ func (m *Model) applyDetailWidgetSectionOverrides() {
 		visible = append(visible, entry.ID)
 	}
 	setDetailSectionOverrides(visible)
-}
-
-func (m Model) defaultDetailWidgetSectionEntries() []config.DetailWidgetSection {
-	return defaultSections(detailSectionTrait)
 }
 
 func (m Model) detailWidgetSectionEntries() []config.DetailWidgetSection {
@@ -979,19 +935,6 @@ func (m Model) telemetryUnmappedDetails() []TelemetryUnmappedDetail {
 		out = append(out, seen[k])
 	}
 	return out
-}
-
-func (m Model) telemetryProviderLinkHints() []string {
-	seen := make(map[string]bool)
-	for _, snap := range m.snapshots {
-		hint := strings.TrimSpace(snap.Diagnostics["telemetry_provider_link_hint"])
-		if hint == "" {
-			continue
-		}
-		seen[hint] = true
-	}
-
-	return core.SortedStringKeys(seen)
 }
 
 func (m Model) configuredProviderIDs() []string {

@@ -96,40 +96,6 @@ func Install(def Definition, dirs Dirs) (InstallResult, error) {
 	}, nil
 }
 
-// Uninstall removes the integration's template file and patches the target
-// tool's config file to unregister the hook/plugin.
-func Uninstall(def Definition, dirs Dirs) error {
-	targetFile := def.TargetFileFunc(dirs)
-	configFile := def.ConfigFileFunc(dirs)
-
-	// Patch config to remove hook/plugin entries.
-	configData, err := os.ReadFile(configFile)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("integrations: read config for uninstall: %w", err)
-	}
-	if len(configData) > 0 {
-		patched, err := def.ConfigPatcher(configData, targetFile, false)
-		if err != nil {
-			return fmt.Errorf("integrations: unpatch config: %w", err)
-		}
-		if err := os.WriteFile(configFile, patched, 0o600); err != nil {
-			return fmt.Errorf("integrations: write config: %w", err)
-		}
-	}
-
-	syncContainerBoxes(def, dirs, targetFile, false)
-
-	// Remove the template file (unless this integration writes no artifact on
-	// this platform, e.g. it registers the agentusage binary directly).
-	if def.WritesArtifact == nil || def.WritesArtifact(dirs) {
-		if err := os.Remove(targetFile); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("integrations: remove template: %w", err)
-		}
-	}
-
-	return nil
-}
-
 func syncContainerBoxes(def Definition, dirs Dirs, targetFile string, install bool) {
 	if def.ID == AntigravityID {
 		containersDir := filepath.Join(dirs.Home, ".agy-containers")
@@ -175,14 +141,4 @@ func syncContainerBoxes(def Definition, dirs Dirs, targetFile string, install bo
 			}
 		}
 	}
-}
-
-// Upgrade re-installs the integration, always reporting the action as "upgraded".
-func Upgrade(def Definition, dirs Dirs) (InstallResult, error) {
-	result, err := Install(def, dirs)
-	if err != nil {
-		return result, err
-	}
-	result.Action = "upgraded"
-	return result, nil
 }
