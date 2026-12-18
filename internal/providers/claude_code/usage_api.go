@@ -268,53 +268,45 @@ func refreshClaudeCodeCLI(ctx context.Context) error {
 }
 
 // readClaudeCodeOAuthToken loads the Claude Code CLI's OAuth access token from
-// ~/.claude/.credentials.json. It errors if the file is missing, the token is
-// absent, or the token has already expired (attempting a refresh via Claude Code
-// CLI before giving up).
+// ~/.claude/.credentials.json. When the token has expired it asks the CLI to
+// refresh it once (`claude auth status` rewrites the file) before giving up.
 func readClaudeCodeOAuthToken() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolving home directory: %w", err)
 	}
-
 	credsPath := filepath.Join(home, ".claude", ".credentials.json")
-	credsData, err := os.ReadFile(credsPath)
-	if err != nil {
-		return "", fmt.Errorf("reading Claude Code credentials: %w", err)
-	}
 
+	token, expired, err := loadClaudeCodeOAuthToken(credsPath)
+	if err != nil || !expired {
+		return token, err
+	}
+	if refreshClaudeCLIFunc != nil && refreshClaudeCLIFunc(context.Background()) == nil {
+		if token, expired, err := loadClaudeCodeOAuthToken(credsPath); err == nil && !expired {
+			return token, nil
+		}
+	}
+	return "", fmt.Errorf("Claude Code OAuth token expired (refreshed on next Claude Code use)")
+}
+
+// loadClaudeCodeOAuthToken reads the access token and whether it has expired.
+func loadClaudeCodeOAuthToken(credsPath string) (token string, expired bool, err error) {
+	data, err := os.ReadFile(credsPath)
+	if err != nil {
+		return "", false, fmt.Errorf("reading Claude Code credentials: %w", err)
+	}
 	var creds struct {
 		ClaudeAiOauth struct {
 			AccessToken string `json:"accessToken"`
-			ExpiresAt   int64  `json:"expiresAt"`
+			ExpiresAt   int64  `json:"expiresAt"` // unix millis
 		} `json:"claudeAiOauth"`
 	}
-	if err := json.Unmarshal(credsData, &creds); err != nil {
-		return "", fmt.Errorf("parsing Claude Code credentials: %w", err)
+	if err := json.Unmarshal(data, &creds); err != nil {
+		return "", false, fmt.Errorf("parsing Claude Code credentials: %w", err)
 	}
-	token := creds.ClaudeAiOauth.AccessToken
-	if token == "" {
-		return "", fmt.Errorf("no OAuth access token in %s", credsPath)
+	oauth := creds.ClaudeAiOauth
+	if oauth.AccessToken == "" {
+		return "", false, fmt.Errorf("no OAuth access token in %s", credsPath)
 	}
-	if exp := creds.ClaudeAiOauth.ExpiresAt; exp > 0 && time.Now().UnixMilli() >= exp {
-		if refreshClaudeCLIFunc != nil {
-			if rErr := refreshClaudeCLIFunc(context.Background()); rErr == nil {
-				if refreshedData, readErr := os.ReadFile(credsPath); readErr == nil {
-					var refreshedCreds struct {
-						ClaudeAiOauth struct {
-							AccessToken string `json:"accessToken"`
-							ExpiresAt   int64  `json:"expiresAt"`
-						} `json:"claudeAiOauth"`
-					}
-					if json.Unmarshal(refreshedData, &refreshedCreds) == nil && refreshedCreds.ClaudeAiOauth.AccessToken != "" {
-						if rExp := refreshedCreds.ClaudeAiOauth.ExpiresAt; rExp <= 0 || time.Now().UnixMilli() < rExp {
-							return refreshedCreds.ClaudeAiOauth.AccessToken, nil
-						}
-					}
-				}
-			}
-		}
-		return "", fmt.Errorf("Claude Code OAuth token expired (refreshed on next Claude Code use)")
-	}
-	return token, nil
+	return oauth.AccessToken, oauth.ExpiresAt > 0 && time.Now().UnixMilli() >= oauth.ExpiresAt, nil
 }
