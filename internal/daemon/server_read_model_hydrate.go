@@ -38,9 +38,29 @@ func (s *Service) overlayPollStateSnapshots(snaps map[string]core.UsageSnapshot)
 		if !snapshotMoreUsableThan(polled, snap) {
 			continue
 		}
-		snaps[accountID] = polled
+		// Prefer the live poll, but keep telemetry-only metric keys from the
+		// hydrated usage view. Same-second limit_snapshot dedup can leave
+		// pollState newer than the DB row; wholesale replace would then drop
+		// today_api_cost / window_cost / window_credit_spend until the next
+		// real Fetch (ChangeDetector skips keep returning the newer poll).
+		snaps[accountID] = mergePollOverlayOntoHydrated(polled, snap)
 	}
 	return snaps
+}
+
+// mergePollOverlayOntoHydrated returns a clone of polled with any metric keys
+// that exist only on hydrated preserved. Poll metrics win on key conflicts so
+// live quota gauges stay authoritative.
+func mergePollOverlayOntoHydrated(polled, hydrated core.UsageSnapshot) core.UsageSnapshot {
+	out := polled.DeepClone()
+	out.EnsureMaps()
+	for key, metric := range hydrated.Metrics {
+		if _, exists := out.Metrics[key]; exists {
+			continue
+		}
+		out.Metrics[key] = metric
+	}
+	return out
 }
 
 func snapshotMoreUsableThan(candidate, current core.UsageSnapshot) bool {

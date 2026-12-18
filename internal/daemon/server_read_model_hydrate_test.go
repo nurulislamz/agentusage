@@ -92,6 +92,72 @@ func TestOverlayPollStateSnapshots_PrefersPolledData(t *testing.T) {
 	}
 }
 
+func TestOverlayPollStateSnapshots_KeepsTelemetryOnlyMetrics(t *testing.T) {
+	now := time.Now().UTC()
+	quotaRem := 42.0
+	todayCost := 1.25
+	windowCost := 9.5
+	windowSpend := 3.0
+	staleQuota := 99.0
+
+	svc := &Service{
+		pollState: map[string]*providerPollState{
+			"cursor-main": {
+				hasSnap: true,
+				lastSnap: core.UsageSnapshot{
+					ProviderID: "cursor",
+					AccountID:  "cursor-main",
+					Status:     core.StatusOK,
+					// Newer than the hydrated DB row (same-second dedup left
+					// occurred_at on the first poll).
+					Timestamp: now.Add(400 * time.Millisecond),
+					Metrics: map[string]core.Metric{
+						"quota": {Remaining: &quotaRem},
+					},
+				},
+			},
+		},
+	}
+	hydrated := map[string]core.UsageSnapshot{
+		"cursor-main": {
+			ProviderID: "cursor",
+			AccountID:  "cursor-main",
+			Status:     core.StatusOK,
+			Timestamp:  now.Add(100 * time.Millisecond),
+			Metrics: map[string]core.Metric{
+				"quota":               {Remaining: &staleQuota},
+				"today_api_cost":      {Used: &todayCost, Unit: "USD", Window: "1d"},
+				"window_cost":         {Used: &windowCost, Unit: "USD", Window: "30d"},
+				"window_credit_spend": {Used: &windowSpend, Unit: "USD", Window: "30d"},
+			},
+		},
+	}
+
+	got := svc.overlayPollStateSnapshots(hydrated)
+	snap := got["cursor-main"]
+	if snap.Timestamp != now.Add(400*time.Millisecond) {
+		t.Fatalf("timestamp = %v, want newer poll timestamp", snap.Timestamp)
+	}
+	if rem := snap.Metrics["quota"].Remaining; rem == nil || *rem != quotaRem {
+		t.Fatalf("quota remaining = %v, want live poll %.0f", rem, quotaRem)
+	}
+	if used := snap.Metrics["today_api_cost"].Used; used == nil || *used != todayCost {
+		t.Fatalf("today_api_cost = %v, want telemetry %.2f", used, todayCost)
+	}
+	if used := snap.Metrics["window_cost"].Used; used == nil || *used != windowCost {
+		t.Fatalf("window_cost = %v, want telemetry %.1f", used, windowCost)
+	}
+	if used := snap.Metrics["window_credit_spend"].Used; used == nil || *used != windowSpend {
+		t.Fatalf("window_credit_spend = %v, want telemetry %.0f", used, windowSpend)
+	}
+	// Overlay must not alias pollState maps (mutating the result must not
+	// poison the next publish).
+	snap.Metrics["today_api_cost"] = core.Metric{}
+	if _, ok := svc.pollState["cursor-main"].lastSnap.Metrics["today_api_cost"]; ok {
+		t.Fatal("overlay result aliased pollState metrics")
+	}
+}
+
 func TestSnapshotMoreUsableThan_And_HasUsableData(t *testing.T) {
 	now := time.Now().UTC()
 
