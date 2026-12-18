@@ -32,10 +32,10 @@ func autoHideCosts(snap UsageSnapshot) bool {
 	}
 	switch snap.ProviderID {
 	case "claude_code":
-		// Subscription accounts (Pro/Max) pay a flat rate; the API-derived
-		// cost is informational only and confuses users who do not see those
-		// dollars on their statement.
-		return strings.EqualFold(snap.Raw["subscription"], "active")
+		// Costs stay visible even on Pro/Max: the card labels them as
+		// API-equivalent estimates, which is the useful "value used" signal
+		// for a flat-rate plan. Users can opt out with hide_costs.
+		return false
 	case "codex":
 		plan := strings.ToLower(strings.TrimSpace(snap.Raw["plan_type"]))
 		switch plan {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -316,18 +317,9 @@ func (p *Provider) readAccount(path string, snap *core.UsageSnapshot) error {
 		}
 	}
 
-	if acct.HasAvailableSubscription {
+	if plan := subscriptionPlan(acct); plan != "" {
 		snap.Raw["subscription"] = "active"
-		// plan_type is a derived hint for the cost-visibility policy.
-		// Stripe-billed subscriptions are typically Claude Pro; other
-		// active subscriptions (e.g. SSO/enterprise-managed) get a
-		// generic "subscription" label which still triggers fixed-rate
-		// behavior in cost gating.
-		if acct.OAuthAccount != nil && acct.OAuthAccount.BillingType == "stripe" {
-			snap.Raw["plan_type"] = "pro"
-		} else {
-			snap.Raw["plan_type"] = "subscription"
-		}
+		snap.Raw["plan_type"] = plan
 	} else {
 		snap.Raw["subscription"] = "none"
 	}
@@ -387,4 +379,27 @@ func (p *Provider) readSettings(path string, snap *core.UsageSnapshot) error {
 	}
 
 	return nil
+}
+
+// subscriptionPlan derives the Claude plan from ~/.claude.json. Current Claude
+// Code builds record the plan as oauthAccount.organizationType ("claude_pro",
+// "claude_max", ...) and billingType "stripe_subscription"; older builds wrote
+// a top-level hasAvailableSubscription flag instead. Returns "" when the
+// account has no subscription.
+func subscriptionPlan(acct accountConfig) string {
+	if o := acct.OAuthAccount; o != nil {
+		if plan, ok := strings.CutPrefix(strings.ToLower(o.OrganizationType), "claude_"); ok && plan != "" {
+			return plan
+		}
+		if strings.Contains(strings.ToLower(o.BillingType), "subscription") {
+			return "subscription"
+		}
+	}
+	if acct.HasAvailableSubscription {
+		if acct.OAuthAccount != nil && strings.HasPrefix(acct.OAuthAccount.BillingType, "stripe") {
+			return "pro"
+		}
+		return "subscription"
+	}
+	return ""
 }

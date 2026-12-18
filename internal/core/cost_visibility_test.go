@@ -34,11 +34,11 @@ func TestResolveHideCosts_GlobalBeatsAuto(t *testing.T) {
 		t.Fatalf("global=true should hide costs for openai (auto would show)")
 	}
 
-	// Reverse: auto says "hide" (claude_code subscription) but global says "show".
-	snap2 := UsageSnapshot{ProviderID: "claude_code", Raw: map[string]string{"subscription": "active"}}
+	// Reverse: auto says "hide" (codex pro) but global says "show".
+	snap2 := UsageSnapshot{ProviderID: "codex", Raw: map[string]string{"plan_type": "pro"}}
 	got = ResolveHideCosts(snap2, nil, ptrBool(false))
 	if got {
-		t.Fatalf("global=false should show costs for claude_code subscription (auto would hide)")
+		t.Fatalf("global=false should show costs for codex pro (auto would hide)")
 	}
 }
 
@@ -49,8 +49,8 @@ func TestResolveHideCosts_AutoPolicy(t *testing.T) {
 		want bool
 	}{
 		// claude_code
-		{"claude_code subscription active hides",
-			UsageSnapshot{ProviderID: "claude_code", Raw: map[string]string{"subscription": "active"}}, true},
+		{"claude_code subscription active still shows estimates",
+			UsageSnapshot{ProviderID: "claude_code", Raw: map[string]string{"subscription": "active"}}, false},
 		{"claude_code subscription none shows",
 			UsageSnapshot{ProviderID: "claude_code", Raw: map[string]string{"subscription": "none"}}, false},
 		{"claude_code missing raw shows",
@@ -120,9 +120,5 @@ func TestResolveHideCosts_PlanCaseInsensitive(t *testing.T) {
 	snap := UsageSnapshot{ProviderID: "codex", Raw: map[string]string{"plan_type": "PRO"}}
 	if !ResolveHideCosts(snap, nil, nil) {
 		t.Fatalf("expected uppercase PRO to hide costs")
-	}
-	snap2 := UsageSnapshot{ProviderID: "claude_code", Raw: map[string]string{"subscription": "Active"}}
-	if !ResolveHideCosts(snap2, nil, nil) {
-		t.Fatalf("expected mixed-case Active to hide costs")
 	}
 }

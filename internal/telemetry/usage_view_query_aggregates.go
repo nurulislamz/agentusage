@@ -27,6 +27,13 @@ func clientDimensionExpr() string {
 	)`
 }
 
+// billableTokensExpr is the per-event token volume shown as "tok" across the
+// dashboard: input + output + reasoning + cache writes. Cache reads are left
+// out — they're billed at a steep discount and dominated by re-reading the
+// same cached context every turn, so including them swamps every total.
+// Keep in sync with core.ModelBreakdownEntry.TotalTokens.
+const billableTokensExpr = `(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) + COALESCE(reasoning_tokens, 0) + COALESCE(cache_write_tokens, 0))`
+
 func queryModelAgg(ctx context.Context, db *sql.DB, filter usageFilter) ([]telemetryModelAgg, error) {
 	usageCTE, whereArgs := dedupedUsageCTE(filter)
 	query := usageCTE + fmt.Sprintf(`
@@ -43,10 +50,7 @@ func queryModelAgg(ctx context.Context, db *sql.DB, filter usageFilter) ([]telem
 				COALESCE(reasoning_tokens, 0) +
 				COALESCE(cache_read_tokens, 0) +
 				COALESCE(cache_write_tokens, 0))) AS total_tokens,
-			SUM(COALESCE(input_tokens, 0) +
-				COALESCE(output_tokens, 0) +
-				COALESCE(reasoning_tokens, 0) +
-				COALESCE(cache_write_tokens, 0)) AS billable_tokens,
+			SUM(`+billableTokensExpr+`) AS billable_tokens,
 			SUM(COALESCE(cost_usd, 0)) AS cost_usd,
 			SUM(COALESCE(requests, 1)) AS requests,
 			SUM(CASE WHEN %s THEN COALESCE(requests, 1) ELSE 0 END) AS requests_today
@@ -97,12 +101,7 @@ func querySourceAgg(ctx context.Context, db *sql.DB, filter usageFilter) ([]tele
 			%s AS source_name,
 			SUM(COALESCE(requests, 1)) AS requests,
 			SUM(CASE WHEN %s THEN COALESCE(requests, 1) ELSE 0 END) AS requests_today,
-			SUM(COALESCE(total_tokens,
-				COALESCE(input_tokens, 0) +
-				COALESCE(output_tokens, 0) +
-				COALESCE(reasoning_tokens, 0) +
-				COALESCE(cache_read_tokens, 0) +
-				COALESCE(cache_write_tokens, 0))) AS total_tokens,
+			SUM(`+billableTokensExpr+`) AS total_tokens,
 			SUM(COALESCE(input_tokens, 0)) AS input_tokens,
 			SUM(COALESCE(output_tokens, 0)) AS output_tokens,
 			SUM(COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0)) AS cached_tokens,
@@ -302,7 +301,8 @@ func queryProviderAgg(ctx context.Context, db *sql.DB, filter usageFilter) ([]te
 			SUM(COALESCE(cost_usd, 0)) AS cost_usd,
 			SUM(COALESCE(requests, 1)) AS requests,
 			SUM(COALESCE(input_tokens, 0)) AS input_tokens,
-			SUM(COALESCE(output_tokens, 0)) AS output_tokens
+			SUM(COALESCE(output_tokens, 0)) AS output_tokens,
+			SUM(`+billableTokensExpr+`) AS tokens
 		FROM deduped_usage
 		WHERE 1=1
 		  AND event_type = 'message_usage'
@@ -320,7 +320,7 @@ func queryProviderAgg(ctx context.Context, db *sql.DB, filter usageFilter) ([]te
 	var out []telemetryProviderAgg
 	for rows.Next() {
 		var row telemetryProviderAgg
-		if err := rows.Scan(&row.Provider, &row.CostUSD, &row.Requests, &row.Input, &row.Output); err != nil {
+		if err := rows.Scan(&row.Provider, &row.CostUSD, &row.Requests, &row.Input, &row.Output, &row.Tokens); err != nil {
 			return nil, fmt.Errorf("scan canonical usage provider row: %w", err)
 		}
 		out = append(out, row)

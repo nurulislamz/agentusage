@@ -3,10 +3,13 @@ package shared
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -172,14 +175,37 @@ func ProbeRateLimits(ctx context.Context, url, apiKey string, snap *core.UsageSn
 	return nil
 }
 
-// AnyPathModifiedAfter returns true if any of the given paths has an mtime
-// after since. Paths that don't exist or can't be stat'd are silently skipped.
+// AnyPathModifiedAfter returns true if any of the given paths, or any file
+// beneath a given directory, has an mtime after since. A directory's own mtime
+// only changes when direct children are added or removed, so appends to nested
+// session logs (the common case) are only visible by walking. Paths that don't
+// exist or can't be stat'd are silently skipped.
 func AnyPathModifiedAfter(paths []string, since time.Time) bool {
+	errFound := errors.New("found")
 	for _, path := range paths {
 		if path == "" {
 			continue
 		}
-		if info, err := os.Stat(path); err == nil && info.ModTime().After(since) {
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(since) {
+			return true
+		}
+		if !info.IsDir() {
+			continue
+		}
+		walkErr := filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if fi, err := d.Info(); err == nil && fi.ModTime().After(since) {
+				return errFound
+			}
+			return nil
+		})
+		if walkErr == errFound {
 			return true
 		}
 	}

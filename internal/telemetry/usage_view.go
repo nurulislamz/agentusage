@@ -87,6 +87,7 @@ type telemetryProviderAgg struct {
 	Requests float64
 	Input    float64
 	Output   float64
+	Tokens   float64 // billable, see billableTokensExpr
 }
 
 type telemetryDayPoint struct {
