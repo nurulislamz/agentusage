@@ -215,13 +215,13 @@ func buildAntigravityDetailUsageSection(snap core.UsageSnapshot, innerW int, war
 		return nil
 	}
 
+	return renderAntigravityQuotaLines(snap, max(20, innerW-14), warnThresh, critThresh, now, isUsedMode)
+}
+
+// renderAntigravityQuotaLines renders Antigravity's two quota pools
+// (Gemini, Claude/GPT), each with five-hour and weekly gauges.
+func renderAntigravityQuotaLines(snap core.UsageSnapshot, barW int, warnThresh, critThresh float64, now time.Time, isUsedMode bool) []string {
 	var lines []string
-
-	barW := innerW - 14
-	if barW < 20 {
-		barW = 20
-	}
-
 	if planTitle := antigravityPlanTitle(snap); planTitle != "" {
 		bullet := lipgloss.NewStyle().Bold(true).Foreground(colorMauve).Render("◈ ")
 		title := lipgloss.NewStyle().Bold(true).Foreground(colorText).Render(planTitle)
@@ -229,16 +229,13 @@ func buildAntigravityDetailUsageSection(snap core.UsageSnapshot, innerW int, war
 		lines = append(lines, "")
 	}
 
-	renderQuotaBlock := func(groupTitle string, modelsDesc string, weeklyKeys []string, fiveHourKeys []string) {
+	renderQuotaBlock := func(groupTitle string, weeklyKeys []string, fiveHourKeys []string) {
 		if len(lines) > 0 {
 			lines = append(lines, "")
 		}
 		bullet := lipgloss.NewStyle().Bold(true).Foreground(colorMauve).Render("◈ ")
 		title := lipgloss.NewStyle().Bold(true).Foreground(colorText).Render(groupTitle)
 		lines = append(lines, bullet+title)
-		if strings.TrimSpace(modelsDesc) != "" {
-			lines = append(lines, "  "+dimStyle.Render(modelsDesc))
-		}
 		lines = append(lines, "")
 
 		renderItem := func(label string, candidateKeys []string, defaultRemaining float64) {
@@ -329,7 +326,6 @@ func buildAntigravityDetailUsageSection(snap core.UsageSnapshot, innerW int, war
 	// 1. GEMINI MODELS
 	renderQuotaBlock(
 		"GEMINI MODELS",
-		"",
 		[]string{"quota_gemini_weekly", "quota_gemini_7d", "quota_gemini", "quota_gemini_flash", "quota_gemini_pro"},
 		[]string{"quota_gemini_5h", "quota_gemini", "quota_gemini_flash", "quota_gemini_pro"},
 	)
@@ -337,7 +333,6 @@ func buildAntigravityDetailUsageSection(snap core.UsageSnapshot, innerW int, war
 	// 2. CLAUDE AND GPT MODELS
 	renderQuotaBlock(
 		"CLAUDE AND GPT MODELS",
-		"",
 		[]string{"quota_claude_weekly", "quota_3p_weekly", "quota_3p_7d", "quota_opus_sonnet_weekly", "quota_claude", "quota_3p", "quota_opus_sonnet"},
 		[]string{"quota_claude_5h", "quota_3p_5h", "quota_opus_sonnet_5h", "quota_claude", "quota_3p", "quota_opus_sonnet"},
 	)
