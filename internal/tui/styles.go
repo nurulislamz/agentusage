@@ -395,7 +395,10 @@ func SnapshotStatusBadge(snap core.UsageSnapshot) string {
 	return StatusBadge(status)
 }
 
-func resolveExhaustedLimitType(snap core.UsageSnapshot) string {
+// limitRelevanceFilter returns a predicate selecting the metric keys that
+// apply to the snapshot's active model pool. Antigravity splits quota into
+// Claude and Gemini pools; a pool the user isn't on should not raise badges.
+func limitRelevanceFilter(snap core.UsageSnapshot) func(string) bool {
 	model := strings.ToLower(snap.Attributes["model"])
 	if model == "" {
 		model = strings.ToLower(snap.Attributes["model_id"])
@@ -416,7 +419,7 @@ func resolveExhaustedLimitType(snap core.UsageSnapshot) string {
 
 	claudeDisabled := snap.Attributes["claude_disabled"] == "true" || snap.Attributes["3p_disabled"] == "true"
 
-	isRelevantKey := func(key string) bool {
+	return func(key string) bool {
 		k := strings.ToLower(key)
 		if claudeDisabled && (strings.Contains(k, "claude") || strings.Contains(k, "3p") || strings.Contains(k, "opus") || strings.Contains(k, "sonnet")) {
 			return false
@@ -453,6 +456,10 @@ func resolveExhaustedLimitType(snap core.UsageSnapshot) string {
 		}
 		return true
 	}
+}
+
+func resolveExhaustedLimitType(snap core.UsageSnapshot) string {
+	isRelevantKey := limitRelevanceFilter(snap)
 
 	// 1. Check metrics for exhausted windows
 	exhausted := make(map[string]bool)
@@ -589,64 +596,26 @@ func resolveExhaustedLimitType(snap core.UsageSnapshot) string {
 	return ""
 }
 
-func resolveNearLimitType(snap core.UsageSnapshot) string {
-	model := strings.ToLower(snap.Attributes["model"])
-	if model == "" {
-		model = strings.ToLower(snap.Attributes["model_id"])
-	}
-	if model == "" {
-		model = strings.ToLower(snap.Attributes["active_model"])
-	}
-	if model == "" {
-		model = strings.ToLower(snap.Message)
-	}
-
-	activePool := ""
-	if strings.Contains(model, "gemini") {
-		activePool = "gemini"
-	} else if strings.Contains(model, "claude") || strings.Contains(model, "sonnet") || strings.Contains(model, "opus") || strings.Contains(model, "3p") || strings.Contains(model, "gpt") {
-		activePool = "claude"
-	}
-
-	claudeDisabled := snap.Attributes["claude_disabled"] == "true" || snap.Attributes["3p_disabled"] == "true"
-
-	isRelevantKey := func(key string) bool {
-		k := strings.ToLower(key)
-		if claudeDisabled && (strings.Contains(k, "claude") || strings.Contains(k, "3p") || strings.Contains(k, "opus") || strings.Contains(k, "sonnet")) {
-			return false
+// metricHasHeadroom reports whether a quota metric still has at least 5%
+// left, judged from Remaining when known, else from Used.
+func metricHasHeadroom(met core.Metric) bool {
+	switch {
+	case met.Remaining != nil:
+		remPct := *met.Remaining
+		if met.Limit != nil && *met.Limit > 0 {
+			remPct = (*met.Remaining / *met.Limit) * 100
 		}
-		if activePool == "gemini" && (strings.Contains(k, "claude") || strings.Contains(k, "3p") || strings.Contains(k, "opus") || strings.Contains(k, "sonnet")) {
-			return false
-		}
-		if activePool == "claude" && strings.Contains(k, "gemini") {
-			return false
-		}
-		if activePool == "" && snap.ProviderID == "antigravity" {
-			claudeHasCapacity := true
-			if cwk, ok := snap.Metrics["quota_claude_weekly"]; ok && cwk.Remaining != nil && *cwk.Remaining <= 0 {
-				claudeHasCapacity = false
-			}
-			if c5h, ok := snap.Metrics["quota_claude_5h"]; ok && c5h.Remaining != nil && *c5h.Remaining <= 0 {
-				claudeHasCapacity = false
-			}
-
-			geminiHasCapacity := true
-			if gwk, ok := snap.Metrics["quota_gemini_weekly"]; ok && gwk.Remaining != nil && *gwk.Remaining <= 0 {
-				geminiHasCapacity = false
-			}
-			if g5h, ok := snap.Metrics["quota_gemini_5h"]; ok && g5h.Remaining != nil && *g5h.Remaining <= 0 {
-				geminiHasCapacity = false
-			}
-
-			if (strings.Contains(k, "claude") || strings.Contains(k, "3p") || strings.Contains(k, "opus") || strings.Contains(k, "sonnet")) && !claudeHasCapacity && geminiHasCapacity {
-				return false
-			}
-			if strings.Contains(k, "gemini") && !geminiHasCapacity && claudeHasCapacity {
-				return false
-			}
-		}
+		return remPct >= 5.0
+	case met.Used != nil && *met.Used < 95.0 && met.Unit == "%":
 		return true
+	case met.Limit != nil && met.Used != nil && *met.Limit > 0:
+		return (*met.Used / *met.Limit * 100) < 95.0
 	}
+	return false
+}
+
+func resolveNearLimitType(snap core.UsageSnapshot) string {
+	isRelevantKey := limitRelevanceFilter(snap)
 
 	hasSpecificMetrics := false
 	if snap.ProviderID == "antigravity" {
@@ -691,24 +660,7 @@ func resolveNearLimitType(snap core.UsageSnapshot) string {
 			k := strings.ToLower(key)
 			w := strings.ToLower(met.Window)
 			if strings.Contains(k, "month") || strings.Contains(w, "month") || strings.Contains(w, "30d") || isCycleResetMonthlyKey(k) {
-				isHealthy := false
-				if met.Remaining != nil {
-					remPct := *met.Remaining
-					if met.Limit != nil && *met.Limit > 0 {
-						remPct = (*met.Remaining / *met.Limit) * 100
-					}
-					if remPct >= 5.0 {
-						isHealthy = true
-					}
-				} else if met.Used != nil && *met.Used < 95.0 && met.Unit == "%" {
-					isHealthy = true
-				} else if met.Limit != nil && met.Used != nil && *met.Limit > 0 {
-					pct := (*met.Used / *met.Limit) * 100
-					if pct < 95.0 {
-						isHealthy = true
-					}
-				}
-				if isHealthy {
+				if metricHasHeadroom(met) {
 					lowWindows["MONTHLY"] = false
 					break
 				}
@@ -723,24 +675,7 @@ func resolveNearLimitType(snap core.UsageSnapshot) string {
 			k := strings.ToLower(key)
 			w := strings.ToLower(met.Window)
 			if strings.Contains(k, "weekly") || strings.Contains(k, "week") || strings.Contains(k, "7d") || strings.Contains(w, "weekly") || strings.Contains(w, "7d") || isCycleResetWeeklyKey(k) {
-				isHealthy := false
-				if met.Remaining != nil {
-					remPct := *met.Remaining
-					if met.Limit != nil && *met.Limit > 0 {
-						remPct = (*met.Remaining / *met.Limit) * 100
-					}
-					if remPct >= 5.0 {
-						isHealthy = true
-					}
-				} else if met.Used != nil && *met.Used < 95.0 && met.Unit == "%" {
-					isHealthy = true
-				} else if met.Limit != nil && met.Used != nil && *met.Limit > 0 {
-					pct := (*met.Used / *met.Limit) * 100
-					if pct < 95.0 {
-						isHealthy = true
-					}
-				}
-				if isHealthy {
+				if metricHasHeadroom(met) {
 					lowWindows["WEEKLY"] = false
 					break
 				}

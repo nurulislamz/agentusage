@@ -10,15 +10,15 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
-type gaugeBoardGroup struct {
+type providerGroup struct {
 	providerID   string
 	providerName string
 	accountIDs   []string
 	indices      []int
 }
 
-func (m Model) groupIDsByProvider(ids []string) []gaugeBoardGroup {
-	var groups []gaugeBoardGroup
+func (m Model) groupIDsByProvider(ids []string) []providerGroup {
+	var groups []providerGroup
 	groupMap := make(map[string]int)
 
 	for i, id := range ids {
@@ -32,7 +32,7 @@ func (m Model) groupIDsByProvider(ids []string) []gaugeBoardGroup {
 			groups[gIdx].indices = append(groups[gIdx].indices, i)
 		} else {
 			groupMap[pid] = len(groups)
-			groups = append(groups, gaugeBoardGroup{
+			groups = append(groups, providerGroup{
 				providerID:   pid,
 				providerName: strings.ToUpper(pid),
 				accountIDs:   []string{id},
@@ -463,7 +463,7 @@ func renderStripBar(percent float64, width int, toneColor lipgloss.Color) string
 	return fill + empty
 }
 
-func (m Model) renderBoardGroupHeader(grp gaugeBoardGroup, pColor lipgloss.Color) string {
+func (m Model) renderBoardGroupHeader(grp providerGroup, pColor lipgloss.Color) string {
 	hasAttention := false
 	for _, id := range grp.accountIDs {
 		snap := m.snapshots[id]

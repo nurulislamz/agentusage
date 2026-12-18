@@ -14,46 +14,13 @@ import (
 func (m Model) renderBentoView(w, h int) string {
 	ids := m.filteredIDs()
 	if len(ids) == 0 {
-		empty := []string{
-			"",
-			dimStyle.Render("  No provider accounts found."),
-		}
-		return padToSize(strings.Join(empty, "\n"), w, h)
+		return padToSize("\n"+dimStyle.Render("  No provider accounts found."), w, h)
 	}
 
 	now := m.viewNow()
 	var lines []string
 
-	// Group views by provider
-	type providerGroup struct {
-		providerID   string
-		providerName string
-		accountIDs   []string
-		indices      []int
-	}
-
-	var groups []providerGroup
-	groupMap := make(map[string]int)
-
-	for i, id := range ids {
-		snap := m.snapshots[id]
-		pid := snap.ProviderID
-		if pid == "" {
-			pid = "other"
-		}
-		if gIdx, exists := groupMap[pid]; exists {
-			groups[gIdx].accountIDs = append(groups[gIdx].accountIDs, id)
-			groups[gIdx].indices = append(groups[gIdx].indices, i)
-		} else {
-			groupMap[pid] = len(groups)
-			groups = append(groups, providerGroup{
-				providerID:   pid,
-				providerName: strings.ToUpper(pid),
-				accountIDs:   []string{id},
-				indices:      []int{i},
-			})
-		}
-	}
+	groups := m.groupIDsByProvider(ids)
 
 	tileW := 36
 	if w < 40 {
@@ -65,24 +32,7 @@ func (m Model) renderBentoView(w, h int) string {
 
 	for _, grp := range groups {
 		pColor := providerThemeColor(grp.providerID)
-		hasAttention := false
-		for _, id := range grp.accountIDs {
-			snap := m.snapshots[id]
-			status := core.EffectiveStatus(snap)
-			if status == core.StatusLimited || status == core.StatusError {
-				hasAttention = true
-				break
-			}
-		}
-
-		statusBadge := lipgloss.NewStyle().Foreground(colorGreen).Render("ALL OK")
-		if hasAttention {
-			statusBadge = lipgloss.NewStyle().Foreground(colorCrit).Bold(true).Render("ATTENTION")
-		}
-
-		headerTitle := lipgloss.NewStyle().Bold(true).Foreground(pColor).Render("◈ " + strings.ToUpper(grp.providerName))
-		agentCount := dimStyle.Render(fmt.Sprintf("(%d %s)", len(grp.accountIDs), pluralize(len(grp.accountIDs), "agent", "agents")))
-		header := fmt.Sprintf(" %s %s  %s", headerTitle, agentCount, statusBadge)
+		header := m.renderBoardGroupHeader(grp, pColor)
 		lines = append(lines, header)
 
 		// Render tiles in rows of `cols`
