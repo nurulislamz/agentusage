@@ -129,14 +129,25 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	}
 
 	baseURL := strings.TrimSpace(acct.Hint("quota_endpoint", defaultQuotaEndpoint))
+	var gemini map[string]quotaBucketState
+	geminiLoaded := false
+	loadGemini := func(token string) {
+		geminiLoaded = true
+		if models, mErr := fetchAvailableModels(ctx, token, baseURL, p.Client()); mErr == nil {
+			gemini = geminiBuckets(models, time.Now())
+		} else {
+			snap.SetDiagnostic("models_api_error", mErr.Error())
+		}
+	}
 	summary, err := retrieveUserQuotaSummary(ctx, accessToken, baseURL, p.Client())
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) {
 			if apiErr.IsUnauthorized() {
 				// Quota 401: force refresh even if stored expiry is in the future; retry quota once.
-				retriedSummary, retryErr := retryAfterAuth401(ctx, acct, baseURL, p.Client(), &snap)
+				retriedSummary, newToken, retryErr := retryAfterAuth401(ctx, acct, baseURL, p.Client(), &snap)
 				if retryErr == nil {
+					accessToken = newToken
 					summary = retriedSummary
 					err = nil
 				} else {
@@ -146,11 +157,18 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 					return snap, nil
 				}
 			} else if apiErr.IsForbidden() {
-				// Quota 403: classify as authorization failure without repeatedly refreshing.
-				snap.Status = core.StatusAuth
-				snap.Message = "Antigravity quota API rejected credentials"
-				snap.SetDiagnostic("quota_api_error", "HTTP 403: forbidden")
-				return snap, nil
+				// Accounts without the Claude/GPT group get 403 from the summary
+				// but may still have Gemini quotas from fetchAvailableModels.
+				loadGemini(accessToken)
+				if len(gemini) > 0 {
+					summary, err = quotaSummaryResponse{}, nil
+				} else {
+					// Quota 403: classify as authorization failure without repeatedly refreshing.
+					snap.Status = core.StatusAuth
+					snap.Message = "Antigravity quota API rejected credentials"
+					snap.SetDiagnostic("quota_api_error", "HTTP 403: forbidden")
+					return snap, nil
+				}
 			} else if apiErr.IsRateLimited() {
 				// Quota 429: StatusLimited, respect retry timing; no token refresh.
 				snap.Status = core.StatusLimited
@@ -171,9 +189,12 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		return snap, nil
 	}
 
+	if !geminiLoaded {
+		loadGemini(accessToken)
+	}
 	payload := quotaPayload{
 		Model:      sf.Model,
-		Quota:      quotaMapFromSummary(summary),
+		Quota:      mergeBuckets(quotaMapFromSummary(summary), gemini),
 		ReceivedAt: time.Now().UTC(),
 		Product:    "antigravity",
 		PlanTier:   sf.PlanTier,
@@ -188,7 +209,20 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	projectSnapshot(&snap, payload)
 	snap.Raw["quota_api"] = fmt.Sprintf("ok (%d buckets)", len(payload.Quota))
 	snap.Raw["quota_source"] = "retrieveUserQuotaSummary"
+	if len(gemini) > 0 {
+		snap.Raw["quota_source"] += "+fetchAvailableModels"
+	}
 	return snap, nil
+}
+
+// mergeBuckets adds extra buckets that the summary did not already report.
+func mergeBuckets(base, extra map[string]quotaBucketState) map[string]quotaBucketState {
+	for k, v := range extra {
+		if _, ok := base[k]; !ok {
+			base[k] = v
+		}
+	}
+	return base
 }
 
 func resolveStatusFilePath(acct core.AccountConfig) string {
@@ -227,20 +261,20 @@ func loadStatusFile(path string) (quotaPayload, bool) {
 	return p, true
 }
 
-func retryAfterAuth401(ctx context.Context, acct core.AccountConfig, baseURL string, client *http.Client, snap *core.UsageSnapshot) (quotaSummaryResponse, error) {
+func retryAfterAuth401(ctx context.Context, acct core.AccountConfig, baseURL string, client *http.Client, snap *core.UsageSnapshot) (quotaSummaryResponse, string, error) {
 	newAccessToken, tokenPath, _, refreshErr := ensureAccessToken(ctx, acct, client, true)
 	if refreshErr != nil {
-		return quotaSummaryResponse{}, refreshErr
+		return quotaSummaryResponse{}, "", refreshErr
 	}
 	summary, err := retrieveUserQuotaSummary(ctx, newAccessToken, baseURL, client)
 	if err != nil {
-		return quotaSummaryResponse{}, err
+		return quotaSummaryResponse{}, "", err
 	}
 	snap.Raw["oauth_status"] = "refreshed_after_401"
 	if tokenPath != "" {
 		snap.Raw["oauth_token_file"] = tokenPath
 	}
-	return summary, nil
+	return summary, newAccessToken, nil
 }
 
 func projectSnapshot(snap *core.UsageSnapshot, payload quotaPayload) {

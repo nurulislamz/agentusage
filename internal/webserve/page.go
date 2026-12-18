@@ -68,6 +68,8 @@ type pageInput struct {
 	Layout        string
 	Filter        string
 	Account       string // selected account key or ID
+	Expand        string // matrix row to toggle open/closed
+	Expanded      string // matrix row currently open (cookie)
 	Dir           string // "next" / "prev" keyboard navigation
 	MobileView    string // "roster" or "detail" on narrow screens
 	ProviderOrder string // pipe-separated provider IDs
@@ -83,6 +85,8 @@ type pageModel struct {
 	Layouts        []layoutMeta
 	Groups         []rosterGroup
 	Items          []rosterItem // all accounts in display order, for card layouts
+	HasTrend       bool         // any account has a trend line (matrix column)
+	ExpandedKey    string       // matrix row shown open
 	Selected       *view.Account
 	Count          int
 	Filter         string
@@ -104,12 +108,26 @@ type rosterGroup struct {
 	ProviderID   string
 	ProviderName string
 	Items        []rosterItem
+	Rollup       view.Tone // worst tone in the group
+	RollupLabel  string    // ALL OK | WARNING | ATTENTION
 }
 
 type rosterItem struct {
 	view.Account
 	Active   bool
+	Expanded bool
 	Tightest *view.Gauge
+}
+
+// QuotaCells returns the first three gauges as fixed matrix columns.
+func (it rosterItem) QuotaCells() []*view.Gauge {
+	cells := make([]*view.Gauge, 3)
+	for i := range cells {
+		if i < len(it.Gauges) {
+			cells[i] = &it.Gauges[i]
+		}
+	}
+	return cells
 }
 
 func buildPage(env Envelope, in pageInput) pageModel {
@@ -146,8 +164,19 @@ func buildPage(env Envelope, in pageInput) pageModel {
 		a := accounts[sel]
 		m.Selected = &a
 	}
+	m.ExpandedKey = in.Expanded
+	if in.Expand != "" {
+		if m.ExpandedKey == in.Expand {
+			m.ExpandedKey = ""
+		} else {
+			m.ExpandedKey = in.Expand
+		}
+	}
 	for i, a := range accounts {
-		item := rosterItem{Account: a, Active: i == sel}
+		item := rosterItem{Account: a, Active: i == sel, Expanded: a.Key == m.ExpandedKey}
+		if a.Trend != nil {
+			m.HasTrend = true
+		}
 		if g, ok := a.Tightest(); ok {
 			item.Tightest = &g
 		}
@@ -159,6 +188,9 @@ func buildPage(env Envelope, in pageInput) pageModel {
 		m.Items = append(m.Items, item)
 	}
 
+	for i := range m.Groups {
+		m.Groups[i].Rollup, m.Groups[i].RollupLabel = rollup(m.Groups[i].Items)
+	}
 	m.FleetNote = fleetNote(accounts)
 	m.EmptyTitle = "No usage data yet"
 	m.EmptyHint = "Start the telemetry daemon (agentusage daemon install) or configure provider credentials."
@@ -200,6 +232,22 @@ func selectIndex(accounts []view.Account, account, dir string) int {
 		idx = (idx - 1 + len(accounts)) % len(accounts)
 	}
 	return idx
+}
+
+func rollup(items []rosterItem) (view.Tone, string) {
+	worst := view.ToneOK
+	for _, it := range items {
+		switch it.Tone {
+		case view.ToneCrit:
+			return view.ToneCrit, "ATTENTION"
+		case view.ToneWarn:
+			worst = view.ToneWarn
+		}
+	}
+	if worst == view.ToneWarn {
+		return worst, "WARNING"
+	}
+	return view.ToneOK, "ALL OK"
 }
 
 func fleetNote(accounts []view.Account) string {

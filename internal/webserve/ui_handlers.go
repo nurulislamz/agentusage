@@ -17,6 +17,7 @@ const (
 	cookieAccount = "au_account"
 	cookieFilter  = "au_filter"
 	cookieView    = "au_view"
+	cookieExpand  = "au_expanded"
 	// cookieProviderOrder stores the drag-ordered provider ids, pipe-separated.
 	cookieProviderOrder = "au_provider_order"
 )
@@ -117,6 +118,8 @@ func (s *Server) handleAppFragment(w http.ResponseWriter, r *http.Request) {
 		Layout:        s.resolveLayout(r),
 		Filter:        s.resolveFilter(r),
 		Account:       account,
+		Expand:        strings.TrimSpace(q.Get("expand")),
+		Expanded:      readUICookie(r, cookieExpand),
 		Dir:           strings.TrimSpace(q.Get("dir")),
 		MobileView:    view,
 		ProviderOrder: s.resolveProviderOrder(r),
@@ -390,6 +393,7 @@ func (s *Server) handleProviderAction(w http.ResponseWriter, r *http.Request) {
 		Layout:        s.resolveLayout(r),
 		Filter:        s.resolveFilter(r),
 		Account:       readUICookie(r, cookieAccount),
+		Expanded:      readUICookie(r, cookieExpand),
 		MobileView:    readUICookie(r, cookieView),
 		ProviderOrder: s.resolveProviderOrder(r),
 		Toast:         toast,
@@ -425,6 +429,7 @@ func (s *Server) renderAppEnvLayout(w http.ResponseWriter, r *http.Request, env 
 		Layout:        layout,
 		Filter:        s.resolveFilter(r),
 		Account:       readUICookie(r, cookieAccount),
+		Expanded:      readUICookie(r, cookieExpand),
 		MobileView:    core.FirstNonEmpty(viewOverride, readUICookie(r, cookieView)),
 		ProviderOrder: s.resolveProviderOrder(r),
 		Toast:         toast,
@@ -459,6 +464,7 @@ func (s *Server) setAppCookies(w http.ResponseWriter, model pageModel) {
 	}
 	s.setUICookie(w, cookieLayout, model.Layout.ID)
 	s.setUICookie(w, cookieAccount, selected)
+	s.setUICookie(w, cookieExpand, model.ExpandedKey)
 	s.setUICookie(w, cookieFilter, model.Filter)
 	s.setUICookie(w, cookieView, model.MobileView)
 }

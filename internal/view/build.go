@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ func Build(snap core.UsageSnapshot, opt Options) Account {
 	a.Gauges = b.gauges()
 	a.Sections = b.sections()
 	a.Trend = b.trend()
+	a.Resets = b.allResets(a.Gauges)
 	a.Info = infoRows(snap)
 	a.Badge, a.Tone = badge(a)
 	a.Summary = summary(a)
@@ -79,6 +81,7 @@ func (b *builder) gauges() []Gauge {
 			Percent:     100 - usedPct,
 			Caption:     fmt.Sprintf("%s%% left", formatPercent(100-usedPct)),
 			ResetAt:     resetAt,
+			Window:      shortWindow(key, met.Window),
 			Tone:        b.opt.remainingTone(100 - usedPct),
 		}
 		if b.opt.UsedMode {
@@ -421,8 +424,9 @@ func (b *builder) metricValue(met core.Metric) (string, bool) {
 	return "", false
 }
 
-// resets lists reset times not already shown on a gauge.
-func (b *builder) resets() []Row {
+// extraResets lists reset times not already shown on a gauge, such as
+// billing cycles.
+func (b *builder) extraResets() []Reset {
 	onGauge := map[string]bool{}
 	gaugeTimes := map[int64]bool{}
 	for _, key := range b.widget.GaugePriority {
@@ -434,20 +438,74 @@ func (b *builder) resets() []Row {
 			}
 		}
 	}
-	var rows []Row
+	var out []Reset
 	for _, key := range core.SortedStringKeys(b.snap.Resets) {
 		t := b.snap.Resets[key]
 		if onGauge[key] || t.IsZero() || !t.After(b.now) || gaugeTimes[t.Unix()/60] {
 			continue
 		}
-		in := t.Sub(b.now)
+		title := core.MetricLabel(b.widget, key)
+		out = append(out, b.reset(core.FirstNonEmpty(shortWindow(key, ""), title), title, t))
+	}
+	return out
+}
+
+func (b *builder) reset(label, title string, at time.Time) Reset {
+	in := at.Sub(b.now)
+	return Reset{Label: label, Title: title, In: formatDuration(in), At: at, Urgent: in < time.Hour}
+}
+
+// resets is the "Resets" section: resets that no gauge already shows.
+func (b *builder) resets() []Row {
+	var rows []Row
+	for _, r := range b.extraResets() {
 		tone := ToneOK
-		if in < time.Hour {
+		if r.Urgent {
 			tone = ToneWarn
 		}
-		rows = append(rows, Row{Label: core.MetricLabel(b.widget, key), Value: "in " + formatDuration(in), Note: t.Local().Format("Jan 2 15:04"), Tone: tone})
+		rows = append(rows, Row{Label: r.Title, Value: "in " + r.In, Note: r.At.Local().Format("Jan 2 15:04"), Tone: tone})
 	}
 	return rows
+}
+
+// allResets merges gauge resets with other reset times, soonest first.
+func (b *builder) allResets(gauges []Gauge) []Reset {
+	var out []Reset
+	for _, g := range gauges {
+		if g.ResetAt.After(b.now) {
+			out = append(out, b.reset(core.FirstNonEmpty(g.Window, g.Label), g.Label, g.ResetAt))
+		}
+	}
+	out = append(out, b.extraResets()...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	// Providers often report one reset under several keys; show it once.
+	seen := map[string]bool{}
+	uniq := out[:0]
+	for _, r := range out {
+		k := strconv.FormatInt(r.At.Unix()/60, 10)
+		if !seen[k] {
+			seen[k] = true
+			uniq = append(uniq, r)
+		}
+	}
+	return uniq
+}
+
+// shortWindow names a quota period compactly ("5h", "7d", "30d") from its
+// metric key and window, or "" when it can't tell.
+func shortWindow(key, window string) string {
+	s := strings.ToLower(key + " " + window)
+	switch {
+	case strings.Contains(s, "5h"), strings.Contains(s, "five_hour"), strings.Contains(s, "5-hour"), strings.Contains(s, "primary"), strings.Contains(s, "block"):
+		return "5h"
+	case strings.Contains(s, "7d"), strings.Contains(s, "seven_day"), strings.Contains(s, "week"), strings.Contains(s, "secondary"):
+		return "7d"
+	case strings.Contains(s, "30d"), strings.Contains(s, "month"), strings.Contains(s, "billing"), strings.Contains(s, "cycle"):
+		return "30d"
+	case strings.Contains(s, "24h"), strings.Contains(s, "daily"), strings.Contains(s, "1d"):
+		return "1d"
+	}
+	return ""
 }
 
 // trend picks the most meaningful daily series for a sparkline.
