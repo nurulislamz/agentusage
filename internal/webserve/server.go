@@ -27,6 +27,7 @@ type Server struct {
 	collector *collector
 
 	claudeLogin claudeLoginState
+	cursorLogin cursorLogins
 }
 
 func NewServer(opts Options) (*Server, error) {
@@ -89,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/actions/auth/key", s.handleAuthKey)
 	mux.HandleFunc("/actions/auth/claude/start", s.handleClaudeAuthStart)
 	mux.HandleFunc("/actions/auth/claude/complete", s.handleClaudeAuthComplete)
+	mux.HandleFunc("/actions/auth/cursor/start", s.handleCursorAuthStart)
 	mux.HandleFunc("/actions/provider-order", s.handleProviderOrderAction)
 
 	sub, err := fs.Sub(uiFS, "ui")

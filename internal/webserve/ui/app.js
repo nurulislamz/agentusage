@@ -423,6 +423,28 @@
       }
     });
 
+    // Cursor: the server runs the account's `agent login`, returns its link,
+    // and the CLI stores the token once the user approves in the new tab.
+    document.body.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest?.("[data-cursor-signin]");
+      if (!btn) return;
+      const note = btn.closest(".providers-row")?.querySelector("[data-cursor-msg]");
+      const say = (text, bad) => { if (note) { note.textContent = text; note.style.color = bad ? "var(--danger, #d92d20)" : ""; } };
+      const tab = window.open("", "_blank");
+      btn.disabled = true;
+      say("Starting sign-in…");
+      try {
+        const data = await postJSON("actions/auth/cursor/start", "account_id=" + encodeURIComponent(btn.dataset.account));
+        if (tab) { tab.location.href = data.url; say("Approve in the new tab — usage updates on the next poll."); }
+        else say("Popup blocked — open: " + data.url, true);
+      } catch (err) {
+        if (tab) tab.close();
+        say(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     document.body.addEventListener("click", (ev) => {
       const btn = ev.target.closest?.("[data-key-start]");
       if (!btn) return;

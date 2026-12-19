@@ -19,6 +19,8 @@ type ProviderPanelRow struct {
 	Enabled     bool
 	// NeedsKey: AUTH_REQUIRED on an API-key provider; the row offers a key box.
 	NeedsKey bool
+	// CanSignIn: the row offers a browser sign-in (Cursor accounts).
+	CanSignIn bool
 }
 
 // ProviderPanelGroup groups dropdown rows under their provider.
@@ -118,6 +120,7 @@ func (s *Server) providerPanelGroups(env Envelope, providerOrder ...string) []Pr
 		row.AccountID = id
 		row.NeedsKey = row.Status == string(core.StatusAuth) && keyed[pid]
 		row.ProviderID = pid
+		row.CanSignIn = pid == "cursor"
 		if visible, listed := enabled[id]; listed {
 			row.Enabled = visible
 		} else {

@@ -238,11 +238,17 @@ func (p *Provider) applyLivePlanUsage(ctx context.Context, acct core.AccountConf
 }
 
 func loginCommand(acct core.AccountConfig) string {
+	return strings.Join(LoginArgs(acct), " ")
+}
+
+// LoginArgs is the command that signs an account in: `agent login` for the
+// default Cursor profile, `agent-box <box> login` for a cursor-<box> account.
+func LoginArgs(acct core.AccountConfig) []string {
 	box := strings.TrimPrefix(acct.ID, "cursor-")
 	if box == acct.ID || box == "" {
-		return "agent login"
+		return []string{"agent", "login"}
 	}
-	return "agent-box " + box + " login"
+	return []string{"agent-box", box, "login"}
 }
 
 func applyLivePlanToSnapshot(snap *core.UsageSnapshot, live livePlanUsage, auth LocalAuthInfo) {

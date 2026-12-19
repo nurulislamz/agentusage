@@ -22,6 +22,7 @@
   <div class="providers-row{{if not .Enabled}} providers-row-hidden{{end}}">
     <span class="providers-name">{{.AccountID}}</span>
     {{if .NeedsKey}}<button type="button" class="providers-btn" data-key-start>Add key</button>{{end}}
+    {{if .CanSignIn}}<button type="button" class="providers-btn" data-cursor-signin data-account="{{.AccountID}}" title="Sign {{.AccountID}} in to Cursor in a new tab">Sign in</button>{{end}}
     {{if .Enabled}}<span class="pill {{.Tone}}">{{if .StatusBadge}}{{.StatusBadge}}{{else}}{{.Status}}{{end}}</span>{{else}}<span class="pill dim">HIDDEN</span>{{end}}
     <button type="button" class="providers-btn" hx-post="actions/providers" hx-vals='{"op":"{{if .Enabled}}hide{{else}}show{{end}}","account_id":"{{.AccountID}}"}' hx-target="#app" hx-swap="outerHTML" title="{{if .Enabled}}Hide from dashboard{{else}}Show on dashboard{{end}}" aria-label="{{if .Enabled}}Hide {{.AccountID}}{{else}}Show {{.AccountID}}{{end}}">{{if .Enabled}}Hide{{else}}Show{{end}}</button>
     <button type="button" class="providers-btn danger" hx-post="actions/providers" hx-vals='{"op":"delete","account_id":"{{.AccountID}}"}' hx-target="#app" hx-swap="outerHTML" hx-confirm="Remove {{.AccountID}} from agentUsage?" title="Remove account and stored credentials" aria-label="Remove {{.AccountID}}">✕</button>
@@ -30,6 +31,7 @@
       <button type="submit" class="providers-btn">Save</button>
       <span class="providers-signin-msg" data-signin-msg role="status"></span>
     </form>{{end}}
+    {{if .CanSignIn}}<span class="providers-signin-msg" data-cursor-msg role="status"></span>{{end}}
   </div>
   {{end}}
 </section>
