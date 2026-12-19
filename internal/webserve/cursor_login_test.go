@@ -26,3 +26,17 @@ func TestCursorLoginURLParsesThroughANSI(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestCursorBoxNameRejectsTraversal(t *testing.T) {
+	for _, box := range []string{".", "..", "../secret", "-x", "a/b"} {
+		if box != "." && box != ".." && cursorBoxRe.MatchString(box) {
+			t.Fatalf("cursorBoxRe unexpectedly matched %q", box)
+		}
+		if (box == "." || box == "..") && cursorBoxRe.MatchString(box) {
+			t.Fatalf("cursorBoxRe must not match %q", box)
+		}
+	}
+	if !cursorBoxRe.MatchString("nurulz") || !cursorBoxRe.MatchString("work-box") {
+		t.Fatal("cursorBoxRe rejected a valid box name")
+	}
+}

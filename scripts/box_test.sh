@@ -229,6 +229,18 @@ assert_ok "codex-box launch devbox" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" 
 assert_ok "codex-box invoked fake bwrap" test -s "$BOX_TEST_LOG"
 assert_ok "codex-box binds profile .codex" grep -q -- "$BOX_HOME/.codex-containers/devbox/.codex" "$BOX_TEST_LOG"
 
+# 8. Path traversal: rm/add must not escape the containers root
+mkdir -p "$BOX_HOME/secret"
+echo keep >"$BOX_HOME/secret/key"
+echo keep >"$BOX_HOME/IMPORTANT.txt"
+assert_fail "agy-box rm rejects .." env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" "$REAL_AGY_BOX" rm ..
+assert_fail "agy-box rm rejects ../secret" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" "$REAL_AGY_BOX" rm ../secret
+assert_fail "agent-box rm rejects ../IMPORTANT.txt" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" "$REAL_AGENT_BOX" rm ../IMPORTANT.txt
+assert_fail "codex-box add rejects ../escape" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" "$REAL_CODEX_BOX" add ../escape
+assert_ok "traversal left HOME secret intact" test -f "$BOX_HOME/secret/key"
+assert_ok "traversal left HOME IMPORTANT intact" test -f "$BOX_HOME/IMPORTANT.txt"
+assert_ok "legitimate agy box still present" test -d "$BOX_HOME/.agy-containers/devbox"
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -44,6 +44,15 @@ func TestCreateBox_SuccessAndValidation(t *testing.T) {
 	if _, err := CreateBox(context.Background(), "invalid/slash", dir); err == nil {
 		t.Errorf("expected error for name containing slash")
 	}
+	if _, err := CreateBox(context.Background(), "..", dir); err == nil {
+		t.Errorf("expected error for path-traversal name ..")
+	}
+	if _, err := CreateBox(context.Background(), ".", dir); err == nil {
+		t.Errorf("expected error for path-traversal name .")
+	}
+	if _, err := CreateBox(context.Background(), "../escape", dir); err == nil {
+		t.Errorf("expected error for path-traversal name ../escape")
+	}
 }
 
 func TestDeleteBox(t *testing.T) {
@@ -65,6 +74,30 @@ func TestDeleteBox(t *testing.T) {
 	// Deleting non-existent box should error
 	if err := DeleteBox(context.Background(), "non-existent", dir); err == nil {
 		t.Errorf("expected error deleting non-existent box")
+	}
+}
+
+func TestDeleteBox_RejectsPathTraversal(t *testing.T) {
+	parent := t.TempDir()
+	containers := filepath.Join(parent, "containers")
+	if err := os.MkdirAll(filepath.Join(containers, "real-box"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	sentinel := filepath.Join(parent, "IMPORTANT.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+
+	for _, name := range []string{"..", ".", "../IMPORTANT.txt", `..\IMPORTANT.txt`, "real-box/../.."} {
+		if err := DeleteBox(context.Background(), name, containers); err == nil {
+			t.Fatalf("DeleteBox(%q) succeeded; want rejection", name)
+		}
+		if !fileExists(sentinel) {
+			t.Fatalf("DeleteBox(%q) deleted files outside containers root", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(containers, "real-box")); err != nil {
+		t.Fatalf("traversal attempt removed a legitimate box: %v", err)
 	}
 }
 
