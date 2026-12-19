@@ -65,13 +65,44 @@ func resolveContainersDir(baseDirs []string) string {
 	return DefaultContainersDir()
 }
 
-func CreateBox(ctx context.Context, name string, baseDirs ...string) (string, error) {
+// validateBoxName rejects empty names and any value that can escape the
+// containers root when joined (".", "..", separators, absolute paths).
+func validateBoxName(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", fmt.Errorf("box name cannot be empty")
+		return fmt.Errorf("box name cannot be empty")
+	}
+	if name == "." || name == ".." {
+		return fmt.Errorf("invalid box name: %q", name)
 	}
 	if strings.HasPrefix(name, "-") || strings.ContainsAny(name, " /\\:") {
+		return fmt.Errorf("invalid box name: %q", name)
+	}
+	// filepath.Base("a/b") != "a/b"; also catches volume-style absolutes.
+	if filepath.Base(name) != name {
+		return fmt.Errorf("invalid box name: %q", name)
+	}
+	return nil
+}
+
+// boxProfileDir joins root/name and refuses any cleaned path outside root.
+func boxProfileDir(root, name string) (string, error) {
+	if err := validateBoxName(name); err != nil {
+		return "", err
+	}
+	root = filepath.Clean(root)
+	profileDir := filepath.Join(root, name)
+	rel, err := filepath.Rel(root, profileDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", fmt.Errorf("invalid box name: %q", name)
+	}
+	return profileDir, nil
+}
+
+func CreateBox(ctx context.Context, name string, baseDirs ...string) (string, error) {
+	name = strings.TrimSpace(name)
+	if err := validateBoxName(name); err != nil {
+		return "", err
 	}
 
 	root := resolveContainersDir(baseDirs)
@@ -79,7 +110,10 @@ func CreateBox(ctx context.Context, name string, baseDirs ...string) (string, er
 		return "", fmt.Errorf("cannot determine containers directory")
 	}
 
-	profileDir := filepath.Join(root, name)
+	profileDir, err := boxProfileDir(root, name)
+	if err != nil {
+		return "", err
+	}
 	if _, err := os.Stat(profileDir); err == nil {
 		return profileDir, fmt.Errorf("box %q already exists", name)
 	}
@@ -117,14 +151,17 @@ func CreateBox(ctx context.Context, name string, baseDirs ...string) (string, er
 
 func DeleteBox(ctx context.Context, name string, baseDirs ...string) error {
 	name = strings.TrimSpace(name)
-	if name == "" {
-		return fmt.Errorf("box name cannot be empty")
+	if err := validateBoxName(name); err != nil {
+		return err
 	}
 	root := resolveContainersDir(baseDirs)
 	if root == "" {
 		return fmt.Errorf("cannot determine containers directory")
 	}
-	profileDir := filepath.Join(root, name)
+	profileDir, err := boxProfileDir(root, name)
+	if err != nil {
+		return err
+	}
 	if _, err := os.Stat(profileDir); os.IsNotExist(err) {
 		return fmt.Errorf("box %q does not exist", name)
 	}
@@ -250,6 +287,9 @@ func copyDirContents(src, dst string) error {
 }
 
 func DefaultBoxRunner(ctx context.Context, box string, args ...string) (io.ReadCloser, func(), error) {
+	if err := validateBoxName(box); err != nil {
+		return nil, nil, err
+	}
 	bin := "agy-box"
 	if path, err := exec.LookPath("agy-box"); err == nil && path != "" {
 		bin = path
@@ -290,8 +330,8 @@ func DefaultBoxRunner(ctx context.Context, box string, args ...string) (io.ReadC
 
 func LoginBoxSession(ctx context.Context, name string, opts LoginOptions) error {
 	name = strings.TrimSpace(name)
-	if name == "" {
-		return fmt.Errorf("box name cannot be empty")
+	if err := validateBoxName(name); err != nil {
+		return err
 	}
 
 	timeout := opts.Timeout
