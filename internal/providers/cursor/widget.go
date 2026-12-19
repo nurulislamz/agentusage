@@ -13,11 +13,8 @@ func dashboardWidget() core.DashboardWidget {
 			"plan_percent_used",
 			"plan_auto_percent_used",
 			"plan_api_percent_used",
-			"context_window",
 			"quota",
-			"billing_cycle_progress",
 			"team_budget",
-			"cache_hit_ratio",
 		),
 		providerbase.WithCompactRows(
 			core.DashboardCompactRow{
