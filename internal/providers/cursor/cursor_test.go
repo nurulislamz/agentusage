@@ -649,3 +649,29 @@ func TestEnrichSnapshots_PreservesTelemetryCollections(t *testing.T) {
 		t.Fatalf("DailySeries cost = %+v, want telemetry series preserved", got.DailySeries["cost"])
 	}
 }
+
+func TestValidateAgentBoxNameRejectsReservedAndTraversal(t *testing.T) {
+	for _, name := range []string{"rm", "delete", "remove", "add", "list", "ls", ".", "..", "../x", "-x", "a/b", ""} {
+		if err := ValidateAgentBoxName(name); err == nil {
+			t.Fatalf("ValidateAgentBoxName(%q) = nil, want error", name)
+		}
+	}
+	for _, name := range []string{"nurulz", "work-box", "physics", "login"} {
+		if err := ValidateAgentBoxName(name); err != nil {
+			t.Fatalf("ValidateAgentBoxName(%q) = %v, want nil", name, err)
+		}
+	}
+}
+
+func TestLoginArgsReservedBoxDocumentsHazard(t *testing.T) {
+	// LoginArgs itself is a pure ID→argv mapper; the web handler must refuse
+	// reserved names before exec. Document the hazardous argv shape here.
+	got := LoginArgs(core.AccountConfig{ID: "cursor-rm", Provider: "cursor"})
+	want := []string{"agent-box", "rm", "login"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("LoginArgs(cursor-rm) = %#v, want %#v", got, want)
+	}
+	if err := ValidateAgentBoxName(got[1]); err == nil {
+		t.Fatal("reserved box name must fail ValidateAgentBoxName")
+	}
+}

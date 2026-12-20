@@ -241,6 +241,41 @@ func loginCommand(acct core.AccountConfig) string {
 	return strings.Join(LoginArgs(acct), " ")
 }
 
+// reservedAgentBoxNames collide with agent-box argv[1] subcommands. A box
+// named "rm" makes LoginArgs produce `agent-box rm login`, which deletes the
+// box named "login" instead of signing in.
+var reservedAgentBoxNames = map[string]struct{}{
+	"add": {}, "new": {}, "create": {},
+	"list": {}, "ls": {},
+	"rm": {}, "delete": {}, "remove": {},
+	"help": {}, "-h": {}, "--help": {},
+}
+
+// ValidateAgentBoxName rejects names that escape the containers root or that
+// agent-box would treat as a subcommand when used as argv[1].
+func ValidateAgentBoxName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("invalid box name: %q", name)
+	}
+	if strings.HasPrefix(name, "-") || strings.ContainsAny(name, " /\\:") {
+		return fmt.Errorf("invalid box name: %q", name)
+	}
+	if filepath.Base(name) != name {
+		return fmt.Errorf("invalid box name: %q", name)
+	}
+	if _, reserved := reservedAgentBoxNames[strings.ToLower(name)]; reserved {
+		return fmt.Errorf("box name %q is reserved (conflicts with agent-box subcommands)", name)
+	}
+	for _, r := range name {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '.' || r == '-'
+		if !ok {
+			return fmt.Errorf("invalid box name: %q", name)
+		}
+	}
+	return nil
+}
+
 // LoginArgs is the command that signs an account in: `agent login` for the
 // default Cursor profile, `agent-box <box> login` for a cursor-<box> account.
 func LoginArgs(acct core.AccountConfig) []string {

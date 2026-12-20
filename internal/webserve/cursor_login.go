@@ -28,7 +28,6 @@ const (
 var (
 	cursorLoginURLRe = regexp.MustCompile(`https://[^\s"'<>\x1b]+`)
 	ansiRe           = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	cursorBoxRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 )
 
 // cursorLogins tracks the in-flight `agent login` per account, so a second
@@ -101,9 +100,13 @@ func (s *Server) handleCursorAuthStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args := cursor.LoginArgs(acct)
-	if args[0] == "agent-box" && !cursorBoxRe.MatchString(args[1]) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid box name"})
-		return
+	if args[0] == "agent-box" {
+		if err := cursor.ValidateAgentBoxName(args[1]); err != nil {
+			// Refuse before exec: reserved names like "rm" become
+			// `agent-box rm login` and delete the "login" box.
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 	}
 	bin, err := resolveBin(args[0])
 	if err != nil {

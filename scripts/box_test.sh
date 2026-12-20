@@ -197,6 +197,10 @@ assert_ok "agy-box launch preserved customKey" grep -q '"customVal"' "$AGY_SETTI
 
 # 4. agent-box add does not inject statusline
 assert_ok "agent-box add devbox" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" BWRAP_BIN="$FAKE_BIN/bwrap" "$REAL_AGENT_BOX" add devbox
+# Reserved names collide with subcommands: `agent-box rm login` deletes box "login".
+assert_fail "agent-box add rejects reserved name rm" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" "$REAL_AGENT_BOX" add rm
+assert_fail "agent-box add rejects reserved name delete" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" "$REAL_AGENT_BOX" add delete
+assert_fail "agent-box add rejects path traversal .." env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" "$REAL_AGENT_BOX" add ..
 CURSOR_CONFIG="$BOX_HOME/.agent-containers/devbox/.cursor/cli-config.json"
 if [ -f "$CURSOR_CONFIG" ]; then
   assert_fail "agent-box add does not create statusLine" grep -q '"statusLine"' "$CURSOR_CONFIG"
