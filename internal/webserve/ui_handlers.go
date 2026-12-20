@@ -389,6 +389,16 @@ func (s *Server) handleProviderAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	env := s.envelopeOrError()
+	if op == "show" && !hasSnapshot(env, accountID) {
+		// Hidden accounts aren't collected, so fetch this one now instead of
+		// leaving it missing until the next poll.
+		if fresh, err := s.collector.envelopeRefresh(true, accountID); err == nil {
+			env = fresh
+		}
+		if !hasSnapshot(env, accountID) {
+			toast += " — waiting for its first update"
+		}
+	}
 	in := pageInput{
 		Layout:        s.resolveLayout(r),
 		Filter:        s.resolveFilter(r),
@@ -410,6 +420,15 @@ func (s *Server) handleProviderAction(w http.ResponseWriter, r *http.Request) {
 	if err := executeTemplate(w, "providers-oob", data); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
+}
+
+func hasSnapshot(env Envelope, accountID string) bool {
+	for _, snap := range env.Snapshots {
+		if snap.AccountID == accountID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in pageInput, refresh bool, focus string) {
