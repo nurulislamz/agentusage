@@ -266,6 +266,8 @@ func errorLine(a Account, message string) string {
 			note += " · " + msg
 		}
 		msg = note
+	case a.Status == core.StatusLimited && anyExhausted(a.Gauges):
+		return "" // the empty bar already says it
 	case a.Status == core.StatusAuth, a.Status == core.StatusError,
 		a.Status == core.StatusLimited, a.Status == core.StatusUnsupported:
 	default:
@@ -275,4 +277,13 @@ func errorLine(a Account, message string) string {
 		msg = string(r[:maxErrorLen-1]) + "…"
 	}
 	return msg
+}
+
+func anyExhausted(gauges []Gauge) bool {
+	for _, g := range gauges {
+		if g.UsedPercent >= 100 {
+			return true
+		}
+	}
+	return false
 }

@@ -140,3 +140,15 @@ func TestErrorOnlyWhenAccountNeedsAttention(t *testing.T) {
 		t.Errorf("long error is %d runes, want %d", len([]rune(got)), maxErrorLen)
 	}
 }
+
+func TestLimitMessageHiddenWhenGaugeShowsIt(t *testing.T) {
+	now := time.Now()
+	s := core.NewUsageSnapshot("cursor", "cursor")
+	s.Timestamp, s.Status, s.Message = now, core.StatusLimited, "Monthly usage has been hit"
+	for used, want := range map[float64]string{100: "", 40: s.Message} {
+		s.Metrics["plan_api_percent_used"] = core.Metric{Used: core.Float64Ptr(used), Limit: core.Float64Ptr(100), Unit: "%"}
+		if got := Build(s, Options{Now: now}).Error; got != want {
+			t.Errorf("%v%% used: error = %q, want %q", used, got, want)
+		}
+	}
+}
