@@ -7,9 +7,6 @@
 // Reads are always scoped to a single browser. The TUI picks one explicitly
 // (so the user sees at most one OS keychain prompt — never a cascade across
 // every Chromium-family browser on the system).
-//
-// See docs/BROWSER_SESSION_AUTH_DESIGN.md for the rationale and the
-// per-platform extraction details.
 package browsercookies
 
 import (

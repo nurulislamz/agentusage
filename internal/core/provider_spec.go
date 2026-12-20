@@ -15,8 +15,7 @@ const (
 	// session cookie extracted from the user's logged-in browser. Used for
 	// dashboard-gated providers that don't accept bearer tokens for billing /
 	// usage / account endpoints (OpenAI platform, Anthropic console, OpenCode
-	// console, Perplexity console, Google AI Studio). Per design doc
-	// docs/BROWSER_SESSION_AUTH_DESIGN.md.
+	// console, Perplexity console, Google AI Studio).
 	ProviderAuthTypeBrowserSession ProviderAuthType = "browser_session"
 )
 

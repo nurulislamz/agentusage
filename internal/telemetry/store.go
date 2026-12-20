@@ -288,7 +288,7 @@ func (s *Store) Init(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_balance_obs_lookup ON balance_observations(provider_id, account_id, metric_key, observed_at);`,
 		// Daily downsample of usage_events: per-day aggregates kept long-term so
 		// raw per-event rows past the hot window can be pruned without losing the
-		// shape of history. See docs/TELEMETRY_TIERED_RETENTION_DESIGN.md.
+		// shape of history.
 		// Dimensions are limited to column-backed fields on usage_events. project
 		// is workspace_id (well-populated on historical rows). language/interface
 		// are intentionally absent: they are derived from source_payload, which is

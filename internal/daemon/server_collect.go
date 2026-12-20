@@ -62,8 +62,7 @@ func (s *Service) runCollectLoop(ctx context.Context) {
 //     same view the local dashboard would see, with no extra SQL work.
 //
 // Consequence: daemon-mode exports only flow after the first successful
-// read-model refresh, which requires configured accounts. This is documented
-// in docs/REMOTE_EXPORTER_DESIGN.md §5.6.
+// read-model refresh, which requires configured accounts.
 func (s *Service) pushToExporter(_ context.Context, snaps map[string]core.UsageSnapshot) {
 	if s.exp == nil || len(snaps) == 0 {
 		return

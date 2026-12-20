@@ -29,8 +29,8 @@ type OAuthToken struct {
 }
 
 // BrowserSession stores a single account's browser-session credential. Used
-// by providers whose dashboard data is gated by session cookies — see
-// docs/BROWSER_SESSION_AUTH_DESIGN.md. The cookie value lives only in this
+// by providers whose dashboard data is gated by session cookies.
+// The cookie value lives only in this
 // file (not in settings.json), and the file is written with 0o600 perms;
 // that's the same filesystem-permission posture as the existing API-key store.
 type BrowserSession struct {

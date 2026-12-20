@@ -22,7 +22,6 @@ type AccountConfig struct {
 	// triple used for browser-session-auth providers. Persisted alongside
 	// the account config. The actual cookie value is never stored here —
 	// it lives in the 0o600 credentials store, keyed by account ID.
-	// See docs/BROWSER_SESSION_AUTH_DESIGN.md.
 	BrowserCookie *BrowserCookieRef `json:"browser_cookie,omitempty"`
 
 	// Binary stores a CLI binary path for providers that execute a local command.
