@@ -30,13 +30,6 @@ func NewSnapshotStore(path string) *SnapshotStore {
 	return &SnapshotStore{path: path}
 }
 
-func (s *SnapshotStore) Path() string {
-	if s == nil {
-		return ""
-	}
-	return s.path
-}
-
 // Load reads the latest snapshots from disk. A missing file returns an empty map
 // and nil error.
 func (s *SnapshotStore) Load() (map[string]core.UsageSnapshot, error) {

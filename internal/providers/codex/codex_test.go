@@ -32,17 +32,8 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
-func TestDashboardWidgetCursorParityFlags(t *testing.T) {
+func TestDashboardWidget_CreditsFirst(t *testing.T) {
 	widget := dashboardWidget()
-	if !widget.ShowClientComposition {
-		t.Fatal("expected ShowClientComposition=true")
-	}
-	if !widget.ClientCompositionIncludeInterfaces {
-		t.Fatal("expected ClientCompositionIncludeInterfaces=true")
-	}
-	if len(widget.CompactRows) < 4 {
-		t.Fatalf("expected >=4 compact rows, got %d", len(widget.CompactRows))
-	}
 	if len(widget.GaugePriority) == 0 || widget.GaugePriority[0] != "codex_credit_percent_used" {
 		t.Fatalf("expected credit percentage to be the primary gauge, got %#v", widget.GaugePriority)
 	}
@@ -90,42 +81,6 @@ func TestFetchWithSessionData(t *testing.T) {
 
 	if snap.Status != core.StatusOK {
 		t.Errorf("expected status OK, got %v", snap.Status)
-	}
-
-	if m, ok := snap.Metrics["session_input_tokens"]; ok {
-		if m.Used == nil || *m.Used != 2000 {
-			t.Errorf("expected session_input_tokens=2000, got %v", m.Used)
-		}
-	} else {
-		t.Error("expected session_input_tokens metric")
-	}
-
-	if m, ok := snap.Metrics["session_output_tokens"]; ok {
-		if m.Used == nil || *m.Used != 400 {
-			t.Errorf("expected session_output_tokens=400, got %v", m.Used)
-		}
-	} else {
-		t.Error("expected session_output_tokens metric")
-	}
-
-	// cache_hit_ratio = cached / (input + cached) = 1000 / (2000 + 1000) = 33.33%.
-	if m, ok := snap.Metrics["cache_hit_ratio"]; ok {
-		if m.Used == nil || *m.Used < 33.3 || *m.Used > 33.4 {
-			t.Errorf("expected cache_hit_ratio≈33.33, got %v", m.Used)
-		}
-		if m.Unit != "%" {
-			t.Errorf("expected cache_hit_ratio unit %%, got %q", m.Unit)
-		}
-	} else {
-		t.Error("expected cache_hit_ratio metric")
-	}
-
-	if m, ok := snap.Metrics["session_reasoning_tokens"]; ok {
-		if m.Used == nil || *m.Used != 100 {
-			t.Errorf("expected session_reasoning_tokens=100, got %v", m.Used)
-		}
-	} else {
-		t.Error("expected session_reasoning_tokens metric")
 	}
 
 	if m, ok := snap.Metrics["rate_limit_primary"]; ok {
@@ -186,20 +141,6 @@ func TestFetchWithSessionData(t *testing.T) {
 	}
 	if snap.Raw["cli_version"] != "0.98.0" {
 		t.Errorf("expected cli_version '0.98.0', got %q", snap.Raw["cli_version"])
-	}
-
-	if m, ok := snap.Metrics["context_window"]; ok {
-		if m.Limit == nil || *m.Limit != 128000 {
-			t.Errorf("expected context_window limit=128000, got %v", m.Limit)
-		}
-		if m.Used == nil || *m.Used != 2000 {
-			t.Errorf("expected context_window used=2000, got %v", m.Used)
-		}
-	} else {
-		t.Error("expected context_window metric")
-	}
-	if got := metricUsed(t, snap, "composer_context_pct"); got <= 0 {
-		t.Errorf("expected composer_context_pct > 0, got %.2f", got)
 	}
 }
 

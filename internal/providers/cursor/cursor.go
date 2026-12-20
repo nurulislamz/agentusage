@@ -49,7 +49,7 @@ func New() *Provider {
 				DocsURL: "https://www.cursor.com/",
 				Quickstart: []string{
 					"Install and run Cursor CLI so ~/.cursor exists.",
-					"Run `agentusage integrations install cursor` to connect the status line.",
+					"Sign in with `agent login` so agentusage can read your plan usage.",
 				},
 			},
 			Dashboard: dashboardWidget(),
@@ -62,11 +62,6 @@ func New() *Provider {
 func (p *Provider) WithClient(c *Client) *Provider {
 	p.client = c
 	return p
-}
-
-// DetailWidget keeps the provider's detail view focused on the generic usage and token sections.
-func (p *Provider) DetailWidget() core.DetailWidget {
-	return core.CodingToolDetailWidget(false)
 }
 
 // DefaultStatusFilePath returns the path written by the installed Cursor status-line command.
@@ -168,8 +163,8 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 			}
 
 			snap.Status = core.StatusAuth
-			snap.Message = "No Cursor status-line data yet"
-			snap.SetDiagnostic("setup", "Run `agentusage integrations install cursor`, then start cursor")
+			snap.Message = "Not signed in to Cursor"
+			snap.SetDiagnostic("setup", "Run `"+loginCommand(acct)+"`")
 			p.applyLivePlanUsage(ctx, acct, &snap)
 			if _, ok := snap.Metrics["plan_percent_used"]; ok {
 				snap.Status = core.StatusOK

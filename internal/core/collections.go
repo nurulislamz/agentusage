@@ -32,18 +32,12 @@ func SortedStringKeys[V any](values map[string]V) []string {
 	return keys
 }
 
-func SortedTimePoints(values map[string]float64) []TimePoint {
-	if len(values) == 0 {
-		return nil
-	}
-
-	keys := SortedStringKeys(values)
-	points := make([]TimePoint, 0, len(keys))
-	for _, key := range keys {
-		if strings.TrimSpace(key) == "" {
-			continue
+// FirstNonEmpty returns the first non-blank string from values (trimmed).
+func FirstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
 		}
-		points = append(points, TimePoint{Date: key, Value: values[key]})
 	}
-	return points
+	return ""
 }

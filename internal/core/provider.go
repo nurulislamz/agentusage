@@ -245,10 +245,8 @@ type UsageProvider interface {
 	// Spec defines provider-level auth/setup metadata and presentation defaults.
 	Spec() ProviderSpec
 
-	// DashboardWidget defines how provider metrics should be presented in dashboard tiles.
+	// DashboardWidget lists the quota metrics to show and their labels.
 	DashboardWidget() DashboardWidget
-	// DetailWidget defines how sections should be rendered in the details panel.
-	DetailWidget() DetailWidget
 
 	Fetch(ctx context.Context, acct AccountConfig) (UsageSnapshot, error)
 }

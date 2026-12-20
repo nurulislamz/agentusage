@@ -91,10 +91,6 @@ type skillUsageEntry struct {
 	LastUsedAt int64 `json:"lastUsedAt"`
 }
 
-func (p *Provider) DetailWidget() core.DetailWidget {
-	return core.CodingToolDetailWidget(true)
-}
-
 // usageAPIMaxStaleness bounds how old the live quota may get between polls.
 const usageAPIMaxStaleness = 60 * time.Second
 
@@ -131,14 +127,13 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		acct.Provider = p.ID()
 	}
 	snap := core.UsageSnapshot{
-		ProviderID:  p.ID(),
-		AccountID:   acct.ID,
-		Timestamp:   time.Now(),
-		Status:      core.StatusOK,
-		Metrics:     make(map[string]core.Metric),
-		Raw:         make(map[string]string),
-		Resets:      make(map[string]time.Time),
-		DailySeries: make(map[string][]core.TimePoint),
+		ProviderID: p.ID(),
+		AccountID:  acct.ID,
+		Timestamp:  time.Now(),
+		Status:     core.StatusOK,
+		Metrics:    make(map[string]core.Metric),
+		Raw:        make(map[string]string),
+		Resets:     make(map[string]time.Time),
 	}
 
 	home, _ := os.UserHomeDir()

@@ -56,53 +56,6 @@ func TestSortedCompactStrings_Cases(t *testing.T) {
 	}
 }
 
-func TestTokenUsage_SumTotalTokens_And_HasTokenData(t *testing.T) {
-	// 1. SumTotalTokens computes total
-	in := int64(100)
-	out := int64(50)
-	reasoning := int64(25)
-	cacheRead := int64(10)
-	cacheWrite := int64(5)
-
-	u := TokenUsage{
-		InputTokens:      &in,
-		OutputTokens:     &out,
-		ReasoningTokens:  &reasoning,
-		CacheReadTokens:  &cacheRead,
-		CacheWriteTokens: &cacheWrite,
-	}
-	u.SumTotalTokens()
-	if u.TotalTokens == nil || *u.TotalTokens != 190 {
-		t.Errorf("TotalTokens = %v, want 190", u.TotalTokens)
-	}
-
-	// SumTotalTokens does not overwrite existing total
-	existing := int64(999)
-	u.TotalTokens = &existing
-	u.SumTotalTokens()
-	if *u.TotalTokens != 999 {
-		t.Errorf("TotalTokens overwritten = %d, want 999", *u.TotalTokens)
-	}
-
-	// 2. HasTokenData
-	emptyUsage := TokenUsage{}
-	if emptyUsage.HasTokenData() {
-		t.Error("emptyUsage.HasTokenData() = true, want false")
-	}
-
-	cost := 0.05
-	costUsage := TokenUsage{CostUSD: &cost}
-	if !costUsage.HasTokenData() {
-		t.Error("costUsage.HasTokenData() = false, want true")
-	}
-
-	// 3. Int64Ptr
-	ptr := Int64Ptr(42)
-	if ptr == nil || *ptr != 42 {
-		t.Errorf("Int64Ptr(42) = %v", ptr)
-	}
-}
-
 func TestAccountConfig_PathsAndHints(t *testing.T) {
 	acct := AccountConfig{
 		ID:       "test-account",
@@ -234,101 +187,6 @@ func TestUsageSnapshot_NewAuthSnapshot_And_MergeAccounts(t *testing.T) {
 	}
 }
 
-func TestModelUsage_AppendModelUsage(t *testing.T) {
-	snap := UsageSnapshot{}
-	in, out := 100.0, 50.0
-	cost := 0.01
-	rec := ModelUsageRecord{
-		RawModelID:   "gpt-4o",
-		InputTokens:  &in,
-		OutputTokens: &out,
-		CostUSD:      &cost,
-	}
-
-	snap.AppendModelUsage(rec)
-	snap.AppendModelUsage(ModelUsageRecord{}) // empty RawModelID ignored
-
-	if len(snap.ModelUsage) != 1 {
-		t.Fatalf("AppendModelUsage count = %d, want 1", len(snap.ModelUsage))
-	}
-	if snap.ModelUsage[0].RawModelID != "gpt-4o" {
-		t.Errorf("AppendModelUsage = %+v", snap.ModelUsage[0])
-	}
-}
-
-func TestDashboardWidget_DetailSections_And_MissingMetrics(t *testing.T) {
-	// 1. DefaultDetailSectionOrder
-	order := DefaultDetailSectionOrder()
-	if len(order) == 0 {
-		t.Error("DefaultDetailSectionOrder returned empty")
-	}
-
-	// 2. IsKnownDetailStandardSection and DetailSectionLabel
-	for _, sec := range order {
-		if !IsKnownDetailStandardSection(sec) {
-			t.Errorf("IsKnownDetailStandardSection(%q) = false, want true", sec)
-		}
-		label := DetailSectionLabel(sec)
-		if label == "" {
-			t.Errorf("DetailSectionLabel(%q) returned empty", sec)
-		}
-	}
-	if IsKnownDetailStandardSection("unknown_section") {
-		t.Error("IsKnownDetailStandardSection(unknown) = true, want false")
-	}
-	if got := DetailSectionLabel("custom_sec"); got != "custom_sec" {
-		t.Errorf("DetailSectionLabel(custom_sec) = %q, want 'custom_sec'", got)
-	}
-
-	// 3. MissingMetrics
-	w := DashboardWidget{
-		DataSpec: WidgetDataSpec{
-			RequiredMetricKeys: []string{"rpm", "tpm", ""},
-		},
-	}
-	snap := UsageSnapshot{
-		Metrics: map[string]Metric{
-			"rpm": {Limit: Float64Ptr(100)},
-		},
-	}
-	missing := w.MissingMetrics(snap)
-	if len(missing) != 1 || missing[0] != "tpm" {
-		t.Errorf("MissingMetrics = %+v, want ['tpm']", missing)
-	}
-
-	// 4. Widget IsZero
-	wEmpty := DashboardWidget{}
-	if !wEmpty.IsZero() {
-		t.Error("wEmpty.IsZero() = false, want true")
-	}
-}
-
-func TestModelIdentity_NormalizeCanonicalModel(t *testing.T) {
-	models := []struct {
-		provider string
-		model    string
-	}{
-		{"google", "gemini-2.0-flash-exp"},
-		{"google", "gemini-1.5-pro-latest"},
-		{"anthropic", "claude-3-5-sonnet-20241022"},
-		{"anthropic", "claude-3-opus-20240229"},
-		{"deepseek", "deepseek-chat"},
-		{"deepseek", "deepseek-reasoner"},
-		{"openai", "gpt-4o-2024-08-06"},
-		{"openai", "o1-mini-2024-09-12"},
-		{"qwen", "qwen-2.5-coder-32b"},
-		{"custom", "custom-unknown-model"},
-	}
-
-	cfg := DefaultModelNormalizationConfig()
-	for _, tc := range models {
-		res := normalizeCanonicalModel(tc.provider, tc.model, cfg)
-		if res.LineageID == "" {
-			t.Errorf("normalizeCanonicalModel(%s, %s).LineageID is empty", tc.provider, tc.model)
-		}
-	}
-}
-
 func TestUsageSnapshot_MetaValue(t *testing.T) {
 	snap := UsageSnapshot{
 		Attributes:  map[string]string{"attr_key": "attr_val"},
@@ -347,17 +205,5 @@ func TestUsageSnapshot_MetaValue(t *testing.T) {
 	}
 	if got, ok := snap.MetaValue("missing_key"); ok || got != "" {
 		t.Errorf("MetaValue(missing_key) = %q, %v, want empty, false", got, ok)
-	}
-}
-
-func TestModelIdentity_KnownVendors(t *testing.T) {
-	vendors := []string{"anthropic", "openai", "google", "deepseek", "meta", "mistral"}
-	for _, v := range vendors {
-		if !isKnownVendor(v) {
-			t.Errorf("isKnownVendor(%q) = false, want true", v)
-		}
-	}
-	if isKnownVendor("unknown_vendor_xyz") {
-		t.Error("isKnownVendor(unknown) = true, want false")
 	}
 }

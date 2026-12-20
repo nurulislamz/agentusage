@@ -84,7 +84,7 @@ func TestFetchMissingStatusLineIsNonFatal(t *testing.T) {
 	if snap.Status != core.StatusAuth {
 		t.Fatalf("status = %q, want %q", snap.Status, core.StatusAuth)
 	}
-	if !strings.Contains(snap.Message, "No Cursor") {
+	if !strings.Contains(snap.Message, "Not signed in") {
 		t.Fatalf("message = %q, want setup guidance", snap.Message)
 	}
 }

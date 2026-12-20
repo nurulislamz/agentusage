@@ -59,12 +59,6 @@ func New() *Provider {
 	}
 }
 
-// DetailWidget keeps the provider's detail view focused on the generic usage
-// sections. Antigravity's API path exposes quota buckets only.
-func (p *Provider) DetailWidget() core.DetailWidget {
-	return core.DefaultDetailWidget()
-}
-
 // Fetch loads a usable OAuth token for the account, calls
 // retrieveUserQuotaSummary, and projects quota metrics into a snapshot.
 func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {

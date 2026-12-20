@@ -3,7 +3,6 @@ package openrouter
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
@@ -81,7 +80,6 @@ type keyListEntry struct {
 
 type Provider struct {
 	providerbase.Base
-	clock core.Clock
 }
 
 func New() *Provider {
@@ -102,32 +100,7 @@ func New() *Provider {
 				Quickstart: []string{"Set OPENROUTER_API_KEY to a valid OpenRouter API key."},
 			},
 			Dashboard: dashboardWidget(),
-			CreditMetrics: map[string]core.BalanceSemantics{
-				"credit_balance": core.BalanceCumulative,
-			},
 		}),
-		clock: core.SystemClock{},
-	}
-}
-
-func (p *Provider) now() time.Time {
-	if p == nil || p.clock == nil {
-		return time.Now()
-	}
-	return p.clock.Now()
-}
-
-func (p *Provider) DetailWidget() core.DetailWidget {
-	return core.DetailWidget{
-		Sections: []core.DetailSection{
-			{Name: "Usage", Order: 1, Style: core.DetailSectionStyleUsage},
-			{Name: "Models", Order: 2, Style: core.DetailSectionStyleModels},
-			{Name: "Languages", Order: 3, Style: core.DetailSectionStyleLanguages},
-			{Name: "Spending", Order: 4, Style: core.DetailSectionStyleSpending},
-			{Name: "Trends", Order: 5, Style: core.DetailSectionStyleTrends},
-			{Name: "Tokens", Order: 6, Style: core.DetailSectionStyleTokens},
-			{Name: "Activity", Order: 7, Style: core.DetailSectionStyleActivity},
-		},
 	}
 }
 

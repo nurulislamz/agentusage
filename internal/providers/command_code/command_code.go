@@ -147,26 +147,7 @@ func New() *Provider {
 				Type: core.ProviderAuthTypeAPIKey,
 			},
 			Dashboard: providerbase.DefaultDashboard(
-				providerbase.WithColorRole(core.DashboardColorRoleBlue),
 				providerbase.WithGaugePriority("five_hour_usage", "weekly_usage", "monthly_subscription", "balance"),
-				providerbase.WithGaugeMaxLines(3),
-				providerbase.WithCompactRows(
-					core.DashboardCompactRow{
-						Label:       "Subscription",
-						Keys:        []string{"monthly_subscription", "monthly_credits"},
-						MaxSegments: 2,
-					},
-					core.DashboardCompactRow{
-						Label:       "Quota",
-						Keys:        []string{"five_hour_usage", "weekly_usage"},
-						MaxSegments: 2,
-					},
-					core.DashboardCompactRow{
-						Label:       "Credits",
-						Keys:        []string{"balance", "total_cost", "total_tokens"},
-						MaxSegments: 3,
-					},
-				),
 				providerbase.WithMetricLabels(map[string]string{
 					"monthly_subscription": "Monthly Subscription",
 					"monthly_credits":      "Monthly Credits",
@@ -175,15 +156,6 @@ func New() *Provider {
 					"balance":              "Balance",
 					"total_cost":           "Period Spend",
 					"total_tokens":         "Period Tokens",
-				}),
-				providerbase.WithCompactLabels(map[string]string{
-					"monthly_subscription": "sub",
-					"monthly_credits":      "credits",
-					"five_hour_usage":      "5h",
-					"weekly_usage":         "wk",
-					"balance":              "bal",
-					"total_cost":           "cost",
-					"total_tokens":         "tok",
 				}),
 			),
 		}),

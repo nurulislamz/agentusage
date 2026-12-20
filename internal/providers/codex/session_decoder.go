@@ -17,22 +17,7 @@ type sessionEvent struct {
 
 type eventPayload struct {
 	Type       string      `json:"type"`
-	Info       *tokenInfo  `json:"info,omitempty"`
 	RateLimits *rateLimits `json:"rate_limits,omitempty"`
-}
-
-type tokenInfo struct {
-	TotalTokenUsage    tokenUsage `json:"total_token_usage"`
-	LastTokenUsage     tokenUsage `json:"last_token_usage"`
-	ModelContextWindow int        `json:"model_context_window"`
-}
-
-type tokenUsage struct {
-	InputTokens           int `json:"input_tokens"`
-	CachedInputTokens     int `json:"cached_input_tokens"`
-	OutputTokens          int `json:"output_tokens"`
-	ReasoningOutputTokens int `json:"reasoning_output_tokens"`
-	TotalTokens           int `json:"total_tokens"`
 }
 
 type sessionLine struct {

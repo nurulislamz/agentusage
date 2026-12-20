@@ -248,7 +248,6 @@ func (f *fakeCountingProvider) Describe() core.ProviderInfo {
 }
 func (f *fakeCountingProvider) Spec() core.ProviderSpec               { return core.ProviderSpec{} }
 func (f *fakeCountingProvider) DashboardWidget() core.DashboardWidget { return core.DashboardWidget{} }
-func (f *fakeCountingProvider) DetailWidget() core.DetailWidget       { return core.DetailWidget{} }
 
 func (f *fakeCountingProvider) Fetch(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
 	f.mu.Lock()

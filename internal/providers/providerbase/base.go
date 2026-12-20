@@ -5,10 +5,9 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
-// Base centralizes provider metadata and widget/detail configuration.
+// Base centralizes provider metadata and dashboard configuration.
 // Provider-specific packages embed this and implement only Fetch().
 type Base struct {
 	spec       core.ProviderSpec
@@ -59,13 +58,6 @@ func (b Base) DashboardWidget() core.DashboardWidget {
 	return cfg
 }
 
-func (b Base) DetailWidget() core.DetailWidget {
-	if len(b.spec.Detail.Sections) == 0 {
-		return core.DefaultDetailWidget()
-	}
-	return b.spec.Detail
-}
-
 type DashboardOption func(*core.DashboardWidget)
 
 func DefaultDashboard(options ...DashboardOption) core.DashboardWidget {
@@ -78,52 +70,9 @@ func DefaultDashboard(options ...DashboardOption) core.DashboardWidget {
 	return cfg
 }
 
-func WithColorRole(role core.DashboardColorRole) DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		cfg.ColorRole = role
-	}
-}
-
-// WithQuotaOnly hides the usage breakdown sections.
-func WithQuotaOnly() DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		cfg.QuotaOnly = true
-	}
-}
-
 func WithGaugePriority(keys ...string) DashboardOption {
 	return func(cfg *core.DashboardWidget) {
 		cfg.GaugePriority = keys
-	}
-}
-
-func WithGaugeMaxLines(n int) DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		cfg.GaugeMaxLines = n
-	}
-}
-
-func WithCompactRows(rows ...core.DashboardCompactRow) DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		cfg.CompactRows = rows
-	}
-}
-
-func WithHideMetricPrefixes(prefixes ...string) DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		cfg.HideMetricPrefixes = append(cfg.HideMetricPrefixes, prefixes...)
-	}
-}
-
-func WithHideMetricKeys(keys ...string) DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		cfg.HideMetricKeys = append(cfg.HideMetricKeys, keys...)
-	}
-}
-
-func WithSectionOrder(sections ...core.DashboardStandardSection) DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		cfg.StandardSectionOrder = sections
 	}
 }
 
@@ -133,43 +82,4 @@ func WithMetricLabels(labels map[string]string) DashboardOption {
 			cfg.MetricLabelOverrides[k] = v
 		}
 	}
-}
-
-func WithCompactLabels(labels map[string]string) DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		for k, v := range labels {
-			cfg.CompactMetricLabelOverrides[k] = v
-		}
-	}
-}
-
-func WithRawGroups(groups ...core.DashboardRawGroup) DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		cfg.RawGroups = append(cfg.RawGroups, groups...)
-	}
-}
-
-func WithSuppressZeroMetricKeys(keys ...string) DashboardOption {
-	return func(cfg *core.DashboardWidget) {
-		cfg.SuppressZeroMetricKeys = keys
-	}
-}
-
-// CodingToolDashboard returns a DashboardWidget pre-configured for coding-tool
-// providers (Cursor, Claude Code, Codex, Copilot, Gemini CLI). It enables client
-// composition panel and applies standard hidden prefixes and section ordering.
-func CodingToolDashboard(options ...DashboardOption) core.DashboardWidget {
-	cfg := core.DefaultDashboardWidget()
-
-	cfg.ShowClientComposition = true
-	cfg.ClientCompositionHeading = "Clients"
-	cfg.StandardSectionOrder = shared.CodingToolSectionOrder()
-	cfg.HideMetricPrefixes = append(cfg.HideMetricPrefixes, shared.CodingToolHidePrefixes()...)
-
-	for _, opt := range options {
-		if opt != nil {
-			opt(&cfg)
-		}
-	}
-	return cfg
 }

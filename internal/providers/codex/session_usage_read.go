@@ -34,40 +34,6 @@ func (p *Provider) readLatestSession(sessionsDir string, snap *core.UsageSnapsho
 		return fmt.Errorf("no token_count events in latest session")
 	}
 
-	if lastPayload.Info != nil {
-		info := lastPayload.Info
-		total := info.TotalTokenUsage
-
-		inputTokens := float64(total.InputTokens)
-		snap.Metrics["session_input_tokens"] = core.Metric{Used: &inputTokens, Unit: "tokens", Window: "session"}
-
-		outputTokens := float64(total.OutputTokens)
-		snap.Metrics["session_output_tokens"] = core.Metric{Used: &outputTokens, Unit: "tokens", Window: "session"}
-
-		cachedTokens := float64(total.CachedInputTokens)
-		snap.Metrics["session_cached_tokens"] = core.Metric{Used: &cachedTokens, Unit: "tokens", Window: "session"}
-
-		// Codex reports input and cached-input as disjoint prompt buckets, so
-		// the hit ratio is cached / (input + cached). No separate cache-write.
-		if m, ok := core.CacheHitRatioMetric(inputTokens, cachedTokens, 0, "session"); ok {
-			snap.Metrics["cache_hit_ratio"] = m
-		}
-
-		if total.ReasoningOutputTokens > 0 {
-			reasoning := float64(total.ReasoningOutputTokens)
-			snap.Metrics["session_reasoning_tokens"] = core.Metric{Used: &reasoning, Unit: "tokens", Window: "session"}
-		}
-
-		totalTokens := float64(total.TotalTokens)
-		snap.Metrics["session_total_tokens"] = core.Metric{Used: &totalTokens, Unit: "tokens", Window: "session"}
-
-		if info.ModelContextWindow > 0 {
-			ctxWindow := float64(info.ModelContextWindow)
-			ctxUsed := float64(total.InputTokens)
-			snap.Metrics["context_window"] = core.Metric{Limit: &ctxWindow, Used: &ctxUsed, Unit: "tokens"}
-		}
-	}
-
 	if lastPayload.RateLimits != nil {
 		rl := lastPayload.RateLimits
 		rateLimitSet := false

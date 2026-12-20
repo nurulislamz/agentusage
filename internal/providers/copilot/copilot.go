@@ -82,10 +82,6 @@ func New() *Provider {
 	}
 }
 
-func (p *Provider) DetailWidget() core.DetailWidget {
-	return core.CodingToolDetailWidget(true)
-}
-
 type ghUser struct {
 	Login string `json:"login"`
 	Name  string `json:"name"`
@@ -223,13 +219,12 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	}
 
 	snap := core.UsageSnapshot{
-		ProviderID:  p.ID(),
-		AccountID:   acct.ID,
-		Timestamp:   time.Now(),
-		Metrics:     make(map[string]core.Metric),
-		Resets:      make(map[string]time.Time),
-		Raw:         make(map[string]string),
-		DailySeries: make(map[string][]core.TimePoint),
+		ProviderID: p.ID(),
+		AccountID:  acct.ID,
+		Timestamp:  time.Now(),
+		Metrics:    make(map[string]core.Metric),
+		Resets:     make(map[string]time.Time),
+		Raw:        make(map[string]string),
 	}
 
 	version, versionSource, err := p.detectAndCacheVersion(ctx, ghBinary, copilotBinary)

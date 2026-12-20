@@ -39,24 +39,17 @@ func (m Metric) Percent() float64 {
 	return -1
 }
 
-type TimePoint struct {
-	Date  string  `json:"date"`  // "2025-01-15"
-	Value float64 `json:"value"` // metric value at that date
-}
-
 type UsageSnapshot struct {
-	ProviderID  string                 `json:"provider_id"`
-	AccountID   string                 `json:"account_id"`
-	Timestamp   time.Time              `json:"timestamp"`
-	Status      Status                 `json:"status"`
-	Metrics     map[string]Metric      `json:"metrics"`                // keys like "rpm", "tpm", "rpd"
-	Resets      map[string]time.Time   `json:"resets,omitempty"`       // e.g. "rpm_reset"
-	Attributes  map[string]string      `json:"attributes,omitempty"`   // normalized provider/account metadata
-	Diagnostics map[string]string      `json:"diagnostics,omitempty"`  // non-fatal errors, warnings, probe/debug notes
-	Raw         map[string]string      `json:"raw,omitempty"`          // provider metadata/debug bag (not for primary quota analytics)
-	ModelUsage  []ModelUsageRecord     `json:"model_usage,omitempty"`  // per-model usage rows with canonical IDs
-	DailySeries map[string][]TimePoint `json:"daily_series,omitempty"` // time-indexed data (e.g. "messages", "cost", "tokens_<model>")
-	Message     string                 `json:"message,omitempty"`      // human-readable summary
+	ProviderID  string               `json:"provider_id"`
+	AccountID   string               `json:"account_id"`
+	Timestamp   time.Time            `json:"timestamp"`
+	Status      Status               `json:"status"`
+	Metrics     map[string]Metric    `json:"metrics"`               // keys like "rpm", "tpm", "rpd"
+	Resets      map[string]time.Time `json:"resets,omitempty"`      // e.g. "rpm_reset"
+	Attributes  map[string]string    `json:"attributes,omitempty"`  // normalized provider/account metadata
+	Diagnostics map[string]string    `json:"diagnostics,omitempty"` // non-fatal errors, warnings, probe/debug notes
+	Raw         map[string]string    `json:"raw,omitempty"`         // provider metadata/debug bag (not for primary quota analytics)
+	Message     string               `json:"message,omitempty"`     // human-readable summary
 }
 
 // DiagnosticQuotaAsOf is the Diagnostics key a provider sets (RFC 3339) when
@@ -150,30 +143,6 @@ func (s UsageSnapshot) DeepClone() UsageSnapshot {
 	clone.Diagnostics = maps.Clone(s.Diagnostics)
 	clone.Raw = maps.Clone(s.Raw)
 
-	if s.ModelUsage != nil {
-		clone.ModelUsage = make([]ModelUsageRecord, len(s.ModelUsage))
-		for i, rec := range s.ModelUsage {
-			clone.ModelUsage[i] = rec
-			clone.ModelUsage[i].Dimensions = maps.Clone(rec.Dimensions)
-			clone.ModelUsage[i].InputTokens = cloneFloat64Ptr(rec.InputTokens)
-			clone.ModelUsage[i].OutputTokens = cloneFloat64Ptr(rec.OutputTokens)
-			clone.ModelUsage[i].CachedTokens = cloneFloat64Ptr(rec.CachedTokens)
-			clone.ModelUsage[i].ReasoningTokens = cloneFloat64Ptr(rec.ReasoningTokens)
-			clone.ModelUsage[i].TotalTokens = cloneFloat64Ptr(rec.TotalTokens)
-			clone.ModelUsage[i].CostUSD = cloneFloat64Ptr(rec.CostUSD)
-			clone.ModelUsage[i].Requests = cloneFloat64Ptr(rec.Requests)
-		}
-	}
-
-	if s.DailySeries != nil {
-		clone.DailySeries = make(map[string][]TimePoint, len(s.DailySeries))
-		for k, pts := range s.DailySeries {
-			cp := make([]TimePoint, len(pts))
-			copy(cp, pts)
-			clone.DailySeries[k] = cp
-		}
-	}
-
 	return clone
 }
 
@@ -231,4 +200,8 @@ func (s UsageSnapshot) WorstPercent() float64 {
 		return -1
 	}
 	return worst
+}
+
+func Float64Ptr(v float64) *float64 {
+	return &v
 }

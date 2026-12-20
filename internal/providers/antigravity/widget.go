@@ -7,8 +7,6 @@ import (
 
 func dashboardWidget() core.DashboardWidget {
 	return providerbase.DefaultDashboard(
-		providerbase.WithColorRole(core.DashboardColorRoleMauve),
-		providerbase.WithGaugeMaxLines(4),
 		providerbase.WithGaugePriority(
 			"quota_gemini_5h",
 			"quota_gemini_weekly",
@@ -21,24 +19,6 @@ func dashboardWidget() core.DashboardWidget {
 			"quota_opus_sonnet",
 			"quota_gemini_flash",
 			"quota_gemini_pro",
-		),
-		providerbase.WithCompactRows(
-			core.DashboardCompactRow{
-				Label:       "Gemini",
-				Keys:        []string{"quota_gemini_5h", "quota_gemini_weekly", "quota_gemini_flash", "quota_gemini_pro", "quota_gemini"},
-				MaxSegments: 3,
-			},
-			core.DashboardCompactRow{
-				Label:       "Claude/Opus",
-				Keys:        []string{"quota_claude_5h", "quota_claude_weekly", "quota_3p_5h", "quota_3p_weekly", "quota_opus_sonnet_5h", "quota_opus_sonnet_weekly", "quota_claude", "quota_3p", "quota_opus_sonnet"},
-				MaxSegments: 3,
-			},
-		),
-		providerbase.WithSectionOrder(
-			core.DashboardSectionHeader,
-			core.DashboardSectionTopUsageProgress,
-			core.DashboardSectionModelBurn,
-			core.DashboardSectionOtherData,
 		),
 		providerbase.WithMetricLabels(map[string]string{
 			"quota_gemini_5h":          "Gemini (5h Limit)",
@@ -56,23 +36,6 @@ func dashboardWidget() core.DashboardWidget {
 			"quota_claude":             "Claude Quota",
 			"quota_opus_sonnet":        "Opus/Sonnet Quota",
 			"quota":                    "Overall Quota",
-		}),
-		providerbase.WithCompactLabels(map[string]string{
-			"quota_gemini_5h":          "5h",
-			"quota_gemini_weekly":      "wk",
-			"quota_gemini":             "gemini",
-			"quota_gemini_flash":       "flash",
-			"quota_gemini_pro":         "pro",
-			"quota_claude_5h":          "5h",
-			"quota_claude_weekly":      "wk",
-			"quota_3p_5h":              "5h",
-			"quota_3p_weekly":          "wk",
-			"quota_3p":                 "3p",
-			"quota_opus_sonnet_5h":     "5h",
-			"quota_opus_sonnet_weekly": "wk",
-			"quota_claude":             "claude",
-			"quota_opus_sonnet":        "opus",
-			"quota":                    "all",
 		}),
 	)
 }

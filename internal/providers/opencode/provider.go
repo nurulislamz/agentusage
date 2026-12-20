@@ -86,25 +86,7 @@ func New() *Provider {
 				},
 			},
 			Dashboard: providerbase.DefaultDashboard(
-				providerbase.WithColorRole(core.DashboardColorRoleBlue),
 				providerbase.WithGaugePriority("rolling_usage", "weekly_usage", "monthly_usage_pct", "console_balance", "monthly_limit"),
-				// OpenCode Zen quota has three meaningful usage-window
-				// percentages (5h / 7d / ~30d monthly) — the default cap of 2
-				// gauge lines would always bump the monthly figure in favor
-				// of the two shorter windows.
-				providerbase.WithGaugeMaxLines(3),
-				providerbase.WithCompactRows(
-					core.DashboardCompactRow{
-						Label:       "Quota",
-						Keys:        []string{"rolling_usage", "weekly_usage", "monthly_usage_pct"},
-						MaxSegments: 3,
-					},
-					core.DashboardCompactRow{
-						Label:       "Credits",
-						Keys:        []string{"console_balance", "monthly_usage", "monthly_limit"},
-						MaxSegments: 3,
-					},
-				),
 				providerbase.WithMetricLabels(map[string]string{
 					"rolling_usage":     "5h Usage",
 					"weekly_usage":      "Weekly",
@@ -114,14 +96,6 @@ func New() *Provider {
 					"monthly_limit":     "Month Limit",
 					"reload_amount":     "Reload",
 					"reload_trigger":    "Reload At",
-				}),
-				providerbase.WithCompactLabels(map[string]string{
-					"rolling_usage":     "5h",
-					"weekly_usage":      "wk",
-					"monthly_usage_pct": "mo",
-					"console_balance":   "bal",
-					"monthly_usage":     "mo$",
-					"monthly_limit":     "cap",
 				}),
 			),
 		}),

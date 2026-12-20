@@ -195,10 +195,6 @@ type usageApplySummary struct {
 	limitMetricsApplied int
 }
 
-func (p *Provider) DetailWidget() core.DetailWidget {
-	return core.CodingToolDetailWidget(true)
-}
-
 // HasChanged reports whether the Codex sessions directory or config files have
 // been modified since the given time.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
@@ -239,14 +235,13 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 
 func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
 	snap := core.UsageSnapshot{
-		ProviderID:  p.ID(),
-		AccountID:   acct.ID,
-		Timestamp:   time.Now(),
-		Status:      core.StatusOK,
-		Metrics:     make(map[string]core.Metric),
-		Resets:      make(map[string]time.Time),
-		Raw:         make(map[string]string),
-		DailySeries: make(map[string][]core.TimePoint),
+		ProviderID: p.ID(),
+		AccountID:  acct.ID,
+		Timestamp:  time.Now(),
+		Status:     core.StatusOK,
+		Metrics:    make(map[string]core.Metric),
+		Resets:     make(map[string]time.Time),
+		Raw:        make(map[string]string),
 	}
 
 	configDir := acct.Hint("config_dir", "")
@@ -390,23 +385,6 @@ func (p *Provider) applyCursorCompatibilityMetrics(snap *core.UsageSnapshot) {
 		}
 	}
 
-	if _, ok := snap.Metrics["composer_context_pct"]; !ok {
-		if metric, ok := snap.Metrics["context_window"]; ok && metric.Used != nil && metric.Limit != nil && *metric.Limit > 0 {
-			pct := *metric.Used / *metric.Limit * 100
-			if pct < 0 {
-				pct = 0
-			}
-			if pct > 100 {
-				pct = 100
-			}
-			snap.Metrics["composer_context_pct"] = core.Metric{
-				Used:   &pct,
-				Unit:   "%",
-				Window: metric.Window,
-			}
-		}
-	}
-
 	if _, ok := snap.Metrics["credit_balance"]; !ok {
 		if balance, ok := parseCurrencyValue(snap.Raw["credit_balance"]); ok {
 			snap.Metrics["credit_balance"] = core.Metric{
@@ -417,8 +395,6 @@ func (p *Provider) applyCursorCompatibilityMetrics(snap *core.UsageSnapshot) {
 		}
 	}
 
-	aliasMetricIfMissing(snap, "total_ai_requests", "composer_requests")
-	aliasMetricIfMissing(snap, "requests_today", "today_composer_requests")
 }
 
 func aliasMetricIfMissing(snap *core.UsageSnapshot, source, target string) {

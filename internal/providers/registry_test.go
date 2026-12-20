@@ -2,8 +2,6 @@ package providers
 
 import (
 	"testing"
-
-	"github.com/nurulislamz/agentusage/internal/core"
 )
 
 func TestAllProviders_ContainsOpenCode(t *testing.T) {
@@ -35,23 +33,6 @@ func TestAllProviders_HaveUniqueAndConsistentIDs(t *testing.T) {
 		spec := p.Spec()
 		if spec.ID != "" && spec.ID != id {
 			t.Fatalf("provider %q spec.ID = %q, want %q", id, spec.ID, id)
-		}
-	}
-}
-
-func TestAllProviders_DashboardSectionsAreKnownAndUnique(t *testing.T) {
-	for _, p := range AllProviders() {
-		id := p.ID()
-		sections := p.DashboardWidget().EffectiveStandardSectionOrder()
-		seen := make(map[core.DashboardStandardSection]bool, len(sections))
-		for _, section := range sections {
-			if !core.IsKnownDashboardStandardSection(section) {
-				t.Fatalf("provider %q has unknown dashboard section %q", id, section)
-			}
-			if seen[section] {
-				t.Fatalf("provider %q has duplicate dashboard section %q", id, section)
-			}
-			seen[section] = true
 		}
 	}
 }

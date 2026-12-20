@@ -84,9 +84,6 @@ func TestUsageSnapshotDeepClone(t *testing.T) {
 		Attributes:  map[string]string{"plan": "pro"},
 		Diagnostics: map[string]string{"note": "ok"},
 		Raw:         map[string]string{"debug": "info"},
-		DailySeries: map[string][]TimePoint{
-			"cost": {{Date: "2025-01-01", Value: 1.5}},
-		},
 	}
 
 	clone := original.DeepClone()
@@ -97,8 +94,6 @@ func TestUsageSnapshotDeepClone(t *testing.T) {
 	clone.Attributes["plan"] = "free"
 	clone.Diagnostics["note"] = "changed"
 	clone.Raw["debug"] = "mutated"
-	clone.DailySeries["cost"][0].Value = 999
-	clone.DailySeries["new_series"] = []TimePoint{{Date: "2025-02-01", Value: 2}}
 
 	// Verify original is unchanged
 	if len(original.Metrics) != 2 {
@@ -118,12 +113,6 @@ func TestUsageSnapshotDeepClone(t *testing.T) {
 	}
 	if original.Raw["debug"] != "info" {
 		t.Fatalf("original debug = %q, want info", original.Raw["debug"])
-	}
-	if original.DailySeries["cost"][0].Value != 1.5 {
-		t.Fatalf("original cost series = %v, want 1.5", original.DailySeries["cost"][0].Value)
-	}
-	if _, ok := original.DailySeries["new_series"]; ok {
-		t.Fatal("original should not have new_series")
 	}
 }
 

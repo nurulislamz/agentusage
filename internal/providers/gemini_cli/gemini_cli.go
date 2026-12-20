@@ -64,10 +64,6 @@ func New() *Provider {
 	}
 }
 
-func (p *Provider) DetailWidget() core.DetailWidget {
-	return core.CodingToolDetailWidget(true)
-}
-
 type oauthCreds struct {
 	AccessToken  string `json:"access_token"`
 	Scope        string `json:"scope"`
@@ -206,14 +202,13 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 
 func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
 	snap := core.UsageSnapshot{
-		ProviderID:  p.ID(),
-		AccountID:   acct.ID,
-		Timestamp:   time.Now(),
-		Status:      core.StatusOK,
-		Metrics:     make(map[string]core.Metric),
-		Resets:      make(map[string]time.Time),
-		Raw:         make(map[string]string),
-		DailySeries: make(map[string][]core.TimePoint),
+		ProviderID: p.ID(),
+		AccountID:  acct.ID,
+		Timestamp:  time.Now(),
+		Status:     core.StatusOK,
+		Metrics:    make(map[string]core.Metric),
+		Resets:     make(map[string]time.Time),
+		Raw:        make(map[string]string),
 	}
 
 	configDir := acct.Hint("config_dir", "")

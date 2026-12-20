@@ -20,7 +20,6 @@ func (p ctxIgnoringProvider) Spec() core.ProviderSpec     { return core.Provider
 func (p ctxIgnoringProvider) DashboardWidget() core.DashboardWidget {
 	return core.DashboardWidget{}
 }
-func (p ctxIgnoringProvider) DetailWidget() core.DetailWidget { return core.DetailWidget{} }
 
 func (p ctxIgnoringProvider) Fetch(_ context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
 	time.Sleep(p.wait)
@@ -37,7 +36,6 @@ func (p fastProvider) Spec() core.ProviderSpec     { return core.ProviderSpec{} 
 func (p fastProvider) DashboardWidget() core.DashboardWidget {
 	return core.DashboardWidget{}
 }
-func (p fastProvider) DetailWidget() core.DetailWidget { return core.DetailWidget{} }
 
 func (p fastProvider) Fetch(_ context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
 	snap := core.NewUsageSnapshot(acct.Provider, acct.ID)

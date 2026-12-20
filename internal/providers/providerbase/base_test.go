@@ -29,54 +29,6 @@ func TestNew_AppliesAPIKeyAuthDefaults(t *testing.T) {
 	if got := spec.Auth.APIKeyEnv; got != "SAMPLE_API_KEY" {
 		t.Fatalf("spec auth APIKeyEnv = %q, want %q", got, "SAMPLE_API_KEY")
 	}
-	// DashboardWidget should NOT have auth fields copied into it.
-	if got := base.DashboardWidget().APIKeyEnv; got != "" {
-		t.Fatalf("dashboard APIKeyEnv = %q, want empty (auth data should not be copied)", got)
-	}
-	if got := base.DashboardWidget().DefaultAccountID; got != "" {
-		t.Fatalf("dashboard DefaultAccountID = %q, want empty (auth data should not be copied)", got)
-	}
-	if len(base.DetailWidget().Sections) == 0 {
-		t.Fatal("detail sections should have default sections")
-	}
-}
-
-func TestNew_AuthMetadataInSpecNotWidget(t *testing.T) {
-	base := New(core.ProviderSpec{
-		ID: "sample",
-		Info: core.ProviderInfo{
-			Name: "Sample",
-		},
-		Auth: core.ProviderAuthSpec{
-			Type:             core.ProviderAuthTypeAPIKey,
-			APIKeyEnv:        "SAMPLE_API_KEY",
-			DefaultAccountID: "sample-auth",
-		},
-		Dashboard: core.DashboardWidget{
-			// Legacy fields still exist on the struct but should not be
-			// the source of truth. TUI reads from Spec().Auth instead.
-			APIKeyEnv:        "CUSTOM_API_KEY",
-			DefaultAccountID: "sample-widget",
-		},
-		Detail: core.DefaultDetailWidget(),
-	})
-
-	spec := base.Spec()
-	// The canonical source for auth metadata is Spec().Auth.
-	if got := spec.Auth.APIKeyEnv; got != "SAMPLE_API_KEY" {
-		t.Fatalf("spec auth APIKeyEnv = %q, want %q", got, "SAMPLE_API_KEY")
-	}
-	if got := spec.Auth.DefaultAccountID; got != "sample-auth" {
-		t.Fatalf("spec auth DefaultAccountID = %q, want %q", got, "sample-auth")
-	}
-	// DashboardWidget preserves whatever was set explicitly on spec.Dashboard
-	// (no copy logic from Auth), but TUI code should not read auth from here.
-	if got := base.DashboardWidget().APIKeyEnv; got != "CUSTOM_API_KEY" {
-		t.Fatalf("dashboard APIKeyEnv = %q, want %q (explicit value preserved)", got, "CUSTOM_API_KEY")
-	}
-	if spec.Dashboard.APIKeyEnv != "CUSTOM_API_KEY" {
-		t.Fatalf("spec dashboard APIKeyEnv = %q, want %q", spec.Dashboard.APIKeyEnv, "CUSTOM_API_KEY")
-	}
 }
 
 func TestNew_DefaultsAndNormalization(t *testing.T) {
@@ -169,122 +121,6 @@ func TestBase_Client(t *testing.T) {
 	}
 }
 
-func TestBase_Widgets(t *testing.T) {
-	// Default zero dashboard fallback
-	bDefault := New(core.ProviderSpec{ID: "test"})
-	dash := bDefault.DashboardWidget()
-	if dash.IsZero() {
-		t.Error("DashboardWidget() on zero spec should return DefaultDashboardWidget(), but got zero widget")
-	}
-
-	// Custom dashboard preserved
-	customDash := core.DashboardWidget{
-		ShowClientComposition: true,
-		ColorRole:             core.DashboardColorRoleTeal,
-	}
-	bCustomDash := New(core.ProviderSpec{
-		ID:        "test",
-		Dashboard: customDash,
-	})
-	if !bCustomDash.DashboardWidget().ShowClientComposition {
-		t.Error("expected custom DashboardWidget to preserve ShowClientComposition = true")
-	}
-
-	// Default detail fallback when sections empty
-	detail := bDefault.DetailWidget()
-	if len(detail.Sections) == 0 {
-		t.Error("DetailWidget() should return DefaultDetailWidget() when sections empty")
-	}
-
-	// Custom detail preserved
-	customDetail := core.DetailWidget{
-		Sections: []core.DetailSection{
-			{Name: "Custom Section", Order: 1, Style: core.DetailSectionStyleUsage},
-		},
-	}
-	bCustomDetail := New(core.ProviderSpec{
-		ID:     "test",
-		Detail: customDetail,
-	})
-	if len(bCustomDetail.DetailWidget().Sections) != 1 || bCustomDetail.DetailWidget().Sections[0].Name != "Custom Section" {
-		t.Errorf("DetailWidget() did not preserve custom sections: %+v", bCustomDetail.DetailWidget().Sections)
-	}
-}
-
-func TestDashboardOptions_AllMutators(t *testing.T) {
-	labels := map[string]string{"cost": "Estimated Cost", "tokens": "Total Tokens"}
-	compactLabels := map[string]string{"cost": "$", "tokens": "tok"}
-	rawGroup := core.DashboardRawGroup{Label: "Raw Dump", Keys: []string{"raw1", "raw2"}}
-	compactRow := core.DashboardCompactRow{Label: "Status", Keys: []string{"stat"}}
-
-	dash := DefaultDashboard(
-		nil, // Nil safety check
-		WithColorRole(core.DashboardColorRoleLavender),
-		WithGaugePriority("quota_weekly", "quota_5h"),
-		WithGaugeMaxLines(4),
-		WithCompactRows(compactRow),
-		WithHideMetricPrefixes("debug_", "internal_"),
-		WithHideMetricKeys("hidden_key"),
-		WithSectionOrder(core.DashboardSectionHeader, core.DashboardSectionModelBurn),
-		WithMetricLabels(labels),
-		WithCompactLabels(compactLabels),
-		WithRawGroups(rawGroup),
-		WithSuppressZeroMetricKeys("zero_metric"),
-	)
-
-	if dash.ColorRole != core.DashboardColorRoleLavender {
-		t.Errorf("ColorRole = %v, want %v", dash.ColorRole, core.DashboardColorRoleLavender)
-	}
-	if len(dash.GaugePriority) != 2 || dash.GaugePriority[0] != "quota_weekly" {
-		t.Errorf("GaugePriority = %v, want [quota_weekly quota_5h]", dash.GaugePriority)
-	}
-	if dash.GaugeMaxLines != 4 {
-		t.Errorf("GaugeMaxLines = %d, want 4", dash.GaugeMaxLines)
-	}
-	if len(dash.CompactRows) != 1 || dash.CompactRows[0].Label != "Status" {
-		t.Errorf("CompactRows = %v, want 1 entry with Label Status", dash.CompactRows)
-	}
-	if len(dash.HideMetricPrefixes) != 2 || dash.HideMetricPrefixes[0] != "debug_" {
-		t.Errorf("HideMetricPrefixes = %v", dash.HideMetricPrefixes)
-	}
-	if len(dash.HideMetricKeys) != 1 || dash.HideMetricKeys[0] != "hidden_key" {
-		t.Errorf("HideMetricKeys = %v", dash.HideMetricKeys)
-	}
-	if len(dash.StandardSectionOrder) != 2 || dash.StandardSectionOrder[0] != core.DashboardSectionHeader {
-		t.Errorf("StandardSectionOrder = %v", dash.StandardSectionOrder)
-	}
-	if dash.MetricLabelOverrides["cost"] != "Estimated Cost" || dash.MetricLabelOverrides["tokens"] != "Total Tokens" {
-		t.Errorf("MetricLabelOverrides = %v", dash.MetricLabelOverrides)
-	}
-	if dash.CompactMetricLabelOverrides["cost"] != "$" || dash.CompactMetricLabelOverrides["tokens"] != "tok" {
-		t.Errorf("CompactMetricLabelOverrides = %v", dash.CompactMetricLabelOverrides)
-	}
-	if len(dash.RawGroups) == 0 || dash.RawGroups[len(dash.RawGroups)-1].Label != "Raw Dump" {
-		t.Errorf("RawGroups = %v, want last entry with Label 'Raw Dump'", dash.RawGroups)
-	}
-	if len(dash.SuppressZeroMetricKeys) != 1 || dash.SuppressZeroMetricKeys[0] != "zero_metric" {
-		t.Errorf("SuppressZeroMetricKeys = %v", dash.SuppressZeroMetricKeys)
-	}
-}
-
-func TestCodingToolDashboard_DefaultsAndOptions(t *testing.T) {
-	// Base CodingToolDashboard
-	cd := CodingToolDashboard(
-		nil, // Nil safety check
-		WithColorRole(core.DashboardColorRoleGreen),
-	)
-
-	if !cd.ShowClientComposition {
-		t.Error("expected ShowClientComposition = true")
-	}
-	if cd.ClientCompositionHeading != "Clients" {
-		t.Errorf("ClientCompositionHeading = %q, want 'Clients'", cd.ClientCompositionHeading)
-	}
-	if cd.ColorRole != core.DashboardColorRoleGreen {
-		t.Errorf("ColorRole = %v, want Green from option", cd.ColorRole)
-	}
-}
-
 func TestBase_Concurrency(t *testing.T) {
 	b := New(core.ProviderSpec{
 		ID: "concurrent-prov",
@@ -292,8 +128,7 @@ func TestBase_Concurrency(t *testing.T) {
 			Name:   "Concurrent",
 			DocURL: "https://example.com",
 		},
-		Dashboard: DefaultDashboard(WithColorRole(core.DashboardColorRoleBlue)),
-		Detail:    core.DefaultDetailWidget(),
+		Dashboard: DefaultDashboard(WithGaugePriority("quota")),
 	})
 
 	done := make(chan bool)
@@ -304,12 +139,30 @@ func TestBase_Concurrency(t *testing.T) {
 			_ = b.Spec()
 			_ = b.Client()
 			_ = b.DashboardWidget()
-			_ = b.DetailWidget()
 			done <- true
 		}()
 	}
 
 	for i := 0; i < 10; i++ {
 		<-done
+	}
+}
+
+func TestBase_DashboardWidget(t *testing.T) {
+	if New(core.ProviderSpec{ID: "test"}).DashboardWidget().IsZero() {
+		t.Error("an unset widget should fall back to the default")
+	}
+
+	custom := DefaultDashboard(
+		nil, // ignored
+		WithGaugePriority("quota_weekly", "quota_5h"),
+		WithMetricLabels(map[string]string{"quota_5h": "5h"}),
+	)
+	got := New(core.ProviderSpec{ID: "test", Dashboard: custom}).DashboardWidget()
+	if len(got.GaugePriority) != 2 || got.GaugePriority[0] != "quota_weekly" {
+		t.Errorf("GaugePriority = %v", got.GaugePriority)
+	}
+	if got.MetricLabelOverrides["quota_5h"] != "5h" {
+		t.Errorf("MetricLabelOverrides = %v", got.MetricLabelOverrides)
 	}
 }

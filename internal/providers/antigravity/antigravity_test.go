@@ -32,17 +32,8 @@ func TestProvider_MetadataAndWidgets(t *testing.T) {
 		t.Error("expected non-empty quickstart")
 	}
 
-	detail := p.DetailWidget()
-	if len(detail.Sections) == 0 {
-		t.Error("expected non-empty detail sections")
-	}
-
-	widget := dashboardWidget()
-	if widget.ColorRole != core.DashboardColorRoleMauve {
-		t.Errorf("ColorRole = %q, want %q", widget.ColorRole, core.DashboardColorRoleMauve)
-	}
-	if len(widget.CompactRows) != 2 {
-		t.Errorf("CompactRows len = %d, want 2", len(widget.CompactRows))
+	if len(dashboardWidget().GaugePriority) == 0 {
+		t.Error("expected quota gauges")
 	}
 }
 

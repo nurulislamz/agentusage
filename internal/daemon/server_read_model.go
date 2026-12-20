@@ -22,8 +22,3 @@ func (s *Service) computeReadModel(req ReadModelRequest) map[string]core.UsageSn
 	}
 	return templates
 }
-
-func (s *Service) serviceContext(fallback interface{ Done() <-chan struct{} }) interface{ Done() <-chan struct{} } {
-	_ = fallback
-	return s.ctx
-}
