@@ -34,8 +34,8 @@ func TestBuildGaugeRemainingAndUsedModes(t *testing.T) {
 	if used.Caption != "38% used" || used.Percent != 38 {
 		t.Errorf("used gauge = %+v", used)
 	}
-	if a.Badge != "OK" || !strings.Contains(a.Summary, "62% left") {
-		t.Errorf("badge/summary = %q / %q", a.Badge, a.Summary)
+	if a.Badge != "OK" || a.Error != "" {
+		t.Errorf("badge/error = %q / %q", a.Badge, a.Error)
 	}
 }
 
@@ -45,34 +45,6 @@ func TestBuildGaugeToneFollowsThresholds(t *testing.T) {
 	g := Build(s, Options{Now: now}).Gauges[0]
 	if g.Tone != ToneCrit {
 		t.Errorf("3%% left tone = %q, want crit", g.Tone)
-	}
-}
-
-func TestBuildSpendingSectionAndHideCosts(t *testing.T) {
-	s := claudeSnap()
-	s.ProviderID = "codex" // Claude shows no breakdown sections
-	a := Build(s, Options{Now: now})
-	if !hasSection(a, "Spending") {
-		t.Fatalf("missing Spending section: %+v", a.Sections)
-	}
-	hidden := Build(s, Options{Now: now, hideCostsGlobal: boolPtr(true)})
-	if hasSection(hidden, "Spending") {
-		t.Errorf("Spending shown with costs hidden")
-	}
-}
-
-func TestClaudeShowsQuotaWithoutBreakdowns(t *testing.T) {
-	s := claudeSnap()
-	s.Metrics["tool_bash"] = core.Metric{Used: core.Float64Ptr(5), Unit: "calls"}
-	s.Metrics["total_prompts"] = core.Metric{Used: core.Float64Ptr(9), Unit: "prompts"}
-	a := Build(s, Options{Now: now})
-	if len(a.Gauges) == 0 {
-		t.Error("quota gauges missing")
-	}
-	for _, sec := range a.Sections {
-		if sec.Title != "Resets" {
-			t.Errorf("unexpected section %q", sec.Title)
-		}
 	}
 }
 
@@ -102,26 +74,14 @@ func TestOrderByProvider(t *testing.T) {
 
 func TestFormatHelpers(t *testing.T) {
 	cases := map[string]string{
-		formatTokens(606_800):                        "606.8k tok",
 		formatDuration(9*24*time.Hour + 4*time.Hour): "9d 4h",
 		formatDuration(64 * time.Minute):             "1h 4m",
-		titleName("lang_css"):                        "Lang CSS",
-		titleName("claude_code_cli"):                 "Claude Code CLI",
 	}
 	for got, want := range cases {
 		if got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
 	}
-}
-
-func hasSection(a Account, title string) bool {
-	for _, s := range a.Sections {
-		if s.Title == title {
-			return true
-		}
-	}
-	return false
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -148,5 +108,35 @@ func TestResetsAreShortLabelledSortedAndDeduped(t *testing.T) {
 	}
 	if a.NextReset().In != "30m" {
 		t.Errorf("next reset = %+v", a.NextReset())
+	}
+}
+
+func TestBalanceShownUnlessCostsHidden(t *testing.T) {
+	s := core.NewUsageSnapshot("deepseek", "ds")
+	s.Status = core.StatusOK
+	s.Metrics = map[string]core.Metric{"total_balance": {Remaining: core.Float64Ptr(42.5), Unit: "CNY"}}
+	if got := Build(s, Options{Now: now}).Balance; got != "42.50 CNY" {
+		t.Errorf("balance = %q", got)
+	}
+	if got := Build(s, Options{Now: now, hideCostsGlobal: boolPtr(true)}).Balance; got != "" {
+		t.Errorf("balance shown with costs hidden: %q", got)
+	}
+}
+
+func TestErrorOnlyWhenAccountNeedsAttention(t *testing.T) {
+	for status, want := range map[core.Status]string{
+		core.StatusOK: "", core.StatusNearLimit: "", core.StatusUnknown: "",
+		core.StatusError: "boom again", core.StatusAuth: "boom again", core.StatusLimited: "boom again",
+	} {
+		s := core.NewUsageSnapshot("codex", "c")
+		s.Status, s.Message = status, "boom\n  again"
+		if got := Build(s, Options{Now: now}).Error; got != want {
+			t.Errorf("%s: error = %q, want %q", status, got, want)
+		}
+	}
+	s := core.NewUsageSnapshot("codex", "c")
+	s.Status, s.Message = core.StatusError, strings.Repeat("é", 500)
+	if got := Build(s, Options{Now: now}).Error; len([]rune(got)) != maxErrorLen {
+		t.Errorf("long error is %d runes, want %d", len([]rune(got)), maxErrorLen)
 	}
 }

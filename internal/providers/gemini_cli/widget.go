@@ -9,10 +9,7 @@ func dashboardWidget() core.DashboardWidget {
 	return providerbase.CodingToolDashboard(
 		providerbase.WithColorRole(core.DashboardColorRoleBlue),
 		providerbase.WithGaugeMaxLines(1),
-		providerbase.WithGaugePriority(
-			"quota", "quota_pro", "quota_flash", "context_window", "tokens_today", "7d_tokens", "messages_today", "sessions_today",
-			"client_cli_total_tokens", "client_cli_input_tokens", "cache_hit_ratio",
-		),
+		providerbase.WithGaugePriority("quota", "quota_pro", "quota_flash"),
 		providerbase.WithCompactRows(
 			core.DashboardCompactRow{Label: "Usage", Keys: []string{"quota", "quota_models_exhausted", "quota_models_low", "quota_models_tracked"}, MaxSegments: 4},
 			core.DashboardCompactRow{Label: "Activity", Keys: []string{"messages_today", "sessions_today", "total_conversations"}, MaxSegments: 4},

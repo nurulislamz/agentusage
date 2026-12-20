@@ -8,9 +8,7 @@ import (
 func dashboardWidget() core.DashboardWidget {
 	cfg := providerbase.CodingToolDashboard(
 		providerbase.WithColorRole(core.DashboardColorRoleLavender),
-		providerbase.WithGaugePriority(
-			"codex_credit_percent_used", "rate_limit_primary", "rate_limit_secondary", "rate_limit_code_review_primary", "context_window",
-		),
+		providerbase.WithGaugePriority("codex_credit_percent_used", "rate_limit_primary", "rate_limit_secondary", "rate_limit_code_review_primary"),
 		providerbase.WithCompactRows(
 			core.DashboardCompactRow{Label: "Credits", Keys: []string{"codex_credit_percent_used", "codex_credit_limit", "codex_credit_burn_rate", "codex_credit_runout_hours", "credit_balance"}, MaxSegments: 5},
 			core.DashboardCompactRow{Label: "Team", Keys: []string{"team_size", "team_owners"}, MaxSegments: 4},

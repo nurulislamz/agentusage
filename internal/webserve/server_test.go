@@ -52,7 +52,7 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-func TestSnapshotsDemoStripsRaw(t *testing.T) {
+func TestSnapshotsJSONCarriesOnlyQuotas(t *testing.T) {
 	srv := testServer(t, Options{
 		Collect: func() (Envelope, error) {
 			snap := core.NewUsageSnapshot("openai", "personal")
@@ -68,6 +68,7 @@ func TestSnapshotsDemoStripsRaw(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body %s", w.Code, w.Body.String())
 	}
+	raw := w.Body.String()
 	var env Envelope
 	if err := json.NewDecoder(w.Body).Decode(&env); err != nil {
 		t.Fatal(err)
@@ -78,14 +79,13 @@ func TestSnapshotsDemoStripsRaw(t *testing.T) {
 	if env.AgentUsageVersion != "test" {
 		t.Errorf("version = %q", env.AgentUsageVersion)
 	}
-	if len(env.Snapshots) != 1 {
-		t.Fatalf("snapshots = %d", len(env.Snapshots))
+	if len(env.Views) != 1 || env.Views[0].AccountID != "personal" {
+		t.Fatalf("views = %+v", env.Views)
 	}
-	if env.Snapshots[0].Raw != nil {
-		t.Errorf("raw map should be stripped, got %#v", env.Snapshots[0].Raw)
-	}
-	if env.Snapshots[0].Metrics["today_cost"].Used == nil {
-		t.Error("expected today_cost to survive sanitization")
+	for _, private := range []string{"sk-secret", "today_cost", "metrics"} {
+		if strings.Contains(raw, private) {
+			t.Errorf("JSON leaks %q: %s", private, raw)
+		}
 	}
 	if len(env.Catalog) == 0 {
 		t.Error("expected provider catalog")
@@ -628,3 +628,5 @@ func firstGaugePercent(t *testing.T, env Envelope) float64 {
 	t.Fatal("no gauge in envelope")
 	return 0
 }
+
+func f64(v float64) *float64 { return &v }

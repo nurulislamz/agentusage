@@ -16,7 +16,10 @@ import (
 	"github.com/nurulislamz/agentusage/internal/view"
 )
 
-const narrowWidth = 72 // below this only the detail pane is shown
+const (
+	maxListWidth  = 110 // keeps bars readable on wide terminals
+	maxLabelWidth = 24
+)
 
 type styles struct {
 	bg                     string
@@ -58,21 +61,6 @@ func (s styles) toned(t view.Tone) lipgloss.Style {
 
 func (m Model) bodyHeight() int { return max(1, m.height-2) }
 
-func (m Model) listWidth() int {
-	if m.width < narrowWidth {
-		return 0
-	}
-	return max(28, min(40, m.width/3))
-}
-
-func (m Model) detailSize() (int, int) {
-	lw := m.listWidth()
-	if lw == 0 {
-		return max(10, m.width-2), m.bodyHeight()
-	}
-	return max(10, m.width-lw-4), m.bodyHeight()
-}
-
 func (m Model) View() string {
 	if m.width == 0 || m.height == 0 {
 		return ""
@@ -85,13 +73,7 @@ func (m Model) View() string {
 	if len(m.accounts) == 0 {
 		body = m.emptyView(st)
 	} else {
-		detail := lipgloss.NewStyle().PaddingLeft(1).Render(m.detail.View())
-		if lw := m.listWidth(); lw > 0 {
-			sep := st.track.Render(strings.Repeat("│\n", m.bodyHeight()-1) + "│")
-			body = lipgloss.JoinHorizontal(lipgloss.Top, m.listView(st, lw), " ", sep, detail)
-		} else {
-			body = detail
-		}
+		body = m.listView(st, min(m.width, maxListWidth))
 	}
 	body = lipgloss.NewStyle().Height(m.bodyHeight()).MaxHeight(m.bodyHeight()).Render(body)
 	return paint(st.bg, m.width, header+"\n"+body+"\n"+footer)
@@ -127,7 +109,7 @@ func (m Model) footerView(st styles) string {
 	if m.toast != "" && time.Now().Before(m.toastUntil) {
 		return " " + st.accent.Render(m.toast)
 	}
-	keys := [][2]string{{"j/k", "move"}, {"r/R", "refresh"}, {"u", "used/left"}, {"t", "theme"}, {"/", "filter"}, {"i", "details"}, {"q", "quit"}}
+	keys := [][2]string{{"j/k", "move"}, {"r/R", "refresh"}, {"u", "used/left"}, {"t", "theme"}, {"/", "filter"}, {"q", "quit"}}
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
 		parts = append(parts, st.sub.Render(k[0])+" "+st.dim.Render(k[1]))
@@ -153,16 +135,16 @@ func (m Model) emptyView(st styles) string {
 			lines = append(lines, "  "+st.accent.Render(m.daemon.InstallHint))
 		}
 	default:
-		lines = append(lines, "  "+st.dim.Render("Waiting for the telemetry daemon…"))
+		lines = append(lines, "  "+st.dim.Render("Waiting for the agentUsage daemon…"))
 	}
 	return strings.Join(lines, "\n")
 }
 
-// listView renders the account roster, grouped by provider, scrolled so the
-// selection stays visible.
+// listView renders every account with its quota bars, grouped by provider and
+// scrolled so the selected account stays visible.
 func (m Model) listView(st styles, w int) string {
 	var lines []string
-	selLine := 0
+	selStart, selEnd := 0, 0
 	prev := ""
 	for _, a := range m.accounts {
 		if a.ProviderID != prev {
@@ -174,84 +156,80 @@ func (m Model) listView(st styles, w int) string {
 		}
 		active := a.Key == m.selected
 		if active {
-			selLine = len(lines)
+			selStart = len(lines)
 		}
-		marker, name := "  ", st.text.Render(trunc(a.AccountID, w-6-lipgloss.Width(a.Badge)))
+		lines = append(lines, accountLines(st, a, w, active)...)
 		if active {
-			marker, name = st.selected.Render("▌ "), st.selected.Render(trunc(a.AccountID, w-6-lipgloss.Width(a.Badge)))
+			selEnd = len(lines)
 		}
-		lines = append(lines, spread(marker+name, st.toned(a.Tone).Render(a.Badge), w))
-		next := ""
-		if r := a.NextReset(); r != nil {
-			next = resetChip(st, *r)
-		}
-		sub := spread(st.dim.Render(trunc(a.Summary, w-6-lipgloss.Width(next))), next, w-3)
-		if g, ok := a.Tightest(); ok {
-			lines = append(lines, "  "+bar(st, g.Percent, g.Tone, w-4))
-		}
-		lines = append(lines, "  "+sub)
 	}
 	h := m.bodyHeight()
 	start := 0
-	if selLine >= h-3 {
-		start = min(selLine-h/2, max(0, len(lines)-h))
+	if selEnd > h {
+		start = min(selStart, selEnd-h)
 	}
 	end := min(len(lines), start+h)
 	return lipgloss.NewStyle().Width(w).Render(strings.Join(lines[start:end], "\n"))
 }
 
-// renderAccount draws one account's detail at width w.
-func renderAccount(st styles, a view.Account, w int, showInfo bool) string {
-	var b []string
-	title := st.bold.Render(a.AccountID)
-	meta := a.ProviderName
-	if a.Plan != "" {
-		meta += " · " + a.Plan
+// accountLines draws one account: name and badge, one line per quota window,
+// then other resets and any error.
+func accountLines(st styles, a view.Account, w int, active bool) []string {
+	marker, name := "  ", st.bold
+	if active {
+		marker, name = st.selected.Render("▌ "), st.selected
 	}
-	b = append(b, spread(title+"  "+st.dim.Render(trunc(meta, w-lipgloss.Width(a.AccountID)-lipgloss.Width(a.Badge)-6)), st.toned(a.Tone).Render(a.Badge), w))
-	if line := resetLine(st, a.Resets); line != "" {
-		b = append(b, line)
+	head := marker + name.Render(trunc(a.AccountID, w-6-lipgloss.Width(a.Badge)))
+	meta := a.Plan
+	if a.Balance != "" {
+		meta = strings.TrimPrefix(meta+" · "+a.Balance+" left", " · ")
 	}
-	if a.Message != "" {
-		b = append(b, st.sub.Render(wrap(a.Message, w)))
+	if meta != "" {
+		head += "  " + st.dim.Render(meta)
 	}
+	lines := []string{spread(head, st.toned(a.Tone).Render(a.Badge)+" ", w)}
 
-	if len(a.Gauges) > 0 {
-		b = append(b, "", st.heading.Render("QUOTA"))
-		for _, g := range a.Gauges {
-			right := st.toned(g.Tone).Render(g.Caption)
-			if g.ResetIn != "" {
-				right += st.dim.Render(" · " + g.ResetIn)
-			}
-			b = append(b, spread(st.text.Render(g.Label), right, w))
-			b = append(b, bar(st, g.Percent, g.Tone, w))
+	inner := max(10, w-5)
+	onGauge := map[string]bool{}
+	for _, g := range a.Gauges {
+		onGauge[g.Label] = true
+		lines = append(lines, "    "+gaugeLine(st, g, inner))
+	}
+	var other []view.Reset
+	for _, r := range a.Resets {
+		if !onGauge[r.Title] {
+			other = append(other, r)
 		}
 	}
-
-	if t := a.Trend; t != nil && len(t.Points) > 1 {
-		b = append(b, "", st.heading.Render(strings.ToUpper(t.Label))+st.dim.Render(" · "+t.Total))
-		b = append(b, st.accent.Render(sparkline(t.Points, w)))
+	if len(other) > 0 {
+		lines = append(lines, "    "+trunc(resetLine(st, other), inner))
 	}
-
-	for _, sec := range a.Sections {
-		b = append(b, "", st.heading.Render(strings.ToUpper(sec.Title)))
-		for _, r := range sec.Rows {
-			b = append(b, row(st, r, w))
+	if a.Error != "" {
+		for _, l := range strings.Split(wrap(a.Error, inner), "\n") {
+			lines = append(lines, "    "+st.sub.Render(l))
 		}
 	}
+	return lines
+}
 
-	if len(a.Info) > 0 {
-		if showInfo {
-			b = append(b, "", st.heading.Render("DETAILS")+st.dim.Render("  (i to hide)"))
-			for _, r := range a.Info {
-				label := st.sub.Render(trunc(r.Label, w/3))
-				b = append(b, label+" "+st.text.Render(wrapIndent(r.Value, w-lipgloss.Width(label)-1, lipgloss.Width(label)+1)))
-			}
-		} else {
-			b = append(b, "", st.dim.Render(fmt.Sprintf("%d more details · press i", len(a.Info))))
-		}
+// gaugeLine is "label ━━━━━ 62% left ↻ 1h 58m" in fixed columns.
+func gaugeLine(st styles, g view.Gauge, w int) string {
+	const captionWidth, resetWidth = 10, 10
+	labelWidth := min(maxLabelWidth, w/3)
+	reset := ""
+	if g.ResetIn != "" {
+		reset = "↻ " + g.ResetIn
 	}
-	return strings.Join(b, "\n")
+	barWidth := w - labelWidth - captionWidth - resetWidth - 3
+	line := pad(st.text.Render(trunc(g.Label, labelWidth)), labelWidth) + " "
+	if barWidth >= 4 {
+		line += bar(st, g.Percent, g.Tone, barWidth) + " "
+	}
+	return line + pad(st.toned(g.Tone).Render(g.Caption), captionWidth) + " " + st.dim.Render(reset)
+}
+
+func pad(s string, w int) string {
+	return s + strings.Repeat(" ", max(0, w-lipgloss.Width(s)))
 }
 
 // resetChip renders "5h ↻ 1h 58m", warning-coloured when under an hour.
@@ -270,54 +248,12 @@ func resetLine(st styles, resets []view.Reset) string {
 	return strings.Join(parts, st.dim.Render("  ·  "))
 }
 
-// row renders "label ··· [share] value note" on one line.
-func row(st styles, r view.Row, w int) string {
-	value := st.toned(r.Tone).Render(r.Value)
-	if r.Tone == "" {
-		value = st.text.Render(r.Value)
-	}
-	if r.Note != "" {
-		value += " " + st.dim.Render(r.Note)
-	}
-	if r.Share > 0 && w >= 50 {
-		value = shareBar(st, r.Share, 8) + " " + value
-	}
-	label := st.sub.Render(trunc(r.Label, max(8, w-lipgloss.Width(value)-2)))
-	return spread(label, value, w)
-}
-
 func bar(st styles, pct float64, tone view.Tone, w int) string {
 	if w <= 0 {
 		return ""
 	}
 	n := int(math.Round(math.Max(0, math.Min(100, pct)) / 100 * float64(w)))
 	return st.toned(tone).Render(strings.Repeat("━", n)) + st.track.Render(strings.Repeat("━", w-n))
-}
-
-func shareBar(st styles, share float64, w int) string {
-	n := int(math.Round(math.Max(0, math.Min(1, share)) * float64(w)))
-	return st.accent.Render(strings.Repeat("■", n)) + st.track.Render(strings.Repeat("■", w-n))
-}
-
-var sparkRunes = []rune("▁▂▃▄▅▆▇█")
-
-func sparkline(points []core.TimePoint, w int) string {
-	if len(points) > w {
-		points = points[len(points)-w:]
-	}
-	maxV := 0.0
-	for _, p := range points {
-		maxV = math.Max(maxV, p.Value)
-	}
-	var b strings.Builder
-	for _, p := range points {
-		i := 0
-		if maxV > 0 {
-			i = int(math.Round(p.Value / maxV * float64(len(sparkRunes)-1)))
-		}
-		b.WriteRune(sparkRunes[i])
-	}
-	return b.String()
 }
 
 // spread places left and right at the edges of width w.
@@ -332,10 +268,6 @@ func spread(left, right string, w int) string {
 func trunc(s string, w int) string { return ansi.Truncate(s, max(1, w), "…") }
 
 func wrap(s string, w int) string { return ansi.Wrap(s, max(10, w), " ") }
-
-func wrapIndent(s string, w, indent int) string {
-	return strings.ReplaceAll(wrap(s, w), "\n", "\n"+strings.Repeat(" ", indent))
-}
 
 func ago(t time.Time) string {
 	d := time.Since(t)

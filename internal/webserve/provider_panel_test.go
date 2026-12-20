@@ -115,19 +115,9 @@ func TestProvidersPanel_HideShowDelete(t *testing.T) {
 func TestProvidersPanel_DragReorderAndMainBoardCleanliness(t *testing.T) {
 	srv := testServer(t, Options{Demo: true})
 
-	// 1. Main board views (matrix, bento, bars) must NOT have provider-drag-handle
-	for _, layout := range []string{"matrix", "bento", "bars", "dials", "strips"} {
-		w := getHTML(t, srv, "/partial/app?layout="+layout)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /partial/app?layout=%s status = %d", layout, w.Code)
-		}
-		body := w.Body.String()
-		if strings.Contains(body, "provider-drag-handle") {
-			t.Errorf("layout %s should not contain provider-drag-handle on main board", layout)
-		}
-		if strings.Contains(body, `class="provider-group-header" draggable="true"`) {
-			t.Errorf("layout %s should not have draggable=true on provider-group-header", layout)
-		}
+	// 1. The main board must not have drag handles.
+	if body := getHTML(t, srv, "/partial/app").Body.String(); strings.Contains(body, "provider-drag-handle") || strings.Contains(body, `draggable="true"`) {
+		t.Error("main board should not be draggable")
 	}
 
 	// 2. Providers submenu (/partial/providers) MUST have provider-drag-handle and data-provider

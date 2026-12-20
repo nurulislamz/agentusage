@@ -24,11 +24,11 @@ func TestBuildMarksStaleQuota(t *testing.T) {
 	if a.Badge != "STALE 3h 20m" || a.Tone != ToneWarn {
 		t.Errorf("badge = %q (%s), want STALE 3h 20m (warn)", a.Badge, a.Tone)
 	}
-	if !strings.Contains(a.Message, "3h 20m old") || !strings.Contains(a.Message, "original") {
-		t.Errorf("message = %q, want the age and the original text", a.Message)
+	if !strings.Contains(a.Error, "3h 20m old") || !strings.Contains(a.Error, "original") {
+		t.Errorf("error = %q, want the age and the original text", a.Error)
 	}
 	for name, live := range map[string]Account{"live": build(core.StatusOK, 0), "one failed poll": build(core.StatusOK, time.Minute)} {
-		if live.StaleFor != "" || live.Badge != "OK" || live.Message != "original" {
+		if live.StaleFor != "" || live.Badge != "OK" || live.Error != "" {
 			t.Errorf("%s: marked stale: %+v", name, live)
 		}
 	}

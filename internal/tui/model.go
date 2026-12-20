@@ -1,13 +1,12 @@
-// Package tui is the terminal dashboard: an account list on the left and the
-// selected account's detail on the right, rendered from the same view model
-// (internal/view) as the web dashboard.
+// Package tui is the terminal dashboard: one list of accounts with their quota
+// bars and resets, rendered from the same view model (internal/view) as the web
+// dashboard.
 package tui
 
 import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/nurulislamz/agentusage/internal/config"
@@ -71,7 +70,6 @@ type Model struct {
 
 	filter    string
 	filtering bool
-	showInfo  bool
 
 	daemon     DaemonStatusMsg
 	update     *AppUpdateMsg
@@ -81,7 +79,6 @@ type Model struct {
 	toastUntil time.Time
 
 	width, height int
-	detail        viewport.Model
 }
 
 // NewModel builds the dashboard for cfg.
@@ -92,7 +89,6 @@ func NewModel(cfg config.Config, timeWindow core.TimeWindow) Model {
 		timeWindow: timeWindow,
 		snaps:      map[string]core.UsageSnapshot{},
 		daemon:     DaemonStatusMsg{Status: DaemonConnecting},
-		detail:     viewport.New(0, 0),
 	}
 }
 
@@ -109,7 +105,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.syncDetail(false)
 	case tickMsg:
 		return m, tick() // re-render "updated Xs ago" and expire toasts
 	case SnapshotsMsg:
@@ -123,10 +118,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.daemon = msg
 	case AppUpdateMsg:
 		m.update = &msg
-	case tea.MouseMsg:
-		var cmd tea.Cmd
-		m.detail, cmd = m.detail.Update(msg)
-		return m, cmd
 	case tea.KeyMsg:
 		if m.filtering {
 			return m.updateFilter(msg)
@@ -148,14 +139,6 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.moveTo(0)
 	case "G", "end":
 		m.moveTo(len(m.accounts) - 1)
-	case "pgdown", "ctrl+d", " ":
-		m.detail.HalfPageDown()
-	case "pgup", "ctrl+u":
-		m.detail.HalfPageUp()
-	case "J":
-		m.detail.ScrollDown(1)
-	case "K":
-		m.detail.ScrollUp(1)
 	case "r":
 		if a, ok := m.current(); ok {
 			m.refresh(a.AccountID)
@@ -181,10 +164,6 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		name := theme.ThemeName()
 		_ = config.SaveTheme(name)
 		m.flash("theme: " + name)
-		m.syncDetail(false)
-	case "i":
-		m.showInfo = !m.showInfo
-		m.syncDetail(false)
 	case "/":
 		m.filtering = true
 	case "esc":
@@ -262,10 +241,7 @@ func (m *Model) applyFilter() {
 		if len(m.accounts) > 0 {
 			m.selected = m.accounts[0].Key
 		}
-		m.syncDetail(true)
-		return
 	}
-	m.syncDetail(false)
 }
 
 func (m Model) index() int {
@@ -290,24 +266,5 @@ func (m *Model) moveTo(i int) {
 	if len(m.accounts) == 0 {
 		return
 	}
-	i = max(0, min(i, len(m.accounts)-1))
-	if m.accounts[i].Key != m.selected {
-		m.selected = m.accounts[i].Key
-		m.syncDetail(true)
-	}
-}
-
-// syncDetail re-renders the detail pane into the viewport. top resets the
-// scroll position (used when the selection changes).
-func (m *Model) syncDetail(top bool) {
-	w, h := m.detailSize()
-	m.detail.Width, m.detail.Height = w, h
-	content := ""
-	if a, ok := m.current(); ok {
-		content = renderAccount(newStyles(theme.ActiveTheme()), a, w, m.showInfo)
-	}
-	m.detail.SetContent(content)
-	if top {
-		m.detail.GotoTop()
-	}
+	m.selected = m.accounts[max(0, min(i, len(m.accounts)-1))].Key
 }

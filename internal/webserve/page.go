@@ -14,64 +14,11 @@ import (
 	"github.com/nurulislamz/agentusage/internal/view"
 )
 
-// layoutMeta describes one dashboard layout.
-type layoutMeta struct {
-	ID    string
-	Label string
-	Icon  string
-	Hint  string
-}
-
-var layoutList = []layoutMeta{
-	{ID: "split", Label: "Split", Icon: "◫", Hint: "Account list + detail panel"},
-	{ID: "matrix", Label: "Matrix", Icon: "▦", Hint: "Dense roster table"},
-	{ID: "bento", Label: "Bento", Icon: "⊞", Hint: "Glance tiles"},
-	{ID: "bars", Label: "Bars", Icon: "▤", Hint: "Cards with linear gauges"},
-	{ID: "dials", Label: "Dials", Icon: "◔", Hint: "Cards with radial gauges"},
-	{ID: "strips", Label: "Strips", Icon: "▥", Hint: "Bar-gauge wall"},
-}
-
-func layoutFor(id string) layoutMeta {
-	id = strings.ToLower(strings.TrimSpace(id))
-	for _, l := range layoutList {
-		if l.ID == id {
-			return l
-		}
-	}
-	return layoutList[0]
-}
-
-// cycleLayout returns the layout after (step 1) or before (step -1) current.
-func cycleLayout(current string, step int) string {
-	cur := layoutFor(current).ID
-	for i, l := range layoutList {
-		if l.ID == cur {
-			return layoutList[(i+step+len(layoutList))%len(layoutList)].ID
-		}
-	}
-	return layoutList[0].ID
-}
-
-// layoutFromPort keeps the historical per-port defaults of deploy variants.
-func layoutFromPort(port string) string {
-	switch port {
-	case "8081":
-		return "matrix"
-	case "8082":
-		return "bento"
-	}
-	return ""
-}
-
 // pageInput is the per-request UI state (cookies and query parameters).
 type pageInput struct {
-	Layout        string
 	Filter        string
 	Account       string // selected account key or ID
-	Expand        string // matrix row to toggle open/closed
-	Expanded      string // matrix row currently open (cookie)
 	Dir           string // "next" / "prev" keyboard navigation
-	MobileView    string // "roster" or "detail" on narrow screens
 	ProviderOrder string // pipe-separated provider IDs
 	Toast         string
 	Auth          bool
@@ -81,12 +28,7 @@ type pageInput struct {
 // pageModel is everything the "app" template renders.
 type pageModel struct {
 	Env            Envelope
-	Layout         layoutMeta
-	Layouts        []layoutMeta
 	Groups         []rosterGroup
-	Items          []rosterItem // all accounts in display order, for card layouts
-	HasTrend       bool         // any account has a trend line (matrix column)
-	ExpandedKey    string       // matrix row shown open
 	Selected       *view.Account
 	Count          int
 	Filter         string
@@ -95,7 +37,6 @@ type pageModel struct {
 	UsedMode       bool
 	UsageModeLabel string
 	RefreshSeconds int
-	MobileView     string
 	FleetNote      string
 	StatusText     string
 	StatusToast    bool
@@ -114,20 +55,15 @@ type rosterGroup struct {
 
 type rosterItem struct {
 	view.Account
-	Active   bool
-	Expanded bool
-	Tightest *view.Gauge
+	Active bool
 }
 
 func buildPage(env Envelope, in pageInput) pageModel {
 	m := pageModel{
 		Env:            env,
-		Layout:         layoutFor(in.Layout),
-		Layouts:        layoutList,
 		Filter:         strings.TrimSpace(in.Filter),
 		UsedMode:       env.UsageMode == config.UsageModeUsed,
 		RefreshSeconds: env.RefreshIntervalSeconds,
-		MobileView:     in.MobileView,
 		StatusText:     in.Toast,
 		StatusToast:    in.Toast != "",
 	}
@@ -138,10 +74,6 @@ func buildPage(env Envelope, in pageInput) pageModel {
 	if m.UsedMode {
 		m.UsageModeLabel = "used"
 	}
-	if m.MobileView != "detail" {
-		m.MobileView = "roster"
-	}
-
 	accounts := filterAccounts(env.Views, m.Filter)
 	m.Filtered = m.Filter != ""
 	m.Count = len(accounts)
@@ -153,28 +85,13 @@ func buildPage(env Envelope, in pageInput) pageModel {
 		a := accounts[sel]
 		m.Selected = &a
 	}
-	m.ExpandedKey = in.Expanded
-	if in.Expand != "" {
-		if m.ExpandedKey == in.Expand {
-			m.ExpandedKey = ""
-		} else {
-			m.ExpandedKey = in.Expand
-		}
-	}
 	for i, a := range accounts {
-		item := rosterItem{Account: a, Active: i == sel, Expanded: a.Key == m.ExpandedKey}
-		if a.Trend != nil {
-			m.HasTrend = true
-		}
-		if g, ok := a.Tightest(); ok {
-			item.Tightest = &g
-		}
+		item := rosterItem{Account: a, Active: i == sel}
 		if n := len(m.Groups); n == 0 || m.Groups[n-1].ProviderID != a.ProviderID {
 			m.Groups = append(m.Groups, rosterGroup{ProviderID: a.ProviderID, ProviderName: a.ProviderName})
 		}
 		g := &m.Groups[len(m.Groups)-1]
 		g.Items = append(g.Items, item)
-		m.Items = append(m.Items, item)
 	}
 
 	for i := range m.Groups {
@@ -182,7 +99,7 @@ func buildPage(env Envelope, in pageInput) pageModel {
 	}
 	m.FleetNote = fleetNote(accounts)
 	m.EmptyTitle = "No usage data yet"
-	m.EmptyHint = "Start the telemetry daemon (agentusage daemon install) or configure provider credentials."
+	m.EmptyHint = "Start the agentUsage daemon (agentusage daemon install) or configure provider credentials."
 	m.EmptyError = env.Error
 	return m
 }
@@ -260,53 +177,10 @@ func fleetNote(accounts []view.Account) string {
 
 var templateFuncs = template.FuncMap{
 	"pct":       func(v float64) string { return strconv.FormatFloat(math.Max(0, math.Min(100, v)), 'f', 1, 64) },
-	"sharePct":  func(v float64) string { return strconv.FormatFloat(math.Max(0, math.Min(1, v))*100, 'f', 1, 64) },
-	"pctText":   pctText,
 	"band":      band,
 	"bandTitle": bandTitle,
-	"bentoSpan": bentoSpan,
 	"pools":     pools,
-	"spark":     sparkline,
-	"dial":      dial,
-	"first":     firstRows,
 	"themeVars": themeVarsCSS,
-	"ago":       ago,
-	"initials":  initials,
-}
-
-// sparkline renders points as an inline SVG polyline.
-func sparkline(points []core.TimePoint) template.HTML {
-	if len(points) < 2 {
-		return ""
-	}
-	const w, h = 240.0, 40.0
-	maxV := 0.0
-	for _, p := range points {
-		maxV = math.Max(maxV, p.Value)
-	}
-	if maxV <= 0 {
-		return ""
-	}
-	var b strings.Builder
-	step := w / float64(len(points)-1)
-	for i, p := range points {
-		if i > 0 {
-			b.WriteByte(' ')
-		}
-		fmt.Fprintf(&b, "%.1f,%.1f", float64(i)*step, h-2-(p.Value/maxV)*(h-4))
-	}
-	return template.HTML(fmt.Sprintf(
-		`<svg class="spark" viewBox="0 0 %.0f %.0f" preserveAspectRatio="none" aria-hidden="true"><polyline points="%s"/></svg>`,
-		w, h, b.String()))
-}
-
-// pctText formats a percent for display: whole numbers, one decimal below 10.
-func pctText(v float64) string {
-	v = math.Max(0, math.Min(100, v))
-	if v < 10 && v != math.Trunc(v) {
-		return strconv.FormatFloat(v, 'f', 1, 64)
-	}
-	return strconv.FormatFloat(math.Round(v), 'f', 0, 64)
 }
 
 // band is the short time-band pill for a gauge: "5h", "7d", "30d", or "Quota".
@@ -360,65 +234,6 @@ func pools(gauges []view.Gauge) []gaugePool {
 		}
 		idx[t] = len(out)
 		out = append(out, gaugePool{Title: t, Gauges: []view.Gauge{g}})
-	}
-	return out
-}
-
-// bentoSpan sizes a bento tile: wide for many quotas so rows don't squash.
-func bentoSpan(a view.Account) string {
-	switch {
-	case len(pools(a.Gauges)) > 3:
-		return "wide"
-	case len(a.Gauges) == 0 && len(a.Sections) == 0:
-		return "compact"
-	}
-	return "standard"
-}
-
-// dial renders a radial gauge for g.
-func dial(g view.Gauge) template.HTML {
-	return template.HTML(fmt.Sprintf(
-		`<svg class="dial-svg" viewBox="0 0 88 58" aria-hidden="true"><path class="dial-track" d="M10 48 A34 34 0 0 1 78 48" pathLength="100"/>`+
-			`<path class="dial-fill %s" d="M10 48 A34 34 0 0 1 78 48" pathLength="100" stroke-dasharray="%.1f 100"/>`+
-			`<text x="44" y="45" text-anchor="middle">%s%%</text></svg>`,
-		template.HTMLEscapeString(string(g.Tone)), math.Max(0, math.Min(100, g.Percent)), pctText(g.Percent)))
-}
-
-// firstRows returns up to n rows from an account's first section, for cards.
-func firstRows(a view.Account, n int) []view.Row {
-	for _, s := range a.Sections {
-		if len(s.Rows) > 0 {
-			return s.Rows[:min(n, len(s.Rows))]
-		}
-	}
-	return nil
-}
-
-func ago(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(d.Hours()))
-	default:
-		return t.Local().Format("Jan 2 15:04")
-	}
-}
-
-func initials(name string) string {
-	fields := strings.FieldsFunc(name, func(r rune) bool { return r == ' ' || r == '-' || r == '_' })
-	out := ""
-	for _, f := range fields {
-		out += strings.ToUpper(f[:1])
-		if len(out) == 2 {
-			break
-		}
 	}
 	return out
 }

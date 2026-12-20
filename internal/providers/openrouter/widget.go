@@ -9,15 +9,7 @@ func dashboardWidget() core.DashboardWidget {
 	cfg := providerbase.DefaultDashboard(
 		providerbase.WithColorRole(core.DashboardColorRoleRosewater),
 		providerbase.WithGaugeMaxLines(1),
-		providerbase.WithGaugePriority(
-			"credit_balance", "credits", "usage_daily", "usage_weekly", "usage_monthly",
-			"today_cost", "7d_api_cost", "30d_api_cost",
-			"today_requests", "today_input_tokens", "today_output_tokens",
-			"analytics_7d_cost", "analytics_30d_cost",
-			"analytics_7d_requests", "analytics_30d_requests",
-			"analytics_7d_tokens", "analytics_30d_tokens",
-			"limit_remaining", "burn_rate", "daily_projected",
-		),
+		providerbase.WithGaugePriority("credit_balance", "credits"),
 		providerbase.WithCompactRows(
 			core.DashboardCompactRow{Label: "Credits", Keys: []string{"credit_balance", "usage_daily", "usage_weekly", "usage_monthly", "limit_remaining"}, MaxSegments: 5},
 			core.DashboardCompactRow{Label: "Spend", Keys: []string{"today_cost", "7d_api_cost", "30d_api_cost", "today_byok_cost", "7d_byok_cost", "30d_byok_cost"}, MaxSegments: 5},

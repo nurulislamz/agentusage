@@ -19,15 +19,6 @@ func formatUSD(v float64) string {
 	}
 }
 
-func formatTokens(v float64) string { return formatNumber(v) + " tok" }
-
-func formatCount(v float64, unit string) string {
-	if v == 1 && strings.HasSuffix(unit, "s") && unit != "req" {
-		unit = strings.TrimSuffix(unit, "s")
-	}
-	return formatNumber(v) + " " + unit
-}
-
 // formatNumber renders a count compactly: 950, 12.3k, 4.5M.
 func formatNumber(v float64) string {
 	a := math.Abs(v)
@@ -59,21 +50,6 @@ func trimZero(s string) string {
 	return s
 }
 
-func unitSuffix(unit string) string {
-	switch unit {
-	case "", "count":
-		return ""
-	}
-	return " " + unit
-}
-
-func countWithUnit(v float64, unit string) string {
-	if unit == "" || unit == "count" {
-		return formatNumber(v)
-	}
-	return formatCount(v, unit)
-}
-
 // formatDuration renders a countdown with its two largest units: 9d 4h, 1h 4m.
 func formatDuration(d time.Duration) string {
 	if d < time.Minute {
@@ -90,37 +66,4 @@ func formatDuration(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%dm", mins)
 	}
-}
-
-// modelName shows a metric-key model ID in its usual dashed form.
-func modelName(name string) string {
-	n := strings.ReplaceAll(strings.TrimSpace(name), "_", "-")
-	switch strings.ToLower(n) {
-	case "unattributed":
-		return "Unattributed"
-	case "default":
-		return "default (auto)"
-	}
-	return n
-}
-
-var nameAcronyms = map[string]string{
-	"cli": "CLI", "ide": "IDE", "api": "API", "mcp": "MCP", "ai": "AI",
-	"css": "CSS", "html": "HTML", "sql": "SQL", "json": "JSON", "yaml": "YAML", "toml": "TOML", "php": "PHP", "xml": "XML",
-}
-
-// titleName turns a snake_case identifier into "Title Case".
-func titleName(name string) string {
-	parts := strings.FieldsFunc(strings.TrimSpace(name), func(r rune) bool { return r == '_' || r == '-' || r == ' ' })
-	for i, p := range parts {
-		if a, ok := nameAcronyms[strings.ToLower(p)]; ok {
-			parts[i] = a
-		} else if p != "" {
-			parts[i] = strings.ToUpper(p[:1]) + p[1:]
-		}
-	}
-	if len(parts) == 0 {
-		return "Unknown"
-	}
-	return strings.Join(parts, " ")
 }

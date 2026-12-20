@@ -35,7 +35,7 @@ func TestShowFetchesHiddenAccountImmediately(t *testing.T) {
 				b.Status = core.StatusOK
 				return []core.UsageSnapshot{a, b}, "stub", tc.fetchErr
 			}
-			if body := getHTML(t, srv, "/partial/app?layout=matrix").Body.String(); strings.Contains(body, ">box-b<") {
+			if body := getHTML(t, srv, "/partial/app").Body.String(); strings.Contains(body, ">box-b<") {
 				t.Fatal("box-b should start hidden")
 			}
 			w := postForm(t, srv, "/actions/providers", "op=show&account_id=box-b")
@@ -44,7 +44,7 @@ func TestShowFetchesHiddenAccountImmediately(t *testing.T) {
 			}
 			app, _, _ := strings.Cut(w.Body.String(), `id="providers-content"`)
 			waiting := strings.Contains(app, "waiting for its first update")
-			if tc.fetchErr == nil && (!strings.Contains(app, `matrix-app-title">box-b<`) && !strings.Contains(app, `class="name">box-b<`) || waiting) {
+			if tc.fetchErr == nil && (!strings.Contains(app, `matrix-app-title">box-b<`) || waiting) {
 				t.Error("box-b missing from the dashboard right after Show")
 			}
 			if tc.fetchErr != nil && (!waiting || !strings.Contains(app, "box-a")) {

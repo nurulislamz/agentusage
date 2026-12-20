@@ -1,7 +1,6 @@
 package webserve
 
 import (
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,11 +12,8 @@ import (
 )
 
 const (
-	cookieLayout  = "au_layout"
 	cookieAccount = "au_account"
 	cookieFilter  = "au_filter"
-	cookieView    = "au_view"
-	cookieExpand  = "au_expanded"
 	// cookieProviderOrder stores the drag-ordered provider ids, pipe-separated.
 	cookieProviderOrder = "au_provider_order"
 )
@@ -84,9 +80,6 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("account") {
 		s.setUICookie(w, cookieAccount, strings.TrimSpace(r.URL.Query().Get("account")))
 	}
-	if r.URL.Query().Has("view") {
-		s.setUICookie(w, cookieView, strings.TrimSpace(r.URL.Query().Get("view")))
-	}
 	data := shellData{
 		Filter:     filter,
 		ThemeSlug:  themeSlugValue,
@@ -110,18 +103,10 @@ func (s *Server) handleAppFragment(w http.ResponseWriter, r *http.Request) {
 	if account == "" {
 		account = readUICookie(r, cookieAccount)
 	}
-	view := readUICookie(r, cookieView)
-	if account != "" && q.Has("account") {
-		view = "detail"
-	}
 	in := pageInput{
-		Layout:        s.resolveLayout(r),
 		Filter:        s.resolveFilter(r),
 		Account:       account,
-		Expand:        strings.TrimSpace(q.Get("expand")),
-		Expanded:      readUICookie(r, cookieExpand),
 		Dir:           strings.TrimSpace(q.Get("dir")),
-		MobileView:    view,
 		ProviderOrder: s.resolveProviderOrder(r),
 		Toast:         strings.TrimSpace(q.Get("toast")),
 	}
@@ -156,7 +141,7 @@ func (s *Server) handleThemeAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.renderAppEnv(w, r, env, "Theme: "+env.ThemeTokens.Name, "")
+	s.renderAppEnv(w, r, env, "Theme: "+env.ThemeTokens.Name)
 }
 
 func (s *Server) handleUsageModeAction(w http.ResponseWriter, r *http.Request) {
@@ -173,20 +158,7 @@ func (s *Server) handleUsageModeAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.renderAppEnv(w, r, env, "Showing "+env.UsageMode+" quota", "")
-}
-
-func (s *Server) handleViewAction(w http.ResponseWriter, r *http.Request) {
-	if !s.requireUIAction(w, r) {
-		return
-	}
-	_ = r.ParseForm()
-	view := "roster"
-	if strings.EqualFold(strings.TrimSpace(r.FormValue("view")), "detail") {
-		view = "detail"
-	}
-	s.setUICookie(w, cookieView, view)
-	s.renderAppEnv(w, r, s.envelopeOrError(), "", view)
+	s.renderAppEnv(w, r, env, "Showing "+env.UsageMode+" quota")
 }
 
 // handleProviderOrderAction stores the drag-reordered provider ids.
@@ -227,7 +199,7 @@ func (s *Server) handleProviderOrderAction(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	s.renderAppEnv(w, r, s.envelopeOrError(), "Provider order saved", "")
+	s.renderAppEnv(w, r, s.envelopeOrError(), "Provider order saved")
 }
 
 // resolveProviderOrder returns the stored provider-id order, if any.
@@ -400,11 +372,8 @@ func (s *Server) handleProviderAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	in := pageInput{
-		Layout:        s.resolveLayout(r),
 		Filter:        s.resolveFilter(r),
 		Account:       readUICookie(r, cookieAccount),
-		Expanded:      readUICookie(r, cookieExpand),
-		MobileView:    readUICookie(r, cookieView),
 		ProviderOrder: s.resolveProviderOrder(r),
 		Toast:         toast,
 	}
@@ -439,17 +408,10 @@ func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in pageInput,
 	s.writeApp(w, env, in)
 }
 
-func (s *Server) renderAppEnv(w http.ResponseWriter, r *http.Request, env Envelope, toast, viewOverride string) {
-	s.renderAppEnvLayout(w, r, env, toast, viewOverride, s.resolveLayout(r))
-}
-
-func (s *Server) renderAppEnvLayout(w http.ResponseWriter, r *http.Request, env Envelope, toast, viewOverride, layout string) {
+func (s *Server) renderAppEnv(w http.ResponseWriter, r *http.Request, env Envelope, toast string) {
 	in := pageInput{
-		Layout:        layout,
 		Filter:        s.resolveFilter(r),
 		Account:       readUICookie(r, cookieAccount),
-		Expanded:      readUICookie(r, cookieExpand),
-		MobileView:    core.FirstNonEmpty(viewOverride, readUICookie(r, cookieView)),
 		ProviderOrder: s.resolveProviderOrder(r),
 		Toast:         toast,
 	}
@@ -481,70 +443,6 @@ func (s *Server) setAppCookies(w http.ResponseWriter, model pageModel) {
 	if model.Selected != nil {
 		selected = model.Selected.AccountID
 	}
-	s.setUICookie(w, cookieLayout, model.Layout.ID)
 	s.setUICookie(w, cookieAccount, selected)
-	s.setUICookie(w, cookieExpand, model.ExpandedKey)
 	s.setUICookie(w, cookieFilter, model.Filter)
-	s.setUICookie(w, cookieView, model.MobileView)
-}
-
-// resolveLayout picks the layout: explicit query, stored choice, then the
-// listening port's historical default.
-func (s *Server) resolveLayout(r *http.Request) string {
-	if q := strings.TrimSpace(r.URL.Query().Get("layout")); q != "" {
-		return layoutFor(q).ID
-	}
-	if c := readUICookie(r, cookieLayout); c != "" {
-		return layoutFor(c).ID
-	}
-	if _, port, err := net.SplitHostPort(r.Host); err == nil {
-		if l := layoutFromPort(port); l != "" {
-			return l
-		}
-	}
-	return layoutList[0].ID
-}
-
-// handleLayoutAction switches layout: layout=next, prev, or a layout ID.
-func (s *Server) handleLayoutAction(w http.ResponseWriter, r *http.Request) {
-	if !s.requireUIAction(w, r) {
-		return
-	}
-	current := s.resolveLayout(r)
-	target := strings.TrimSpace(r.FormValue("layout"))
-	var id string
-	switch target {
-	case "", "next":
-		id = cycleLayout(current, 1)
-	case "prev":
-		id = cycleLayout(current, -1)
-	default:
-		id = layoutFor(target).ID
-	}
-	s.renderAppEnvLayout(w, r, s.envelopeOrError(), "Layout: "+layoutFor(id).Label, "", id)
-}
-
-// handleInspect renders one account's full detail for the card layouts' modal.
-func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	if !s.checkAuth(w, r) {
-		return
-	}
-	key := strings.TrimSpace(r.URL.Query().Get("account"))
-	env := s.envelopeOrError()
-	for _, a := range env.Views {
-		if a.Key == key || a.AccountID == key {
-			s.setUICookie(w, cookieAccount, a.AccountID)
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-store")
-			if err := executeTemplate(w, "inspect", a); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-			}
-			return
-		}
-	}
-	http.Error(w, "account not found", http.StatusNotFound)
 }

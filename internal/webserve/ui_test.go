@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/view"
 )
 
@@ -45,41 +46,6 @@ func TestShellRenders(t *testing.T) {
 	mustContain(t, w.Body.String(), `hx-get="partial/app"`, "app.css", "htmx.min.js", `id="filter-input"`)
 }
 
-func TestAppFragmentShowsRosterAndSelectedAccount(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	w := getHTML(t, srv, "/partial/app?account=claude-code")
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
-	}
-	body := w.Body.String()
-	mustContain(t, body,
-		`class="roster"`,
-		`<h1>claude-code</h1>`,
-		"Usage 5h", "62% left", // quota gauge from the view model
-		"theme-vars", // theme palette pushed out-of-band
-	)
-	if strings.Count(body, ` selected"`) < 1 || strings.Count(body, `class="item ok selected"`)+strings.Count(body, `class="item warn selected"`)+strings.Count(body, `class="item crit selected"`)+strings.Count(body, `class="item dim selected"`) != 1 {
-		t.Errorf("want exactly one selected roster item")
-	}
-}
-
-func TestAppFragmentKeyboardNavigationMovesSelection(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	first := getHTML(t, srv, "/partial/app").Body.String()
-	next := getHTML(t, srv, "/partial/app?dir=next").Body.String()
-	h1 := func(s string) string {
-		i := strings.Index(s, "<h1>")
-		j := strings.Index(s, "</h1>")
-		if i < 0 || j < i {
-			return ""
-		}
-		return s[i+4 : j]
-	}
-	if h1(first) == "" || h1(first) == h1(next) {
-		t.Fatalf("dir=next did not move selection: %q -> %q", h1(first), h1(next))
-	}
-}
-
 func TestAppFragmentFilter(t *testing.T) {
 	srv := testServer(t, Options{Demo: true})
 	body := getHTML(t, srv, "/partial/app?q=codex").Body.String()
@@ -113,57 +79,6 @@ func TestSelectIndexWraps(t *testing.T) {
 	}
 	if got := selectIndex(nil, "", ""); got != -1 {
 		t.Errorf("empty = %d, want -1", got)
-	}
-}
-
-func TestEveryLayoutRenders(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	marks := map[string]string{
-		"split":  `class="roster"`,
-		"matrix": `class="matrix-table"`,
-		"bento":  `class="bento-tiles-grid"`,
-		"bars":   `class="board-grid board-bars"`,
-		"dials":  `class="dial-svg"`,
-		"strips": `class="strip-gauges"`,
-	}
-	for _, l := range layoutList {
-		w := getHTML(t, srv, "/partial/app?layout="+l.ID)
-		if w.Code != http.StatusOK {
-			t.Fatalf("%s: status %d: %s", l.ID, w.Code, w.Body.String())
-		}
-		body := w.Body.String()
-		mustContain(t, body, `data-layout="`+l.ID+`"`, marks[l.ID])
-		if !strings.Contains(w.Header().Get("Set-Cookie"), cookieLayout+"="+l.ID) {
-			t.Errorf("%s: layout cookie not set: %q", l.ID, w.Header().Values("Set-Cookie"))
-		}
-	}
-}
-
-func TestLayoutActionCycles(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	w := postForm(t, srv, "/actions/layout", "layout=next")
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d", w.Code)
-	}
-	mustContain(t, w.Body.String(), `data-layout="matrix"`)
-	if got := cycleLayout("split", -1); got != "strips" {
-		t.Errorf("prev from split = %q, want strips", got)
-	}
-	if got := layoutFor("nope").ID; got != "split" {
-		t.Errorf("unknown layout = %q, want split", got)
-	}
-}
-
-func TestInspectRendersAccountDetail(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	w := getHTML(t, srv, "/inspect?account=claude-code")
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d", w.Code)
-	}
-	mustContain(t, w.Body.String(), "<h1>claude-code</h1>", "Usage 5h")
-	mustContain(t, getHTML(t, srv, "/inspect?account=cursor-ide").Body.String(), "<h1>cursor-ide</h1>", "Spending")
-	if w := getHTML(t, srv, "/inspect?account=missing"); w.Code != http.StatusNotFound {
-		t.Errorf("missing account status = %d, want 404", w.Code)
 	}
 }
 
@@ -201,5 +116,61 @@ func TestPoolsGroupWindowsByName(t *testing.T) {
 	}
 	if strings.Join(names, ",") != "Gemini:2,Claude/Opus:2,Included:1" {
 		t.Errorf("pools = %v", names)
+	}
+}
+
+// selectedRow returns the account name in the highlighted row.
+func selectedRow(body string) string {
+	_, rest, _ := strings.Cut(body, `class="matrix-row selected"`)
+	_, rest, _ = strings.Cut(rest, `matrix-app-title">`)
+	name, _, _ := strings.Cut(rest, "<")
+	return name
+}
+
+func TestAppFragmentShowsQuotaMatrix(t *testing.T) {
+	srv := testServer(t, Options{Demo: true})
+	// Old bookmarks may still carry layout and expand parameters.
+	for _, path := range []string{"/partial/app?account=claude-code", "/partial/app?account=claude-code&layout=split&expand=claude_code:claude-code"} {
+		w := getHTML(t, srv, path)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d: %s", path, w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		mustContain(t, body, `class="matrix-table"`, "62% left", "theme-vars")
+		if got := selectedRow(body); got != "claude-code" || strings.Count(body, `matrix-row selected`) != 1 {
+			t.Errorf("%s: selected row = %q", path, got)
+		}
+		for _, gone := range []string{"matrix-drawer", "Inspect", "Spending", "matrix-toggle", "<polyline", "au_layout"} {
+			if strings.Contains(body, gone) {
+				t.Errorf("%s: body still has %q", path, gone)
+			}
+		}
+	}
+	if w := getHTML(t, srv, "/inspect?account=claude-code"); w.Code != http.StatusNotFound {
+		t.Errorf("/inspect status = %d, want 404", w.Code)
+	}
+}
+
+func TestAppFragmentKeyboardNavigationMovesSelection(t *testing.T) {
+	srv := testServer(t, Options{Demo: true})
+	first := selectedRow(getHTML(t, srv, "/partial/app").Body.String())
+	next := selectedRow(getHTML(t, srv, "/partial/app?dir=next").Body.String())
+	if first == "" || next == "" || first == next {
+		t.Fatalf("dir=next did not move selection: %q -> %q", first, next)
+	}
+}
+
+func TestRowShowsErrorOnlyWhenNeeded(t *testing.T) {
+	srv := testServer(t, Options{Collect: func() (Envelope, error) {
+		bad := core.NewUsageSnapshot("codex", "bad-box")
+		bad.Status, bad.Message = core.StatusError, "token <expired>"
+		ok := core.NewUsageSnapshot("codex", "ok-box")
+		ok.Status, ok.Message = core.StatusOK, "chatty but fine"
+		return Envelope{Snapshots: []core.UsageSnapshot{bad, ok}}, nil
+	}})
+	body := getHTML(t, srv, "/partial/app").Body.String()
+	mustContain(t, body, `<div class="matrix-error">token &lt;expired&gt;</div>`)
+	if strings.Contains(body, "chatty but fine") {
+		t.Error("healthy account shows a message")
 	}
 }

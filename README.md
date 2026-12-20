@@ -32,9 +32,9 @@ agentusage doctor                # health checks
 agentusage doctor --detect       # what was detected, and from where
 ```
 
-Terminal keys: `j`/`k` move, `r`/`R` refresh one/all, `u` used/left, `t` theme, `/` filter, `i` details, `q` quit.
+Terminal keys: `j`/`k` move, `r`/`R` refresh one/all, `u` used/left, `t` theme, `/` filter, `q` quit.
 
-Web keys: `v` layout, `t` theme, `u` used/left, `/` filter, `p` providers, `?` all shortcuts.
+Web keys: `j`/`k` move, `r`/`R` refresh one/all, `t` theme, `u` used/left, `/` filter, `p` providers, `?` all shortcuts.
 
 ### Sign in to Claude
 

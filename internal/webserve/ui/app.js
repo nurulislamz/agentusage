@@ -5,7 +5,7 @@
 (() => {
   "use strict";
   const TOKEN_KEY = "au-serve-token";
-  const KEYS_HINT = "j/k move · enter open · / filter · u used/remaining · r refresh · R refresh all · t/T theme · v/V layout · p providers";
+  const KEYS_HINT = "j/k move · / filter · u used/remaining · r refresh · R refresh all · t/T theme · p providers";
   const $ = (id) => document.getElementById(id);
   const click = (id) => { const el = $(id); if (el) el.click(); };
   const isOpen = (id) => { const el = $(id); return Boolean(el && !el.hidden); };
@@ -69,17 +69,6 @@
     if (ev.key === "Enter") { ev.preventDefault(); closeFilter(true); }
   });
 
-  // Inspect modal (card layouts open an account here).
-  const closeInspect = () => { $("inspect-modal").hidden = true; };
-  document.addEventListener("htmx:afterSwap", (ev) => {
-    if (ev.detail.target && ev.detail.target.id === "inspect-content") {
-      $("inspect-modal").hidden = false;
-      $("inspect-close").focus();
-    }
-  });
-  $("inspect-close").addEventListener("click", closeInspect);
-  $("inspect-modal").addEventListener("click", (ev) => { if (ev.target === $("inspect-modal")) closeInspect(); });
-
   // Providers panel.
   const closeProviders = () => { $("providers-panel").hidden = true; };
   document.addEventListener("htmx:afterSwap", (ev) => {
@@ -107,13 +96,12 @@
 
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
-      if (isOpen("inspect-modal")) { ev.preventDefault(); closeInspect(); }
-      else if (isOpen("filter-bar")) { ev.preventDefault(); closeFilter(false); }
+      if (isOpen("filter-bar")) { ev.preventDefault(); closeFilter(false); }
       else if (isOpen("providers-panel")) { ev.preventDefault(); closeProviders(); }
       else if (document.querySelector(".search.has-query")) { ev.preventDefault(); clearFilter(); }
       return;
     }
-    if (isOpen("token-modal") || isOpen("filter-bar") || isOpen("inspect-modal")) return;
+    if (isOpen("token-modal") || isOpen("filter-bar")) return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const t = ev.target;
     if (t && t.matches && (t.matches("input, textarea, select") || t.isContentEditable)) return;
@@ -121,17 +109,6 @@
       case "ArrowUp": case "k": click("key-prev"); break;
       case "ArrowDown": case "j": click("key-next"); break;
       case "/": ev.preventDefault(); openFilter(); break;
-      case "Enter":
-        if (t && t.closest && t.closest(".matrix-row")) { t.closest(".matrix-row").click(); break; }
-        if (t && t.closest && t.closest("button, a")) break; // native activation
-        if (($("app") || {}).dataset && $("app").dataset.layout === "matrix") {
-          ev.preventDefault();
-          const row = document.querySelector(".matrix-row.selected");
-          if (row) row.click();
-        } else if (($("app") || {}).dataset && $("app").dataset.layout !== "split") { ev.preventDefault(); click("key-inspect"); }
-        break;
-      case "v": click("key-layout-next"); break;
-      case "V": click("key-layout-prev"); break;
       case "?": ev.preventDefault(); showToast(KEYS_HINT); break;
       case "r": click("key-refresh"); break;
       case "R": click("footer-btn-refresh-all"); break;
@@ -144,7 +121,7 @@
     }
   });
 
-  // Keep the selected roster item visible after keyboard navigation.
+  // Keep the selected row visible after keyboard navigation.
   document.addEventListener("htmx:afterSettle", () => {
     const sel = document.querySelector("#app .selected");
     if (sel) sel.scrollIntoView({ block: "nearest" });

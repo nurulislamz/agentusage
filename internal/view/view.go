@@ -1,7 +1,7 @@
 // Package view turns provider usage snapshots into display-ready panels.
 //
 // It is the single place that decides what an account panel shows: quota
-// gauges, breakdown tables, a daily trend and diagnostic info. The terminal
+// gauges, resets, the plan and a short error. The terminal
 // dashboard (internal/tui) and the web dashboard (internal/webserve) both
 // render these structs, so the two always show the same information.
 package view
@@ -32,21 +32,19 @@ type Account struct {
 	Badge        string      `json:"badge"`
 	Tone         Tone        `json:"tone"`
 	Plan         string      `json:"plan,omitempty"`
-	Message      string      `json:"message,omitempty"`
-	Summary      string      `json:"summary,omitempty"`
-	UpdatedAt    time.Time   `json:"updated_at"`
+	// Balance is the prepaid credit left ("$34.20"), for pay-as-you-go providers.
+	Balance string `json:"balance,omitempty"`
+	// Error says in one line what needs attention; empty when all is well.
+	Error     string    `json:"error,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 	// StaleFor is the age of the quota numbers ("3h 20m") when the provider is
 	// reusing saved ones because live fetches fail; empty when they're live.
 	StaleFor string `json:"stale_for,omitempty"`
 
-	Gauges   []Gauge   `json:"gauges,omitempty"`
-	Sections []Section `json:"sections,omitempty"`
-	Trend    *Trend    `json:"trend,omitempty"`
+	Gauges []Gauge `json:"gauges,omitempty"`
 	// Resets lists every upcoming reset (quota windows and billing cycles),
 	// soonest first.
 	Resets []Reset `json:"resets,omitempty"`
-	// Info holds raw attributes and diagnostics, shown collapsed.
-	Info []Row `json:"info,omitempty"`
 }
 
 // Reset is one upcoming reset, such as the 5h window or a billing cycle.
@@ -84,28 +82,6 @@ type Gauge struct {
 
 // RemainingPercent is the share of the window still available.
 func (g Gauge) RemainingPercent() float64 { return 100 - g.UsedPercent }
-
-// Section is a titled table, such as "Models" or "Spending".
-type Section struct {
-	Title string `json:"title"`
-	Rows  []Row  `json:"rows"`
-}
-
-// Row is one table line. Share (0–1) draws a proportion bar when set.
-type Row struct {
-	Label string  `json:"label"`
-	Value string  `json:"value"`
-	Note  string  `json:"note,omitempty"`
-	Share float64 `json:"share,omitempty"`
-	Tone  Tone    `json:"tone,omitempty"`
-}
-
-// Trend is a daily series drawn as a sparkline.
-type Trend struct {
-	Label  string           `json:"label"`
-	Total  string           `json:"total"`
-	Points []core.TimePoint `json:"points"`
-}
 
 // Tightest returns the gauge with the least remaining headroom.
 func (a Account) Tightest() (Gauge, bool) {

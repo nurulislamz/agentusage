@@ -18,25 +18,27 @@ type CatalogEntry struct {
 
 // Envelope is the JSON payload served at GET /api/v1/snapshots.
 type Envelope struct {
-	SchemaVersion          string               `json:"schema_version"`
-	GeneratedAt            time.Time            `json:"generated_at"`
-	AgentUsageVersion      string               `json:"agentusage_version"`
-	Source                 string               `json:"source"`
-	TimeWindow             string               `json:"time_window"`
-	Theme                  string               `json:"theme"`
-	RefreshIntervalSeconds int                  `json:"refresh_interval_seconds"`
-	UsageMode              string               `json:"usage_mode"`
-	TimeWindowLabel        string               `json:"time_window_label,omitempty"`
-	OkCount                int                  `json:"ok_count"`
-	WarnCount              int                  `json:"warn_count"`
-	ErrCount               int                  `json:"err_count"`
-	ProviderCount          int                  `json:"provider_count"`
-	Catalog                []CatalogEntry       `json:"catalog"`
-	ThemeTokens            ThemeTokens          `json:"theme_tokens"`
-	AvailableThemes        []string             `json:"available_themes,omitempty"`
-	Error                  string               `json:"error,omitempty"`
-	Views                  []view.Account       `json:"views"`
-	Snapshots              []core.UsageSnapshot `json:"snapshots"`
+	SchemaVersion          string         `json:"schema_version"`
+	GeneratedAt            time.Time      `json:"generated_at"`
+	AgentUsageVersion      string         `json:"agentusage_version"`
+	Source                 string         `json:"source"`
+	TimeWindow             string         `json:"time_window"`
+	Theme                  string         `json:"theme"`
+	RefreshIntervalSeconds int            `json:"refresh_interval_seconds"`
+	UsageMode              string         `json:"usage_mode"`
+	TimeWindowLabel        string         `json:"time_window_label,omitempty"`
+	OkCount                int            `json:"ok_count"`
+	WarnCount              int            `json:"warn_count"`
+	ErrCount               int            `json:"err_count"`
+	ProviderCount          int            `json:"provider_count"`
+	Catalog                []CatalogEntry `json:"catalog"`
+	ThemeTokens            ThemeTokens    `json:"theme_tokens"`
+	AvailableThemes        []string       `json:"available_themes,omitempty"`
+	Error                  string         `json:"error,omitempty"`
+	Views                  []view.Account `json:"views"`
+	// Snapshots is what Views was built from. It stays in-process: the JSON
+	// carries quotas, not raw provider data.
+	Snapshots []core.UsageSnapshot `json:"-"`
 }
 
 // ThemeTokens carries palette values for the browser dashboard.
