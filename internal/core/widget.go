@@ -159,6 +159,10 @@ type DashboardWidget struct {
 	// reset entries meets/exceeds this value, reset pills are grouped.
 	ResetCompactThreshold int
 
+	// QuotaOnly hides the usage breakdown sections (spending, models, clients,
+	// projects, tools, other), leaving the quota windows and resets.
+	QuotaOnly bool
+
 	GaugePriority               []string
 	StackedGaugeKeys            map[string]StackedGaugeConfig
 	GaugeMaxLines               int
@@ -194,6 +198,7 @@ func (w DashboardWidget) IsZero() bool {
 		w.APIKeyEnv == "" &&
 		w.DefaultAccountID == "" &&
 		w.ResetCompactThreshold == 0 &&
+		!w.QuotaOnly &&
 		len(w.GaugePriority) == 0 &&
 		w.GaugeMaxLines == 0 &&
 		len(w.CompactRows) == 0 &&

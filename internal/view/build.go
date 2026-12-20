@@ -41,6 +41,13 @@ func Build(snap core.UsageSnapshot, opt Options) Account {
 	a.Trend = b.trend()
 	a.Resets = b.allResets(a.Gauges)
 	a.Info = infoRows(snap)
+	if a.StaleFor = staleFor(snap, b.now); a.StaleFor != "" {
+		note := "Quota numbers are " + a.StaleFor + " old"
+		if a.Message != "" {
+			note += " · " + a.Message
+		}
+		a.Message = note
+	}
 	a.Badge, a.Tone = badge(a)
 	a.Summary = summary(a)
 	return a
@@ -118,6 +125,10 @@ func (b *builder) sections() []Section {
 		if len(rows) > 0 {
 			out = append(out, Section{Title: title, Rows: rows})
 		}
+	}
+	if b.widget.QuotaOnly {
+		add("Resets", b.resets())
+		return out
 	}
 	if !b.hideCosts {
 		add("Spending", b.spending())
@@ -575,7 +586,22 @@ func planName(snap core.UsageSnapshot) string {
 	return ""
 }
 
+// staleAfter lets a failed poll or two pass before quotas are called stale.
+const staleAfter = 5 * time.Minute
+
+// staleFor returns the age of reused quota numbers, or "" when they're live.
+func staleFor(snap core.UsageSnapshot, now time.Time) string {
+	asOf, err := time.Parse(time.RFC3339, snap.Diagnostics[core.DiagnosticQuotaAsOf])
+	if err != nil || now.Sub(asOf) < staleAfter {
+		return ""
+	}
+	return formatDuration(now.Sub(asOf))
+}
+
 func badge(a Account) (string, Tone) {
+	if a.StaleFor != "" && a.Status != core.StatusAuth && a.Status != core.StatusError {
+		return "STALE " + a.StaleFor, ToneWarn
+	}
 	switch a.Status {
 	case core.StatusOK:
 		if g, ok := a.Tightest(); ok && g.Tone != ToneOK {

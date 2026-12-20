@@ -56,7 +56,6 @@ func TestAppFragmentShowsRosterAndSelectedAccount(t *testing.T) {
 		`class="roster"`,
 		`<h1>claude-code</h1>`,
 		"Usage 5h", "62% left", // quota gauge from the view model
-		"Spending", "$9.20", // spending section
 		"theme-vars", // theme palette pushed out-of-band
 	)
 	if strings.Count(body, ` selected"`) < 1 || strings.Count(body, `class="item ok selected"`)+strings.Count(body, `class="item warn selected"`)+strings.Count(body, `class="item crit selected"`)+strings.Count(body, `class="item dim selected"`) != 1 {
@@ -161,7 +160,8 @@ func TestInspectRendersAccountDetail(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
-	mustContain(t, w.Body.String(), "<h1>claude-code</h1>", "Usage 5h", "Spending")
+	mustContain(t, w.Body.String(), "<h1>claude-code</h1>", "Usage 5h")
+	mustContain(t, getHTML(t, srv, "/inspect?account=cursor-ide").Body.String(), "<h1>cursor-ide</h1>", "Spending")
 	if w := getHTML(t, srv, "/inspect?account=missing"); w.Code != http.StatusNotFound {
 		t.Errorf("missing account status = %d, want 404", w.Code)
 	}

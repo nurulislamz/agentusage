@@ -35,6 +35,9 @@ type Account struct {
 	Message      string      `json:"message,omitempty"`
 	Summary      string      `json:"summary,omitempty"`
 	UpdatedAt    time.Time   `json:"updated_at"`
+	// StaleFor is the age of the quota numbers ("3h 20m") when the provider is
+	// reusing saved ones because live fetches fail; empty when they're live.
+	StaleFor string `json:"stale_for,omitempty"`
 
 	Gauges   []Gauge   `json:"gauges,omitempty"`
 	Sections []Section `json:"sections,omitempty"`

@@ -360,6 +360,12 @@ func TestReadUsageAPI_PinsSuccessfulAuthSource(t *testing.T) {
 	if snap3.Raw["usage_api_cached"] != "true" {
 		t.Fatalf("third call: expected cached fallback, got Raw=%v", snap3.Raw)
 	}
+	if asOf, err := time.Parse(time.RFC3339, snap3.Diagnostics[core.DiagnosticQuotaAsOf]); err != nil || time.Since(asOf) > time.Minute {
+		t.Fatalf("third call: quota_as_of = %q, want the time of the last live fetch", snap3.Diagnostics[core.DiagnosticQuotaAsOf])
+	}
+	if _, ok := snap2.Diagnostics[core.DiagnosticQuotaAsOf]; ok {
+		t.Fatal("live fetch must not be marked with quota_as_of")
+	}
 	if got := p.getLastUsageAuthSource(); got != "" {
 		t.Fatalf("pin should clear once the pinned source fails, got %q", got)
 	}

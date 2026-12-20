@@ -9,8 +9,8 @@
       <button type="button" class="provider-move-btn" data-move="down" title="Move {{.ProviderName}} down" aria-label="Move {{.ProviderName}} down">{{template "icon-down"}}</button>
     </div>
   </div>
-  {{if .NeedsSignIn}}<div class="providers-signin" data-auth="claude">
-    <span class="providers-signin-state">Live 5h/7d quota unavailable — sign in to Claude</span>
+  {{if .SignInNote}}<div class="providers-signin" data-auth="claude">
+    <span class="providers-signin-state">{{.SignInNote}}</span>
     <button type="button" class="providers-btn" data-signin-start>Sign in</button>
     <form class="providers-signin-form" data-signin-form hidden>
       <input type="text" name="code" placeholder="Paste the code from Claude" autocomplete="off" spellcheck="false" aria-label="Claude authorization code">

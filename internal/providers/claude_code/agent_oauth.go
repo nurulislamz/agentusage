@@ -142,6 +142,13 @@ func randomURLToken(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// HasAgentSignIn reports whether agentusage has its own Claude sign-in stored,
+// as opposed to borrowing the Claude Code CLI's token.
+func HasAgentSignIn() bool {
+	tok, ok, err := config.LoadOAuthTokenFrom(agentOAuthCredsPath(), AgentOAuthAccountID)
+	return err == nil && ok && tok.AccessToken != ""
+}
+
 type claudeTokenResponse struct {
 	AccessToken  string  `json:"access_token"`
 	RefreshToken string  `json:"refresh_token"`

@@ -84,6 +84,13 @@ func WithColorRole(role core.DashboardColorRole) DashboardOption {
 	}
 }
 
+// WithQuotaOnly hides the usage breakdown sections.
+func WithQuotaOnly() DashboardOption {
+	return func(cfg *core.DashboardWidget) {
+		cfg.QuotaOnly = true
+	}
+}
+
 func WithGaugePriority(keys ...string) DashboardOption {
 	return func(cfg *core.DashboardWidget) {
 		cfg.GaugePriority = keys

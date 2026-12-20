@@ -49,13 +49,30 @@ func TestBuildGaugeToneFollowsThresholds(t *testing.T) {
 }
 
 func TestBuildSpendingSectionAndHideCosts(t *testing.T) {
-	a := Build(claudeSnap(), Options{Now: now})
+	s := claudeSnap()
+	s.ProviderID = "codex" // Claude shows no breakdown sections
+	a := Build(s, Options{Now: now})
 	if !hasSection(a, "Spending") {
 		t.Fatalf("missing Spending section: %+v", a.Sections)
 	}
-	hidden := Build(claudeSnap(), Options{Now: now, hideCostsGlobal: boolPtr(true)})
+	hidden := Build(s, Options{Now: now, hideCostsGlobal: boolPtr(true)})
 	if hasSection(hidden, "Spending") {
 		t.Errorf("Spending shown with costs hidden")
+	}
+}
+
+func TestClaudeShowsQuotaWithoutBreakdowns(t *testing.T) {
+	s := claudeSnap()
+	s.Metrics["tool_bash"] = core.Metric{Used: core.Float64Ptr(5), Unit: "calls"}
+	s.Metrics["total_prompts"] = core.Metric{Used: core.Float64Ptr(9), Unit: "prompts"}
+	a := Build(s, Options{Now: now})
+	if len(a.Gauges) == 0 {
+		t.Error("quota gauges missing")
+	}
+	for _, sec := range a.Sections {
+		if sec.Title != "Resets" {
+			t.Errorf("unexpected section %q", sec.Title)
+		}
 	}
 }
 

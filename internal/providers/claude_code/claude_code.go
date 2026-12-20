@@ -22,6 +22,7 @@ type Provider struct {
 	providerbase.Base
 	mu                  sync.Mutex
 	usageAPICache       *usageResponse // last successful Usage API response
+	usageAPICachedAt    time.Time      // when usageAPICache was fetched
 	lastUsageAuthSource string         // name of the usageAuthSource that last succeeded; empty until a first success
 
 	jsonlCacheMu sync.Mutex
@@ -677,12 +678,16 @@ func (p *Provider) applyFetchedUsage(usage *usageResponse, snap *core.UsageSnaps
 // applyCachedUsage applies the last cached usage response to snap, if any,
 // reporting whether a cached value was available.
 func (p *Provider) applyCachedUsage(snap *core.UsageSnapshot) bool {
-	cached := p.getCachedUsage()
+	cached, fetchedAt := p.getCachedUsage()
 	if cached == nil {
 		return false
 	}
 	applyUsageResponse(cached, snap, time.Now())
 	snap.Raw["usage_api_cached"] = "true"
+	if snap.Diagnostics == nil {
+		snap.Diagnostics = make(map[string]string)
+	}
+	snap.Diagnostics[core.DiagnosticQuotaAsOf] = fetchedAt.UTC().Format(time.RFC3339)
 	return true
 }
 
@@ -700,16 +705,16 @@ func cacheFiveHourFromSnapshot(snap *core.UsageSnapshot) {
 	}
 }
 
-func (p *Provider) getCachedUsage() *usageResponse {
+func (p *Provider) getCachedUsage() (*usageResponse, time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.usageAPICache
+	return p.usageAPICache, p.usageAPICachedAt
 }
 
 func (p *Provider) setCachedUsage(u *usageResponse) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.usageAPICache = u
+	p.usageAPICache, p.usageAPICachedAt = u, time.Now()
 }
 
 func (p *Provider) getLastUsageAuthSource() string {

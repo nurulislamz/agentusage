@@ -28,9 +28,8 @@ type ProviderPanelGroup struct {
 	ProviderID   string
 	ProviderName string
 	Rows         []ProviderPanelRow
-	// NeedsSignIn is set for providers whose live data is unavailable until
-	// the user signs in from the browser; it is false once they're working.
-	NeedsSignIn bool
+	// SignInNote, when set, offers a browser sign-in and says why.
+	SignInNote string
 }
 
 // providerPanelData is the template payload for the providers dropdown.
@@ -141,7 +140,7 @@ func (s *Server) providerPanelGroups(env Envelope, providerOrder ...string) []Pr
 			return g.Rows[i].AccountID < g.Rows[j].AccountID
 		})
 		if g.ProviderID == "claude_code" {
-			g.NeedsSignIn = claudeNeedsSignIn(env)
+			g.SignInNote = claudeSignInNote(env)
 		}
 		out = append(out, *g)
 	}

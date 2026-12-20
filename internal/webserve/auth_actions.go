@@ -67,6 +67,20 @@ func claudeNeedsSignIn(env Envelope) bool {
 	return true
 }
 
+// hasClaudeSignIn is a variable so tests don't read the real credentials.
+var hasClaudeSignIn = claude_code.HasAgentSignIn
+
+// claudeSignInNote says why to sign in to Claude, or "" when there's no need.
+func claudeSignInNote(env Envelope) string {
+	switch {
+	case claudeNeedsSignIn(env):
+		return "Live 5h/7d quota unavailable — sign in to Claude"
+	case !hasClaudeSignIn():
+		return "Using Claude Code's login, which stops updating when it expires"
+	}
+	return ""
+}
+
 // apiKeyProviders returns provider IDs that authenticate with a pasted API key.
 func apiKeyProviders() map[string]bool {
 	out := make(map[string]bool)

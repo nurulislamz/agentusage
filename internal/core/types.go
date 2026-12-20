@@ -59,6 +59,11 @@ type UsageSnapshot struct {
 	Message     string                 `json:"message,omitempty"`      // human-readable summary
 }
 
+// DiagnosticQuotaAsOf is the Diagnostics key a provider sets (RFC 3339) when
+// it reuses saved quota numbers because the live fetch failed. Its value is
+// when those numbers were really fetched, unlike Timestamp, which is the poll.
+const DiagnosticQuotaAsOf = "quota_as_of"
+
 func NewUsageSnapshot(providerID, accountID string) UsageSnapshot {
 	return UsageSnapshot{
 		ProviderID:  providerID,

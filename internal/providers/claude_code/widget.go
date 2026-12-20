@@ -8,6 +8,7 @@ import (
 func dashboardWidget() core.DashboardWidget {
 	return providerbase.CodingToolDashboard(
 		providerbase.WithColorRole(core.DashboardColorRoleLavender),
+		providerbase.WithQuotaOnly(),
 		providerbase.WithGaugePriority(
 			"usage_five_hour", "usage_seven_day", "usage_seven_day_sonnet", "usage_seven_day_opus", "usage_seven_day_cowork",
 		),
