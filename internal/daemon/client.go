@@ -116,46 +116,6 @@ func (c *Client) ReadModel(
 	return out.Snapshots, nil
 }
 
-func (c *Client) IngestHook(
-	ctx context.Context,
-	source string,
-	accountID string,
-	payload []byte,
-) (HookResponse, error) {
-	endpoint := "http://unix/v1/hook/" + url.PathEscape(strings.TrimSpace(source))
-	if strings.TrimSpace(accountID) != "" {
-		endpoint += "?account_id=" + url.QueryEscape(strings.TrimSpace(accountID))
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return HookResponse{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return HookResponse{}, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		return HookResponse{}, fmt.Errorf("daemon hook ingest failed: %s", strings.TrimSpace(string(body)))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return HookResponse{}, fmt.Errorf("daemon: reading hook response body: %w", err)
-	}
-
-	var out HookResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return HookResponse{}, fmt.Errorf("decode daemon hook response: %w", err)
-	}
-	return out, nil
-}
-
 // RequestPoll asks the daemon to run provider Fetch() immediately.
 func (c *Client) RequestPoll(ctx context.Context) error {
 	return c.requestPoll(ctx, false, "", false)

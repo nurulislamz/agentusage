@@ -1,8 +1,6 @@
 package copilot
 
 import (
-	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -10,84 +8,6 @@ import (
 )
 
 func float64Ptr(v float64) *float64 { return &v }
-
-func TestParseSimpleYAML(t *testing.T) {
-	input := `id: abc-123
-cwd: /home/user/project
-git_root: /home/user/project
-repository: user/project
-branch: main
-summary_count: 0
-created_at: 2026-02-20T01:07:33.336Z
-updated_at: 2026-02-20T01:07:59.359Z
-summary: hello world`
-
-	got := parseSimpleYAML(input)
-
-	tests := map[string]string{
-		"id":         "abc-123",
-		"cwd":        "/home/user/project",
-		"repository": "user/project",
-		"branch":     "main",
-		"summary":    "hello world",
-		"created_at": "2026-02-20T01:07:33.336Z",
-		"updated_at": "2026-02-20T01:07:59.359Z",
-	}
-	for k, want := range tests {
-		if got[k] != want {
-			t.Errorf("parseSimpleYAML[%q] = %q, want %q", k, got[k], want)
-		}
-	}
-}
-
-func TestParseSimpleYAML_Empty(t *testing.T) {
-	got := parseSimpleYAML("")
-	if len(got) != 0 {
-		t.Errorf("expected empty map, got %d entries", len(got))
-	}
-}
-
-func TestParseSimpleYAML_Comments(t *testing.T) {
-	input := `# comment
-key: value
-# another comment
-key2: value2`
-	got := parseSimpleYAML(input)
-	if got["key"] != "value" || got["key2"] != "value2" {
-		t.Errorf("unexpected: %v", got)
-	}
-	if len(got) != 2 {
-		t.Errorf("expected 2 entries, got %d", len(got))
-	}
-}
-
-func TestMapToSeries(t *testing.T) {
-	m := map[string]float64{
-		"2026-02-20": 5,
-		"2026-02-18": 3,
-		"2026-02-19": 7,
-	}
-	series := core.SortedTimePoints(m)
-	if len(series) != 3 {
-		t.Fatalf("expected 3 points, got %d", len(series))
-	}
-	if series[0].Date != "2026-02-18" {
-		t.Errorf("expected first date 2026-02-18, got %s", series[0].Date)
-	}
-	if series[2].Date != "2026-02-20" {
-		t.Errorf("expected last date 2026-02-20, got %s", series[2].Date)
-	}
-	if series[1].Value != 7 {
-		t.Errorf("expected middle value 7, got %f", series[1].Value)
-	}
-}
-
-func TestMapToSeries_Empty(t *testing.T) {
-	series := core.SortedTimePoints(map[string]float64{})
-	if len(series) != 0 {
-		t.Errorf("expected 0 points, got %d", len(series))
-	}
-}
 
 func TestSKULabel(t *testing.T) {
 	tests := []struct {
@@ -394,120 +314,6 @@ func TestOrgBillingParsing(t *testing.T) {
 	}
 }
 
-func TestOrgMetricsParsing(t *testing.T) {
-	body := `[
-		{
-			"date": "2026-02-18",
-			"total_active_users": 15,
-			"total_engaged_users": 12,
-			"copilot_ide_code_completions": {
-				"total_engaged_users": 10,
-				"editors": [
-					{
-						"name": "vscode",
-						"models": [
-							{
-								"name": "default",
-								"is_custom_model": false,
-								"total_engaged_users": 10,
-								"total_code_suggestions": 500,
-								"total_code_acceptances": 200,
-								"total_code_lines_suggested": 1000,
-								"total_code_lines_accepted": 400
-							}
-						]
-					}
-				]
-			},
-			"copilot_ide_chat": {
-				"total_engaged_users": 8,
-				"editors": [
-					{
-						"name": "vscode",
-						"models": [
-							{
-								"name": "gpt-4o",
-								"is_custom_model": false,
-								"total_engaged_users": 8,
-								"total_chats": 45,
-								"total_chat_copy_events": 10,
-								"total_chat_insertion_events": 5
-							}
-						]
-					}
-				]
-			}
-		}
-	]`
-
-	var days []orgMetricsDay
-	if err := unmarshalJSON(body, &days); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
-	}
-
-	if len(days) != 1 {
-		t.Fatalf("expected 1 day, got %d", len(days))
-	}
-
-	day := days[0]
-	if day.Date != "2026-02-18" {
-		t.Errorf("Date = %q", day.Date)
-	}
-	if day.TotalActiveUsers != 15 {
-		t.Errorf("TotalActiveUsers = %d", day.TotalActiveUsers)
-	}
-	if day.Completions == nil {
-		t.Fatal("Completions is nil")
-	}
-	if len(day.Completions.Editors) != 1 {
-		t.Fatalf("expected 1 editor, got %d", len(day.Completions.Editors))
-	}
-	model := day.Completions.Editors[0].Models[0]
-	if model.TotalSuggestions != 500 {
-		t.Errorf("TotalSuggestions = %d", model.TotalSuggestions)
-	}
-	if model.TotalAcceptances != 200 {
-		t.Errorf("TotalAcceptances = %d", model.TotalAcceptances)
-	}
-
-	if day.IDEChat == nil {
-		t.Fatal("IDEChat is nil")
-	}
-	chatModel := day.IDEChat.Editors[0].Models[0]
-	if chatModel.TotalChats != 45 {
-		t.Errorf("TotalChats = %d", chatModel.TotalChats)
-	}
-}
-
-func TestCopilotConfigParsing(t *testing.T) {
-	body := `{
-		"banner": "never",
-		"model": "gpt-5-mini",
-		"asked_setup_terminals": ["cursor"],
-		"render_markdown": true,
-		"reasoning_effort": "high",
-		"experimental": true
-	}`
-
-	var cfg copilotConfig
-	if err := unmarshalJSON(body, &cfg); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
-	}
-
-	if cfg.Model != "gpt-5-mini" {
-		t.Errorf("Model = %q", cfg.Model)
-	}
-	if cfg.ReasoningEffort != "high" {
-		t.Errorf("ReasoningEffort = %q", cfg.ReasoningEffort)
-	}
-	if !cfg.Experimental {
-		t.Error("Experimental should be true")
-	}
-	if !cfg.RenderMarkdown {
-		t.Error("RenderMarkdown should be true")
-	}
-}
-
 func TestSessionEventParsing(t *testing.T) {
 	body := `{
 		"type": "user.message",
@@ -532,14 +338,26 @@ func TestSessionEventParsing(t *testing.T) {
 	}
 }
 
-func TestResetDateParsing(t *testing.T) {
-	dateStr := "2026-03-17"
-	t1, err := time.Parse("2006-01-02", dateStr)
-	if err != nil {
-		t.Fatalf("parse failed: %v", err)
+func TestParseCopilotTime(t *testing.T) {
+	tests := []struct {
+		input string
+		year  int
+	}{
+		{"2026-02-20T01:07:59Z", 2026},
+		{"2026-02-20T01:07:59.350Z", 2026},
+		{"2026-02-20T01:07:59+01:00", 2026},
+		{"2026-03-17", 2026},
+		{"", 0},
+		{"garbage", 0},
 	}
-	if t1.Year() != 2026 || t1.Month() != 3 || t1.Day() != 17 {
-		t.Errorf("parsed date = %v", t1)
+	for _, tt := range tests {
+		got := parseCopilotTime(tt.input)
+		if tt.year == 0 && !got.IsZero() {
+			t.Errorf("parseCopilotTime(%q) should be zero", tt.input)
+		}
+		if tt.year != 0 && got.Year() != tt.year {
+			t.Errorf("parseCopilotTime(%q).Year() = %d, want %d", tt.input, got.Year(), tt.year)
+		}
 	}
 }
 
@@ -579,236 +397,5 @@ func TestUsageStatusMessage(t *testing.T) {
 				t.Errorf("usageStatusMessage() = %q, want %q", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestModelChangeDataParsing(t *testing.T) {
-	body := `{"newModel": "gpt-5-mini"}`
-	var mc modelChangeData
-	if err := unmarshalJSON(body, &mc); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
-	}
-	if mc.NewModel != "gpt-5-mini" {
-		t.Errorf("NewModel = %q, want %q", mc.NewModel, "gpt-5-mini")
-	}
-}
-
-func TestModelChangeDataParsing_WithOld(t *testing.T) {
-	body := `{"oldModel": "claude-sonnet-4.6", "newModel": "gpt-5-mini"}`
-	var mc modelChangeData
-	if err := unmarshalJSON(body, &mc); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
-	}
-	if mc.OldModel != "claude-sonnet-4.6" {
-		t.Errorf("OldModel = %q", mc.OldModel)
-	}
-	if mc.NewModel != "gpt-5-mini" {
-		t.Errorf("NewModel = %q", mc.NewModel)
-	}
-}
-
-func TestSessionInfoDataParsing(t *testing.T) {
-	body := `{"infoType": "model", "message": "Model changed to: gpt-5-mini (high)"}`
-	var info sessionInfoData
-	if err := unmarshalJSON(body, &info); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
-	}
-	if info.InfoType != "model" {
-		t.Errorf("InfoType = %q", info.InfoType)
-	}
-	if info.Message != "Model changed to: gpt-5-mini (high)" {
-		t.Errorf("Message = %q", info.Message)
-	}
-}
-
-func TestParseCompactionLine(t *testing.T) {
-	tests := []struct {
-		line      string
-		wantUsed  int
-		wantTotal int
-	}{
-		{
-			"2026-02-20T01:06:10.578Z [INFO] CompactionProcessor: Utilization 13.3% (16987/128000 tokens) below threshold 80%",
-			16987, 128000,
-		},
-		{
-			"2026-02-20T01:07:59.803Z [INFO] CompactionProcessor: Utilization 13.4% (17160/128000 tokens) below threshold 80%",
-			17160, 128000,
-		},
-		{
-			"garbage line",
-			0, 0,
-		},
-	}
-	for _, tt := range tests {
-		entry := parseCompactionLine(tt.line)
-		if entry.Used != tt.wantUsed {
-			t.Errorf("parseCompactionLine(%q).Used = %d, want %d", tt.line[:min(40, len(tt.line))], entry.Used, tt.wantUsed)
-		}
-		if entry.Total != tt.wantTotal {
-			t.Errorf("parseCompactionLine(%q).Total = %d, want %d", tt.line[:min(40, len(tt.line))], entry.Total, tt.wantTotal)
-		}
-	}
-}
-
-func TestParseCompactionLine_Timestamp(t *testing.T) {
-	line := "2026-02-20T01:07:59.803Z [INFO] CompactionProcessor: Utilization 13.4% (17160/128000 tokens) below threshold 80%"
-	entry := parseCompactionLine(line)
-	if entry.Timestamp.IsZero() {
-		t.Error("expected non-zero timestamp")
-	}
-	if entry.Timestamp.Year() != 2026 || entry.Timestamp.Month() != 2 || entry.Timestamp.Day() != 20 {
-		t.Errorf("timestamp = %v", entry.Timestamp)
-	}
-}
-
-func TestParseDayFromTimestamp(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"2026-02-20T01:07:59.350Z", "2026-02-20"},
-		{"2026-02-20T01:07:59Z", "2026-02-20"},
-		{"", ""},
-		{"not-a-date", ""},
-	}
-	for _, tt := range tests {
-		got := parseDayFromTimestamp(tt.input)
-		if got != tt.want {
-			t.Errorf("parseDayFromTimestamp(%q) = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}
-
-func TestExtractModelFromInfoMsg(t *testing.T) {
-	tests := []struct {
-		message string
-		want    string
-	}{
-		{"Model changed to: gpt-5-mini (high)", "gpt-5-mini"},
-		{"Model changed to: claude-haiku-4.5", "claude-haiku-4.5"},
-		{"Model changed to: claude-sonnet-4.6 (medium)", "claude-sonnet-4.6"},
-		{"something else", ""},
-		{"", ""},
-	}
-	for _, tt := range tests {
-		got := extractModelFromInfoMsg(tt.message)
-		if got != tt.want {
-			t.Errorf("extractModelFromInfoMsg(%q) = %q, want %q", tt.message, got, tt.want)
-		}
-	}
-}
-
-func TestNormalizeCopilotClient(t *testing.T) {
-	tests := []struct {
-		name string
-		repo string
-		cwd  string
-		want string
-	}{
-		{name: "repo preferred", repo: "owner/repo", cwd: "/tmp/project", want: "owner/repo"},
-		{name: "cwd fallback", repo: "", cwd: "/tmp/project", want: "project"},
-		{name: "default cli", repo: "", cwd: "", want: "cli"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := normalizeCopilotClient(tt.repo, tt.cwd); got != tt.want {
-				t.Fatalf("normalizeCopilotClient(%q, %q) = %q, want %q", tt.repo, tt.cwd, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestFlexParseTime(t *testing.T) {
-	tests := []struct {
-		input string
-		year  int
-	}{
-		{"2026-02-20T01:07:59Z", 2026},
-		{"2026-02-20T01:07:59.350Z", 2026},
-		{"2026-02-20T01:07:59+01:00", 2026},
-		{"", 0},
-		{"garbage", 0},
-	}
-	for _, tt := range tests {
-		got := flexParseTime(tt.input)
-		if tt.year == 0 && !got.IsZero() {
-			t.Errorf("flexParseTime(%q) should be zero", tt.input)
-		}
-		if tt.year != 0 && got.Year() != tt.year {
-			t.Errorf("flexParseTime(%q).Year() = %d, want %d", tt.input, got.Year(), tt.year)
-		}
-	}
-}
-
-func TestFormatModelMap(t *testing.T) {
-	got := formatModelMap(map[string]int{
-		"gpt-5-mini":        3,
-		"claude-sonnet-4.6": 5,
-	}, "msgs")
-	if !strings.Contains(got, "claude-sonnet-4.6: 5 msgs") {
-		t.Errorf("missing claude entry in %q", got)
-	}
-	if !strings.Contains(got, "gpt-5-mini: 3 msgs") {
-		t.Errorf("missing gpt entry in %q", got)
-	}
-}
-
-func TestFormatModelMap_Empty(t *testing.T) {
-	got := formatModelMap(map[string]int{}, "msgs")
-	if got != "" {
-		t.Errorf("expected empty string, got %q", got)
-	}
-}
-
-func TestFormatModelMapPlain(t *testing.T) {
-	got := formatModelMapPlain(map[string]int{"gpt-5-mini": 2})
-	if got != "gpt-5-mini: 2" {
-		t.Errorf("got %q", got)
-	}
-}
-
-func TestAssistantMsgDataParsing(t *testing.T) {
-	body := `{
-		"content": "Hello! How can I help you?",
-		"reasoningText": "The user said hello, I should greet them back.",
-		"toolRequests": [{"name": "read_file", "args": {"path": "foo.go"}}]
-	}`
-	var msg assistantMsgData
-	if err := unmarshalJSON(body, &msg); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
-	}
-	if msg.Content != "Hello! How can I help you?" {
-		t.Errorf("Content = %q", msg.Content)
-	}
-	if msg.ReasoningTxt != "The user said hello, I should greet them back." {
-		t.Errorf("ReasoningTxt = %q", msg.ReasoningTxt)
-	}
-	var tools []json.RawMessage
-	if err := json.Unmarshal(msg.ToolRequests, &tools); err != nil {
-		t.Fatalf("tool parse failed: %v", err)
-	}
-	if len(tools) != 1 {
-		t.Errorf("expected 1 tool request, got %d", len(tools))
-	}
-}
-
-func TestAssistantMsgDataParsing_EmptyTools(t *testing.T) {
-	body := `{
-		"content": "Sure!",
-		"reasoningText": "",
-		"toolRequests": []
-	}`
-	var msg assistantMsgData
-	if err := unmarshalJSON(body, &msg); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
-	}
-	var tools []json.RawMessage
-	if err := json.Unmarshal(msg.ToolRequests, &tools); err != nil {
-		t.Fatalf("parse failed: %v", err)
-	}
-	if len(tools) != 0 {
-		t.Errorf("expected 0 tool requests, got %d", len(tools))
 	}
 }

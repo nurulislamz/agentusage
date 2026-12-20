@@ -35,12 +35,10 @@ func (s *Service) pollProviders(ctx context.Context) {
 }
 
 func (s *Service) pollProvidersTargeted(ctx context.Context, targetAccountID string, manual bool, force bool) {
-	if s == nil || (s.quotaIngest == nil && s.pollScheduler == nil) {
+	if s == nil {
 		return
 	}
 	if s.pollScheduler == nil {
-		s.pollMu.Lock()
-		defer s.pollMu.Unlock()
 		s.doPollTargeted(ctx, targetAccountID, manual, force)
 		return
 	}
@@ -56,7 +54,10 @@ func (s *Service) pollProvidersTargeted(ctx context.Context, targetAccountID str
 	}
 	defer s.pollScheduler.EndGeneration(genID)
 
-	execCtx := s.serviceContext(ctx)
+	execCtx := ctx
+	if s.ctx != nil {
+		execCtx = s.ctx
+	}
 	s.doPollTargeted(execCtx, targetAccountID, manual, force)
 }
 
@@ -65,7 +66,7 @@ func (s *Service) doPollTargeted(ctx context.Context, targetAccountID string, ma
 	defer s.pollMu.Unlock()
 	started := time.Now()
 
-	accounts, modelNorm, err := loadAccountsAndNormFunc()
+	accounts, err := loadAccountsFunc()
 	if err != nil {
 		if s.shouldLog("poll_config_warning", 20*time.Second) {
 			s.warnf("poll_config_warning", "error=%v", err)
@@ -104,7 +105,7 @@ func (s *Service) doPollTargeted(ctx context.Context, targetAccountID string, ma
 		wg.Add(1)
 		go func(account core.AccountConfig) {
 			defer wg.Done()
-			if snap := s.pollSingleAccount(ctx, account, modelNorm, manual, force); snap != nil {
+			if snap := s.pollSingleAccount(ctx, account, manual, force); snap != nil {
 				results <- providerResult{accountID: account.ID, snapshot: *snap}
 			}
 		}(acct)
@@ -115,48 +116,39 @@ func (s *Service) doPollTargeted(ctx context.Context, targetAccountID string, ma
 		close(results)
 	}()
 
-	snapshots := make(map[string]core.UsageSnapshot, len(accounts))
+	count := 0
 	statusCounts := map[core.Status]int{}
 	errorCount := 0
 	for result := range results {
-		snapshots[result.accountID] = result.snapshot
+		count++
 		statusCounts[result.snapshot.Status]++
 		if result.snapshot.Status == core.StatusError {
 			errorCount++
 		}
 	}
-	if len(snapshots) == 0 {
+	if count == 0 {
 		return
 	}
 
-	var ingestErr error
-	if s.quotaIngest != nil {
-		ingestCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		ingestErr = s.ingestQuotaSnapshots(ingestCtx, snapshots)
-		if ingestErr != nil && s.shouldLog("poll_ingest_warning", 10*time.Second) {
-			s.warnf("poll_ingest_warning", "error=%v", ingestErr)
-		}
-	}
-	if ingestErr == nil && len(snapshots) > 0 {
-		s.markDataIngested()
-		s.publishReadModelSync(ctx)
+	saveErr := s.persistSnapshots()
+	if saveErr != nil && s.shouldLog("poll_save_warning", 10*time.Second) {
+		s.warnf("poll_save_warning", "error=%v", saveErr)
 	}
 
 	durationMs := time.Since(started).Milliseconds()
-	if ingestErr != nil || errorCount > 0 || s.shouldLog("poll_cycle_info", 45*time.Second) {
+	if saveErr != nil || errorCount > 0 || s.shouldLog("poll_cycle_info", 45*time.Second) {
 		s.infof(
 			"poll_cycle",
-			"duration_ms=%d accounts=%d snapshots=%d status_ok=%d status_auth=%d status_limited=%d status_error=%d status_unknown=%d ingest_error=%t",
+			"duration_ms=%d accounts=%d snapshots=%d status_ok=%d status_auth=%d status_limited=%d status_error=%d status_unknown=%d save_error=%t",
 			durationMs,
 			len(accounts),
-			len(snapshots),
+			count,
 			statusCounts[core.StatusOK],
 			statusCounts[core.StatusAuth],
 			statusCounts[core.StatusLimited],
 			statusCounts[core.StatusError],
 			statusCounts[core.StatusUnknown],
-			ingestErr != nil,
+			saveErr != nil,
 		)
 	}
 }
@@ -164,12 +156,10 @@ func (s *Service) doPollTargeted(ctx context.Context, targetAccountID string, ma
 // maxUnchangedSkipAge bounds how long change detection may reuse a snapshot.
 const maxUnchangedSkipAge = 5 * time.Minute
 
-// skipUnchangedProvider checks if a provider's data source has changed since the last
-// fetch. Returns the cached snapshot if unchanged, nil if a fresh Fetch() is needed.
 func (s *Service) skipUnchangedProvider(provider core.UsageProvider, acct core.AccountConfig) *core.UsageSnapshot {
 	detector, ok := provider.(core.ChangeDetector)
 	if !ok {
-		return nil // provider doesn't support change detection, always fetch
+		return nil
 	}
 
 	s.pollStateMu.Lock()
@@ -177,12 +167,10 @@ func (s *Service) skipUnchangedProvider(provider core.UsageProvider, acct core.A
 	s.pollStateMu.Unlock()
 
 	if state == nil || !state.hasSnap {
-		return nil // no previous fetch, must run
+		return nil
 	}
 
 	now := s.now()
-	// Local change detection can't see remote state (live quota APIs), so
-	// never serve a skipped snapshot older than maxUnchangedSkipAge.
 	if now.Sub(state.lastFetchAt) >= maxUnchangedSkipAge {
 		return nil
 	}
@@ -193,7 +181,7 @@ func (s *Service) skipUnchangedProvider(provider core.UsageProvider, acct core.A
 
 	changed, err := detector.HasChanged(acct, state.lastFetchAt)
 	if err != nil || changed {
-		return nil // error or changed — run Fetch()
+		return nil
 	}
 
 	core.Tracef("[poll] %s/%s: skipped (no change since %s)", acct.Provider, acct.ID, state.lastFetchAt.Format(time.RFC3339))
@@ -201,7 +189,7 @@ func (s *Service) skipUnchangedProvider(provider core.UsageProvider, acct core.A
 	return &snap
 }
 
-func (s *Service) pollSingleAccount(ctx context.Context, account core.AccountConfig, modelNorm core.ModelNormalizationConfig, manual bool, force bool) *core.UsageSnapshot {
+func (s *Service) pollSingleAccount(ctx context.Context, account core.AccountConfig, manual bool, force bool) *core.UsageSnapshot {
 	select {
 	case <-ctx.Done():
 		return nil
@@ -210,13 +198,15 @@ func (s *Service) pollSingleAccount(ctx context.Context, account core.AccountCon
 
 	provider, ok := s.providerByID[account.Provider]
 	if !ok {
-		return &core.UsageSnapshot{
+		snap := core.UsageSnapshot{
 			ProviderID: account.Provider,
 			AccountID:  account.ID,
 			Timestamp:  s.now().UTC(),
 			Status:     core.StatusError,
-			Message:    fmt.Sprintf("no provider adapter registered for %q (restart/reinstall telemetry daemon if recently added)", account.Provider),
+			Message:    fmt.Sprintf("no provider adapter registered for %q (restart/reinstall daemon if recently added)", account.Provider),
 		}
+		s.storePollState(account.ID, snap)
+		return &snap
 	}
 
 	_, hasDetector := provider.(core.ChangeDetector)
@@ -231,7 +221,6 @@ func (s *Service) pollSingleAccount(ctx context.Context, account core.AccountCon
 			}
 		}
 	} else {
-		// Adaptive backoff: skip providers that are in a backoff window.
 		if !s.pollScheduler.ShouldPoll(account.ID, hasDetector) {
 			s.pollStateMu.Lock()
 			state := s.pollState[account.ID]
@@ -241,7 +230,6 @@ func (s *Service) pollSingleAccount(ctx context.Context, account core.AccountCon
 			}
 		}
 
-		// Check if provider data has changed since last fetch (optional interface).
 		if cached := s.skipUnchangedProvider(provider, account); cached != nil {
 			s.pollScheduler.RecordPoll(account.ID, false)
 			return cached
@@ -300,7 +288,6 @@ func (s *Service) pollSingleAccount(ctx context.Context, account core.AccountCon
 				}
 				s.pollScheduler.RecordRateLimit(account.ID, resetAt)
 			} else if resetAt.IsZero() {
-				// No specific rate limit header provided; back off for 1 minute
 				s.pollScheduler.RecordRateLimit(account.ID, s.now().Add(time.Minute))
 			}
 		} else if snap.Status == core.StatusOK {
@@ -322,22 +309,50 @@ func (s *Service) pollSingleAccount(ctx context.Context, account core.AccountCon
 			}
 		}
 	}
-	snap = core.NormalizeUsageSnapshotWithConfig(snap, modelNorm)
 
-	// Track whether data actually changed for adaptive backoff.
+	// Mirror non-diagnostic Raw metadata into Attributes so views still see
+	// fields like plan_type after webserve strips Raw from API responses.
+	copyRawToAttributes(&snap)
+
 	changed := s.pollScheduler.SnapshotChanged(account.ID, snap)
 	s.pollScheduler.RecordPoll(account.ID, changed)
+	s.storePollState(account.ID, snap)
+	return &snap
+}
 
-	// Record successful fetch or error state for future change detection.
+func copyRawToAttributes(snap *core.UsageSnapshot) {
+	if snap == nil || len(snap.Raw) == 0 {
+		return
+	}
+	snap.EnsureMaps()
+	for k, v := range snap.Raw {
+		if k == "" || v == "" {
+			continue
+		}
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if strings.Contains(lower, "error") || strings.Contains(lower, "warning") || strings.HasSuffix(lower, "_err") || strings.HasSuffix(lower, "_warn") {
+			if _, ok := snap.Diagnostics[k]; !ok {
+				snap.Diagnostics[k] = v
+			}
+			continue
+		}
+		if _, ok := snap.Attributes[k]; !ok {
+			snap.Attributes[k] = v
+		}
+	}
+}
+
+func (s *Service) storePollState(accountID string, snap core.UsageSnapshot) {
 	s.pollStateMu.Lock()
-	s.pollState[account.ID] = &providerPollState{
+	if s.pollState == nil {
+		s.pollState = make(map[string]*providerPollState)
+	}
+	s.pollState[accountID] = &providerPollState{
 		lastFetchAt: s.now(),
 		lastSnap:    snap,
 		hasSnap:     true,
 	}
 	s.pollStateMu.Unlock()
-
-	return &snap
 }
 
 func isBillingOrQuotaResetKey(key string) bool {

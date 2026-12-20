@@ -53,7 +53,7 @@ func (c *directCollector) collect(ctx context.Context) ([]core.UsageSnapshot, er
 		providerByID[p.ID()] = p
 	}
 
-	return collectSnapshots(ctx, accounts, providerByID, cfg.ModelNormalization, time.Now), nil
+	return collectSnapshots(ctx, accounts, providerByID, time.Now), nil
 }
 
 // collectSnapshots is the pure fan-out helper. Exposed so tests can drive it
@@ -62,7 +62,6 @@ func collectSnapshots(
 	ctx context.Context,
 	accounts []core.AccountConfig,
 	providerByID map[string]core.UsageProvider,
-	modelNorm core.ModelNormalizationConfig,
 	now func() time.Time,
 ) []core.UsageSnapshot {
 	if now == nil {
@@ -105,8 +104,17 @@ func collectSnapshots(
 					Message:    fetchErr.Error(),
 				}
 			}
-			snap = core.NormalizeUsageSnapshotWithConfig(snap, modelNorm)
-
+			if len(snap.Raw) > 0 {
+				snap.EnsureMaps()
+				for k, v := range snap.Raw {
+					if k == "" || v == "" {
+						continue
+					}
+					if _, ok := snap.Attributes[k]; !ok {
+						snap.Attributes[k] = v
+					}
+				}
+			}
 			results <- fetchResult{snap: snap}
 		}(acct)
 	}

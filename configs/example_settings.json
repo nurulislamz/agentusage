@@ -5,61 +5,16 @@
     "crit_threshold": 0.05
   },
   "theme": "Gruvbox",
-  "data": {
-    "time_window": "7d",
-    "retention_days": 30
-  },
-  "experimental": {
-    "analytics": false
-  },
-  "model_normalization": {
-    "enabled": true,
-    "group_by": "lineage",
-    "min_confidence": 0.80,
-    "overrides": [
-      {
-        "provider": "cursor",
-        "raw_model_id": "claude-4.6-opus-high-thinking",
-        "canonical_lineage_id": "anthropic/claude-opus-4.6"
-      }
-    ]
-  },
   "dashboard": {
+    "usage_mode": "remaining",
     "hide_costs": null,
     "providers": [
       {
-        "account_id": "openai-personal",
+        "account_id": "claude-code",
         "enabled": true
-      },
-      {
-        "account_id": "anthropic-work",
-        "enabled": true,
-        "hide_costs": true
       },
       {
         "account_id": "openrouter",
-        "enabled": false
-      }
-    ],
-    "widget_sections": [
-      {
-        "id": "top_usage_progress",
-        "enabled": true
-      },
-      {
-        "id": "model_burn",
-        "enabled": true
-      },
-      {
-        "id": "client_burn",
-        "enabled": true
-      },
-      {
-        "id": "other_data",
-        "enabled": true
-      },
-      {
-        "id": "daily_usage",
         "enabled": false
       }
     ]
@@ -67,92 +22,14 @@
   "auto_detect": true,
   "accounts": [
     {
-      "id": "openai-personal",
-      "provider": "openai",
-      "api_key_env": "OPENAI_API_KEY",
-      "probe_model": "gpt-4.1-mini"
-    },
-    {
-      "id": "anthropic-work",
-      "provider": "anthropic",
-      "api_key_env": "ANTHROPIC_API_KEY"
-    },
-    {
-      "id": "azure-openai",
-      "provider": "azure_openai",
-      "api_key_env": "AZURE_OPENAI_API_KEY",
-      "base_url": "https://my-resource.openai.azure.com"
-    },
-    {
       "id": "openrouter",
       "provider": "openrouter",
       "api_key_env": "OPENROUTER_API_KEY"
     },
     {
-      "id": "groq",
-      "provider": "groq",
-      "api_key_env": "GROQ_API_KEY",
-      "probe_model": "llama-3.3-70b-versatile"
-    },
-    {
-      "id": "mistral",
-      "provider": "mistral",
-      "api_key_env": "MISTRAL_API_KEY"
-    },
-    {
       "id": "deepseek",
       "provider": "deepseek",
       "api_key_env": "DEEPSEEK_API_KEY"
-    },
-    {
-      "id": "moonshot-ai",
-      "provider": "moonshot",
-      "api_key_env": "MOONSHOT_API_KEY"
-    },
-    {
-      "id": "perplexity",
-      "provider": "perplexity",
-      "auth": "browser_session",
-      "browser_cookie": {
-        "domain": ".perplexity.ai",
-        "cookie_name": "__Secure-next-auth.session-token",
-        "source_browser": "chrome"
-      }
-    },
-    {
-      "id": "moonshot-cn",
-      "provider": "moonshot",
-      "api_key_env": "MOONSHOT_API_KEY",
-      "base_url": "https://api.moonshot.cn"
-    },
-    {
-      "id": "xai-grok",
-      "provider": "xai",
-      "api_key_env": "XAI_API_KEY"
-    },
-    {
-      "id": "zai",
-      "provider": "zai",
-      "api_key_env": "ZAI_API_KEY"
-    },
-    {
-      "id": "ollama-local",
-      "provider": "ollama",
-      "base_url": "http://127.0.0.1:11434",
-      "api_key_env": "OLLAMA_API_KEY"
-    },
-    {
-      "id": "ollama-cloud",
-      "provider": "ollama",
-      "auth": "api_key",
-      "base_url": "https://ollama.com",
-      "api_key_env": "OLLAMA_API_KEY"
-    },
-    {
-      "id": "gemini-api",
-      "provider": "gemini_api",
-      "api_key_env": "GEMINI_API_KEY",
-      "probe_model": "gemini-2.0-flash"
     },
     {
       "id": "gemini-cli",
@@ -169,23 +46,9 @@
       "id": "copilot",
       "provider": "copilot",
       "binary": "gh"
-    },
-    {
-      "id": "alibaba_cloud",
-      "provider": "alibaba_cloud",
-      "api_key_env": "ALIBABA_CLOUD_API_KEY"
     }
   ],
   "auto_detected_accounts": [],
-  "export": {
-    "target": "",
-    "interval_seconds": 60,
-    "machine_name": ""
-  },
-  "hub": {
-    "listen_addr": ":9190",
-    "stale_timeout_seconds": 300
-  },
   "serve": {
     "listen_addr": "127.0.0.1:8080"
   },
@@ -195,16 +58,5 @@
     "insecure": true,
     "service_name": "agentusage",
     "headers": {}
-  },
-  "integrations": {
-    "claude-code-hooks": {
-      "installed": true,
-      "version": "1.0.0",
-      "installed_at": "2025-01-15T10:30:00Z"
-    },
-    "cursor-rules": {
-      "installed": false,
-      "declined": true
-    }
   }
 }

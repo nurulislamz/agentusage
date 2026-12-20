@@ -134,52 +134,6 @@ func TestClient_ReadModel(t *testing.T) {
 	}
 }
 
-func TestClient_IngestHook(t *testing.T) {
-	var capturedPath string
-	var capturedQuery string
-	mockTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		capturedPath = req.URL.Path
-		capturedQuery = req.URL.RawQuery
-		rec := httptest.NewRecorder()
-		_ = json.NewEncoder(rec).Encode(HookResponse{
-			Source:   "opencode",
-			Ingested: 3,
-		})
-		return rec.Result(), nil
-	})
-
-	c := &Client{
-		SocketPath: "/tmp/mock.sock",
-		http:       &http.Client{Transport: mockTransport},
-	}
-
-	resp, err := c.IngestHook(context.Background(), "opencode", "work-account", []byte(`{"event":"test"}`))
-	if err != nil {
-		t.Fatalf("IngestHook failed: %v", err)
-	}
-	if resp.Source != "opencode" || resp.Ingested != 3 {
-		t.Errorf("IngestHook resp = %+v", resp)
-	}
-	if capturedPath != "/v1/hook/opencode" {
-		t.Errorf("capturedPath = %q, want '/v1/hook/opencode'", capturedPath)
-	}
-	if capturedQuery != "account_id=work-account" {
-		t.Errorf("capturedQuery = %q, want 'account_id=work-account'", capturedQuery)
-	}
-
-	// Error path
-	errTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		rec := httptest.NewRecorder()
-		rec.WriteHeader(http.StatusBadRequest)
-		_, _ = rec.WriteString("invalid hook format")
-		return rec.Result(), nil
-	})
-	c.http = &http.Client{Transport: errTransport}
-	if _, err := c.IngestHook(context.Background(), "opencode", "", []byte(`bad`)); err == nil {
-		t.Error("expected error for 400 status in IngestHook")
-	}
-}
-
 func TestClient_RequestPoll_And_Wait(t *testing.T) {
 	// 1. Unconfigured client
 	var nilClient *Client

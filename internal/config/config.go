@@ -19,21 +19,6 @@ type UIConfig struct {
 	CritThreshold          float64 `json:"crit_threshold"`
 }
 
-type ExperimentalConfig struct {
-	Analytics bool `json:"analytics"`
-}
-
-type TelemetryConfig struct {
-	// ProviderLinks maps source telemetry provider IDs to configured provider IDs.
-	// Example: {"anthropic":"claude_code"}.
-	ProviderLinks map[string]string `json:"provider_links"`
-}
-
-type DataConfig struct {
-	TimeWindow    string `json:"time_window"`    // "1d", "3d", "7d", "30d"
-	RetentionDays int    `json:"retention_days"` // max days to keep in SQLite
-}
-
 type DashboardProviderConfig struct {
 	AccountID string `json:"account_id"`
 	Enabled   bool   `json:"enabled"`
@@ -79,25 +64,6 @@ type DashboardConfig struct {
 	ProviderOrder []string `json:"provider_order,omitempty"`
 }
 
-type ExportConfig struct {
-	Target          string `json:"target"`           // HTTP URL of hub; empty disables export
-	IntervalSeconds int    `json:"interval_seconds"` // push interval; default 60
-	MachineName     string `json:"machine_name"`     // override hostname; empty uses os.Hostname()
-	// AuthToken is the optional Bearer token sent with each push. It must NOT
-	// be persisted to settings.json — supply it via AGENTUSAGE_HUB_TOKEN env var
-	// at runtime. Mirrors AccountConfig.Token's `json:"-"` posture.
-	AuthToken string `json:"-"`
-}
-
-type HubConfig struct {
-	ListenAddr          string `json:"listen_addr"`           // TCP address to listen on; default ":9190"
-	StaleTimeoutSeconds int    `json:"stale_timeout_seconds"` // seconds before a machine entry is pruned; default 300
-	// AuthToken is the optional Bearer token required on /v1/push and
-	// /v1/snapshots. It must NOT be persisted to settings.json — supply it via
-	// AGENTUSAGE_HUB_TOKEN env var at runtime. Empty disables auth.
-	AuthToken string `json:"-"`
-}
-
 // ServeConfig configures the local web dashboard started by `agentusage serve`.
 type ServeConfig struct {
 	// ListenAddr is the TCP address to bind. Empty means 127.0.0.1:8080 at
@@ -113,54 +79,6 @@ type ServeConfig struct {
 	AuthToken string `json:"-"`
 }
 
-type IntegrationState struct {
-	Installed   bool   `json:"installed"`
-	Version     string `json:"version,omitempty"`
-	InstalledAt string `json:"installed_at,omitempty"`
-	Declined    bool   `json:"declined,omitempty"`
-}
-
-// TmuxConfig holds user-tunable settings for the `agentusage tmux` subcommand.
-// All fields are optional; unset values fall through to preset defaults and
-// then to hardcoded defaults inside internal/tmux.
-type TmuxConfig struct {
-	Preset         string               `json:"preset,omitempty"`
-	Format         string               `json:"format,omitempty"`          // overrides preset
-	Provider       string               `json:"provider,omitempty"`        // pin a provider; skips auto-detection
-	ActiveStrategy string               `json:"active_strategy,omitempty"` // comma-separated list; default "recency,priority"
-	PriorityOrder  []string             `json:"priority_order,omitempty"`
-	RecencyWindow  string               `json:"recency_window,omitempty"` // Go duration string, default "4h"
-	ColorMode      string               `json:"color_mode,omitempty"`     // truecolor|256|ansi|none; default truecolor
-	Glyphs         string               `json:"glyphs,omitempty"`         // ascii|unicode|nerdfont
-	Theme          string               `json:"theme,omitempty"`          // empty = inherit Config.Theme
-	Source         string               `json:"source,omitempty"`         // auto|daemon|direct
-	Interval       int                  `json:"interval,omitempty"`       // suggested tmux status-interval; default 5
-	MaxRuntimeMS   int                  `json:"max_runtime_ms,omitempty"` // self-kill budget; default 800
-	Variables      map[string]string    `json:"variables,omitempty"`      // user-defined template variables
-	Segments       map[string]string    `json:"segments,omitempty"`       // user-defined named segments
-	ColorRules     map[string]ColorRule `json:"color_rules,omitempty"`    // threshold-based coloring keyed by variable name
-	Alerts         TmuxAlerts           `json:"alerts,omitempty"`
-}
-
-// ColorRule defines a threshold-based color mapping for the `:color` modifier.
-// Color fields accept theme refs (e.g. "$accent") or hex (e.g. "#FF6600").
-type ColorRule struct {
-	LowAt       float64 `json:"low_at,omitempty"`
-	MediumAt    float64 `json:"medium_at,omitempty"`
-	HighAt      float64 `json:"high_at,omitempty"`
-	LowColor    string  `json:"low_color,omitempty"`
-	MediumColor string  `json:"medium_color,omitempty"`
-	HighColor   string  `json:"high_color,omitempty"`
-}
-
-// TmuxAlerts configures push-alert thresholds for `agentusage tmux watch`.
-type TmuxAlerts struct {
-	BurnRatePerHour       float64 `json:"burn_rate_per_hour,omitempty"`
-	BlockMinutesRemaining int     `json:"block_minutes_remaining,omitempty"`
-	CooldownMinutes       int     `json:"cooldown_minutes,omitempty"`
-	Mode                  string  `json:"mode,omitempty"` // message|bell|both|none
-}
-
 type ObservabilityConfig struct {
 	Enabled     bool              `json:"enabled"`
 	Endpoint    string            `json:"endpoint,omitempty"`
@@ -170,42 +88,14 @@ type ObservabilityConfig struct {
 }
 
 type Config struct {
-	UI                   UIConfig                      `json:"ui"`
-	Theme                string                        `json:"theme"`
-	Data                 DataConfig                    `json:"data"`
-	Experimental         ExperimentalConfig            `json:"experimental"`
-	Telemetry            TelemetryConfig               `json:"telemetry"`
-	Dashboard            DashboardConfig               `json:"dashboard"`
-	ModelNormalization   core.ModelNormalizationConfig `json:"model_normalization"`
-	AutoDetect           bool                          `json:"auto_detect"`
-	Accounts             []core.AccountConfig          `json:"accounts"`
-	AutoDetectedAccounts []core.AccountConfig          `json:"auto_detected_accounts"`
-	Integrations         map[string]IntegrationState   `json:"integrations,omitempty"`
-	Export               ExportConfig                  `json:"export,omitempty"`
-	Hub                  HubConfig                     `json:"hub,omitempty"`
-	Serve                ServeConfig                   `json:"serve,omitempty"`
-	Tmux                 TmuxConfig                    `json:"tmux,omitempty"`
-	Observability        ObservabilityConfig           `json:"observability,omitempty"`
-}
-
-// DefaultProviderLinks returns built-in telemetry provider-id to dashboard provider-id mappings.
-//
-// Telemetry sources (e.g. the OpenCode plugin) tag events with whatever provider id the
-// source tool uses internally. Those names don't always match agentusage's internal provider
-// ids — e.g. OpenCode says "google" for the Gemini API, "github-copilot" for Copilot,
-// and "azure" for Azure OpenAI.
-// These defaults paper over the rename mismatches so users don't see "Unmapped" for
-// providers they have configured under a different name.
-//
-// Identity links (e.g. openai→openai) are intentionally omitted: the read-time matcher
-// already handles direct id matches, so identity entries would be noise.
-func DefaultProviderLinks() map[string]string {
-	return map[string]string{
-		"anthropic":      "claude_code",
-		"google":         "gemini_api",
-		"github-copilot": "copilot",
-		"azure":          "azure_openai",
-	}
+	UI                   UIConfig             `json:"ui"`
+	Theme                string               `json:"theme"`
+	Dashboard            DashboardConfig      `json:"dashboard"`
+	AutoDetect           bool                 `json:"auto_detect"`
+	Accounts             []core.AccountConfig `json:"accounts"`
+	AutoDetectedAccounts []core.AccountConfig `json:"auto_detected_accounts"`
+	Serve                ServeConfig          `json:"serve,omitempty"`
+	Observability        ObservabilityConfig  `json:"observability,omitempty"`
 }
 
 func DefaultConfig() Config {
@@ -217,11 +107,7 @@ func DefaultConfig() Config {
 			WarnThreshold:          0.20,
 			CritThreshold:          0.05,
 		},
-		Data:               DataConfig{TimeWindow: "30d", RetentionDays: defaultRetentionDays},
-		Experimental:       ExperimentalConfig{Analytics: false},
-		Telemetry:          TelemetryConfig{ProviderLinks: map[string]string{}},
-		Dashboard:          DashboardConfig{UsageMode: UsageModeRemaining},
-		ModelNormalization: core.DefaultModelNormalizationConfig(),
+		Dashboard: DashboardConfig{UsageMode: UsageModeRemaining},
 	}
 }
 
@@ -290,9 +176,6 @@ func loadFrom(path string) (Config, bool, error) {
 	if cfg.Theme == "" {
 		cfg.Theme = DefaultConfig().Theme
 	}
-	cfg.Data = normalizeDataConfig(cfg.Data)
-	cfg.ModelNormalization = core.NormalizeModelNormalizationConfig(cfg.ModelNormalization)
-	cfg.Telemetry = normalizeTelemetryConfig(cfg.Telemetry)
 	cfg.Accounts = normalizeAccounts(cfg.Accounts)
 	cfg.AutoDetectedAccounts = normalizeAccounts(cfg.AutoDetectedAccounts)
 	cfg.Dashboard.Providers = normalizeDashboardProviders(cfg.Dashboard.Providers)
@@ -379,40 +262,6 @@ func normalizeUIConfig(in UIConfig) UIConfig {
 	return in
 }
 
-// defaultRetentionDays is the hot window: how long full per-event detail is
-// kept before being downsampled into the daily rollup. 90d matches the
-// local-file collectors' re-import lookback so re-imported history lands inside
-// the window (no ingest churn).
-const defaultRetentionDays = 90
-
-func normalizeDataConfig(in DataConfig) DataConfig {
-	tw := core.ParseTimeWindow(in.TimeWindow)
-	retention := in.RetentionDays
-	if retention <= 0 {
-		core.Tracef("config: retention_days=%d is invalid, using default %d", retention, defaultRetentionDays)
-		retention = defaultRetentionDays
-	}
-	// Upper bound only guards against absurd values; it is deliberately large so
-	// users who want to keep long history can (downsampling, not a hard 90-day
-	// wall, is the intended way to manage size). The previous 90-day cap meant
-	// retention silently discarded everything older than a quarter.
-	const maxRetentionDays = 3650 // ~10 years
-	if retention > maxRetentionDays {
-		core.Tracef("config: retention_days=%d exceeds maximum %d, clamping", retention, maxRetentionDays)
-		retention = maxRetentionDays
-	}
-	if tw.Days() > retention {
-		newTW := core.LargestWindowFitting(retention)
-		core.Tracef("config: time_window %q (%d days) exceeds retention_days=%d, reducing to %q",
-			tw, tw.Days(), retention, newTW)
-		tw = newTW
-	}
-	return DataConfig{
-		TimeWindow:    string(tw),
-		RetentionDays: retention,
-	}
-}
-
 func normalizeAccountID(id string) string {
 	return strings.TrimSpace(id)
 }
@@ -439,22 +288,6 @@ func normalizeAccounts(in []core.AccountConfig) []core.AccountConfig {
 	})
 	filtered := lo.Filter(normalized, func(acct core.AccountConfig, _ int) bool { return acct.ID != "" })
 	return lo.UniqBy(filtered, func(acct core.AccountConfig) string { return acct.ID })
-}
-
-func normalizeTelemetryConfig(in TelemetryConfig) TelemetryConfig {
-	out := TelemetryConfig{
-		ProviderLinks: DefaultProviderLinks(),
-	}
-	for source, target := range in.ProviderLinks {
-		source = strings.ToLower(strings.TrimSpace(source))
-		target = strings.ToLower(strings.TrimSpace(target))
-		if source == "" || target == "" {
-			continue
-		}
-		// user overrides win
-		out.ProviderLinks[source] = target
-	}
-	return out
 }
 
 func normalizeDashboardProviders(in []DashboardProviderConfig) []DashboardProviderConfig {
@@ -627,39 +460,6 @@ func SaveAutoDetected(accounts []core.AccountConfig) error {
 
 func SaveAutoDetectedTo(path string, accounts []core.AccountConfig) error {
 	return modifyConfig(path, func(cfg *Config) { cfg.AutoDetectedAccounts = accounts })
-}
-
-func SaveTimeWindowTo(path string, window string) error {
-	return modifyConfig(path, func(cfg *Config) {
-		cfg.Data.TimeWindow = string(core.ParseTimeWindow(window))
-	})
-}
-
-func SaveProviderLinkTo(path string, source, target string) error {
-	source = strings.ToLower(strings.TrimSpace(source))
-	target = strings.ToLower(strings.TrimSpace(target))
-	if source == "" || target == "" {
-		return fmt.Errorf("save provider link: source and target must be non-empty")
-	}
-	return modifyConfig(path, func(cfg *Config) {
-		if cfg.Telemetry.ProviderLinks == nil {
-			cfg.Telemetry.ProviderLinks = map[string]string{}
-		}
-		cfg.Telemetry.ProviderLinks[source] = target
-	})
-}
-
-func DeleteProviderLinkTo(path string, source string) error {
-	source = strings.ToLower(strings.TrimSpace(source))
-	if source == "" {
-		return fmt.Errorf("delete provider link: source must be non-empty")
-	}
-	return modifyConfig(path, func(cfg *Config) {
-		if cfg.Telemetry.ProviderLinks == nil {
-			return
-		}
-		delete(cfg.Telemetry.ProviderLinks, source)
-	})
 }
 
 // SaveAccountTo saves an account configuration to a specific config file path.

@@ -18,34 +18,19 @@ import (
 )
 
 const (
-	defaultCodexConfigDir   = ".codex"
-	defaultChatGPTBaseURL   = "https://chatgpt.com/backend-api"
-	defaultUsageWindowLabel = "all-time"
+	defaultCodexConfigDir = ".codex"
+	defaultChatGPTBaseURL = "https://chatgpt.com/backend-api"
 
 	maxScannerBufferSize = 32 * 1024 * 1024
 	maxHTTPErrorBodySize = 256
-
-	maxBreakdownMetrics = 8
-	maxBreakdownRaw     = 6
 )
 
 var errLiveUsageAuth = errors.New("live usage auth failed")
 
 type Provider struct {
 	providerbase.Base
-	telemetryCacheMu             sync.Mutex
-	telemetryCache               map[string]*telemetryCacheEntry
-	telemetryBaselineInitialized bool
-	creditHistoryMu              sync.Mutex
-	creditHistory                map[string][]creditUsageObservation
-}
-
-type telemetryCacheEntry struct {
-	modTime    time.Time
-	size       int64
-	byteOffset int64
-	lineNumber int
-	state      *telemetryParserState
+	creditHistoryMu sync.Mutex
+	creditHistory   map[string][]creditUsageObservation
 }
 
 func New() *Provider {
@@ -54,7 +39,7 @@ func New() *Provider {
 			ID: "codex",
 			Info: core.ProviderInfo{
 				Name:         "Codex",
-				Capabilities: []string{"local_sessions", "live_usage_endpoint", "rate_limits", "token_usage", "credits", "burn_rate", "by_model", "by_client"},
+				Capabilities: []string{"local_sessions", "live_usage_endpoint", "rate_limits", "credits", "burn_rate"},
 				DocURL:       "https://github.com/openai/codex",
 			},
 			Auth: core.ProviderAuthSpec{
@@ -68,8 +53,7 @@ func New() *Provider {
 			},
 			Dashboard: dashboardWidget(),
 		}),
-		telemetryCache: make(map[string]*telemetryCacheEntry),
-		creditHistory:  make(map[string][]creditUsageObservation),
+		creditHistory: make(map[string][]creditUsageObservation),
 	}
 }
 
@@ -207,53 +191,16 @@ type usageCredits struct {
 	Balance      any  `json:"balance"`
 }
 
-type usageEntry struct {
-	Name string
-	Data tokenUsage
-}
-
 type usageApplySummary struct {
 	limitMetricsApplied int
-}
-
-type responseItemPayload struct {
-	Type      string          `json:"type"`
-	Role      string          `json:"role,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	CallID    string          `json:"call_id,omitempty"`
-	Status    string          `json:"status,omitempty"`
-	Arguments json.RawMessage `json:"arguments,omitempty"`
-	Input     string          `json:"input,omitempty"`
-	Output    string          `json:"output,omitempty"`
-	Action    *responseAction `json:"action,omitempty"`
-}
-
-type responseAction struct {
-	Type string `json:"type,omitempty"`
-}
-
-type commandArgs struct {
-	Cmd string `json:"cmd"`
-}
-
-type patchStats struct {
-	Added      int
-	Removed    int
-	Files      map[string]struct{}
-	Deleted    map[string]struct{}
-	PatchCalls int
-}
-
-type countEntry struct {
-	name  string
-	count int
 }
 
 func (p *Provider) DetailWidget() core.DetailWidget {
 	return core.CodingToolDetailWidget(true)
 }
 
-// HasChanged reports whether the Codex sessions directory has been modified since the given time.
+// HasChanged reports whether the Codex sessions directory or config files have
+// been modified since the given time.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
 	configDir := acct.Hint("config_dir", "")
 	if configDir == "" {
@@ -273,7 +220,7 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 		return true, nil
 	}
 	sessionsDir := acct.Hint("sessions_dir", filepath.Join(configDir, "sessions"))
-	sessionFiles, err := shared.CollectFilesWithStat([]string{sessionsDir}, map[string]bool{".jsonl": true})
+	sessionFiles, err := collectFilesWithStat([]string{sessionsDir}, map[string]bool{".jsonl": true})
 	if err != nil {
 		return false, fmt.Errorf("collect codex session files: %w", err)
 	}
@@ -327,17 +274,6 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		snap.Raw["session_error"] = err.Error()
 	} else {
 		hasLocalData = true
-	}
-
-	if err := p.readDailySessionCounts(sessionsDir, &snap); err != nil {
-		snap.Raw["session_counts_error"] = err.Error()
-	}
-	if codexSessionUsageBreakdownsEnabled() {
-		if err := p.readSessionUsageBreakdowns(sessionsDir, &snap); err != nil {
-			snap.Raw["split_error"] = err.Error()
-		}
-	} else {
-		snap.Raw["session_breakdowns"] = "disabled"
 	}
 
 	hasLiveData, liveErr := p.fetchLiveUsage(ctx, acct, configDir, &snap)

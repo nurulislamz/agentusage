@@ -584,65 +584,33 @@ func applyQuotaStatus(snap *core.UsageSnapshot, worstFraction float64) {
 	}
 }
 
-func applyGeminiMCPMetadata(snap *core.UsageSnapshot, settings geminiSettings, enablementPath string) {
-	configured := make(map[string]bool)
-	for name := range settings.MCPServers {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		configured[name] = true
+func sanitizeMetricName(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return "unknown"
 	}
 
-	enabled := make(map[string]bool)
-	disabled := make(map[string]bool)
-	if data, err := os.ReadFile(enablementPath); err == nil {
-		var state map[string]geminiMCPEnablement
-		if json.Unmarshal(data, &state) == nil {
-			for name, cfg := range state {
-				name = strings.TrimSpace(name)
-				if name == "" {
-					continue
-				}
-				configured[name] = true
-				if cfg.Enabled {
-					enabled[name] = true
-					delete(disabled, name)
-					continue
-				}
-				if !enabled[name] {
-					disabled[name] = true
-				}
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z':
+			b.WriteRune(r)
+			lastUnderscore = false
+		case r >= '0' && r <= '9':
+			b.WriteRune(r)
+			lastUnderscore = false
+		default:
+			if !lastUnderscore {
+				b.WriteByte('_')
+				lastUnderscore = true
 			}
 		}
 	}
 
-	configuredNames := mapKeysSorted(configured)
-	enabledNames := mapKeysSorted(enabled)
-	disabledNames := mapKeysSorted(disabled)
-
-	if len(configuredNames) == 0 {
-		return
+	out := strings.Trim(b.String(), "_")
+	if out == "" {
+		return "unknown"
 	}
-
-	setUsedMetric(snap, "mcp_servers_configured", float64(len(configuredNames)), "servers", defaultUsageWindowLabel)
-	if len(enabledNames) > 0 {
-		setUsedMetric(snap, "mcp_servers_enabled", float64(len(enabledNames)), "servers", defaultUsageWindowLabel)
-	}
-	if len(disabledNames) > 0 {
-		setUsedMetric(snap, "mcp_servers_disabled", float64(len(disabledNames)), "servers", defaultUsageWindowLabel)
-	}
-	if len(enabledNames)+len(disabledNames) > 0 {
-		setUsedMetric(snap, "mcp_servers_tracked", float64(len(enabledNames)+len(disabledNames)), "servers", defaultUsageWindowLabel)
-	}
-
-	if summary := formatGeminiNameList(configuredNames, maxBreakdownRaw); summary != "" {
-		snap.Raw["mcp_servers"] = summary
-	}
-	if summary := formatGeminiNameList(enabledNames, maxBreakdownRaw); summary != "" {
-		snap.Raw["mcp_servers_enabled"] = summary
-	}
-	if summary := formatGeminiNameList(disabledNames, maxBreakdownRaw); summary != "" {
-		snap.Raw["mcp_servers_disabled"] = summary
-	}
+	return out
 }

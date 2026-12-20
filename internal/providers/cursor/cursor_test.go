@@ -2,7 +2,6 @@ package cursor
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 const sampleCursorStatusLineJSON = `{
@@ -108,48 +106,6 @@ func TestFetchCanceledContextKeepsStatusFileDiagnostic(t *testing.T) {
 	}
 	if got := snap.Raw["status_file"]; got != path {
 		t.Fatalf("status_file diagnostic = %q, want %q", got, path)
-	}
-}
-
-func TestTelemetryRevisionAndCurrentUsage(t *testing.T) {
-	p := New()
-	events, err := p.ParseHookPayload([]byte(sampleCursorStatusLineJSON), shared.TelemetryCollectOptions{})
-	if err != nil {
-		t.Fatalf("ParseHookPayload() error = %v", err)
-	}
-	if len(events) != 1 {
-		t.Fatalf("ParseHookPayload() returned %d events, want 1", len(events))
-	}
-	event := events[0]
-	if event.EventType != shared.TelemetryEventTypeMessageUsage {
-		t.Fatalf("event type = %q, want message usage", event.EventType)
-	}
-	if event.InputTokens == nil || *event.InputTokens != 100 {
-		t.Fatalf("input tokens = %v, want 100", event.InputTokens)
-	}
-	if event.TotalTokens == nil || *event.TotalTokens != 147 {
-		t.Fatalf("total tokens = %v, want 147", event.TotalTokens)
-	}
-	if event.TurnID == "" || !strings.Contains(event.TurnID, ":status:") {
-		t.Fatalf("turn ID = %q, want stable status revision", event.TurnID)
-	}
-
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(sampleCursorStatusLineJSON), &payload); err != nil {
-		t.Fatalf("unmarshal sample: %v", err)
-	}
-	contextWindow := payload["context_window"].(map[string]any)
-	contextWindow["total_output_tokens"] = float64(450)
-	changed, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("marshal changed payload: %v", err)
-	}
-	changedEvents, err := p.ParseHookPayload(changed, shared.TelemetryCollectOptions{})
-	if err != nil {
-		t.Fatalf("ParseHookPayload(changed) error = %v", err)
-	}
-	if changedEvents[0].TurnID == event.TurnID {
-		t.Fatalf("turn ID did not advance when token counts changed: %q", event.TurnID)
 	}
 }
 
@@ -313,8 +269,8 @@ func TestPhysicsAndNurulzMultiAccountIsolation(t *testing.T) {
 	if snapNurulz.Status != core.StatusOK {
 		t.Fatalf("expected nurulz status OK, got %v (%s)", snapNurulz.Status, snapNurulz.Message)
 	}
-	if got := metricRemaining(t, snapNurulz, "context_window"); got != 55.0 {
-		t.Errorf("expected nurulz context remaining 55%%, got %.2f%%", got)
+	if got := metricRemaining(t, snapNurulz, "quota"); math.Abs(got-55.0) > 0.01 {
+		t.Errorf("expected nurulz quota remaining 55%%, got %.2f%%", got)
 	}
 	if snapNurulz.Attributes["account_email"] == snapPhysics.Attributes["email"] {
 		t.Fatal("multi-account isolation failure: physics and nurulz share the same email")
@@ -359,6 +315,43 @@ func TestFetchLivePlanFillsAutoAndAPI(t *testing.T) {
 	}
 	if snap.Attributes["ondemand"] != "disabled" {
 		t.Fatalf("ondemand = %q, want disabled", snap.Attributes["ondemand"])
+	}
+}
+
+func TestFetchLivePlan_ReadsNestedPlanInfo(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/aiserver.v1.DashboardService/GetCurrentPeriodUsage":
+			_, _ = w.Write([]byte(`{"planUsage":{"totalPercentUsed":12,"autoPercentUsed":10,"apiPercentUsed":20}}`))
+		case "/aiserver.v1.DashboardService/GetPlanInfo":
+			_, _ = w.Write([]byte(`{"planInfo":{"planName":"Pro","billingCycleEnd":"1798415085000"}}`))
+		case "/aiserver.v1.DashboardService/GetHardLimit":
+			_, _ = w.Write([]byte(`{"noUsageBasedAllowed":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	snap, err := New().Fetch(context.Background(), core.AccountConfig{
+		ID:       "cursor-test",
+		Provider: "cursor",
+		Token:    "test-jwt",
+		BaseURL:  ts.URL,
+		ProviderPaths: map[string]string{
+			"status_file": filepath.Join(t.TempDir(), "missing.json"),
+			"state_db":    filepath.Join(t.TempDir(), "missing.vscdb"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Fetch() error = %v", err)
+	}
+	if snap.Attributes["plan_tier"] != "Pro" {
+		t.Fatalf("plan_tier = %q, want Pro", snap.Attributes["plan_tier"])
+	}
+	if snap.Resets["plan_percent_used"].IsZero() {
+		t.Fatal("expected billingCycleEnd reset from nested planInfo")
 	}
 }
 
@@ -508,144 +501,5 @@ func TestFetch_ExpiredSessionReportsAuth(t *testing.T) {
 	}
 	if !strings.Contains(snap.Message, "agent-box nurulz login") {
 		t.Fatalf("message = %q, want the box login command", snap.Message)
-	}
-}
-
-func TestEnrichSnapshots_UsesAuthFileHint(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer hinted-jwt" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		if r.URL.Path != "/aiserver.v1.DashboardService/GetCurrentPeriodUsage" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"planUsage":{"totalPercentUsed":13.2,"autoPercentUsed":10.7,"apiPercentUsed":66.4}}`))
-	}))
-	defer ts.Close()
-
-	authFile := filepath.Join(t.TempDir(), "auth.json")
-	if err := os.WriteFile(authFile, []byte(`{"accessToken":"hinted-jwt"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	snaps := map[string]core.UsageSnapshot{
-		"cursor-nurulz": {
-			ProviderID: "cursor",
-			AccountID:  "cursor-nurulz",
-			Status:     core.StatusOK,
-			Metrics:    map[string]core.Metric{},
-		},
-	}
-	New().WithClient(NewClient(ts.URL, ts.Client())).EnrichSnapshots(context.Background(), []core.AccountConfig{{
-		ID:       "cursor-nurulz",
-		Provider: "cursor",
-		ProviderPaths: map[string]string{
-			"auth_file": authFile,
-			"state_db":  filepath.Join(t.TempDir(), "missing.vscdb"),
-		},
-	}}, snaps)
-
-	got := snaps["cursor-nurulz"]
-	if metricUsed(t, got, "plan_percent_used") != 13.2 {
-		t.Fatalf("included = %v, want 13.2 from auth.json token", metricUsed(t, got, "plan_percent_used"))
-	}
-	if metricUsed(t, got, "plan_api_percent_used") != 66.4 {
-		t.Fatalf("api = %v, want 66.4", metricUsed(t, got, "plan_api_percent_used"))
-	}
-}
-
-func TestEnrichSnapshots_FullFetchUpdatesPlanMetrics(t *testing.T) {
-	ts := startNestedPlanUsageServer(t)
-	defer ts.Close()
-
-	snaps := map[string]core.UsageSnapshot{
-		"cursor-nurulz": {
-			ProviderID: "cursor",
-			AccountID:  "cursor-nurulz",
-			Status:     core.StatusOK,
-			Metrics: map[string]core.Metric{
-				"context_window": {
-					Used:      core.Float64Ptr(24.5),
-					Remaining: core.Float64Ptr(75.5),
-					Limit:     core.Float64Ptr(100),
-					Unit:      "%",
-				},
-			},
-		},
-	}
-	New().WithClient(NewClient(ts.URL, ts.Client())).EnrichSnapshots(context.Background(), []core.AccountConfig{{
-		ID:       "cursor-nurulz",
-		Provider: "cursor",
-		Token:    "test-jwt",
-		ProviderPaths: map[string]string{
-			"state_db": filepath.Join(t.TempDir(), "missing.vscdb"),
-		},
-	}}, snaps)
-
-	got := snaps["cursor-nurulz"]
-	if metricUsed(t, got, "plan_percent_used") != 7 {
-		t.Fatalf("Included = %v, want 7", metricUsed(t, got, "plan_percent_used"))
-	}
-	if metricUsed(t, got, "plan_auto_percent_used") != 6 {
-		t.Fatalf("Auto = %v, want 6", metricUsed(t, got, "plan_auto_percent_used"))
-	}
-	if metricUsed(t, got, "plan_api_percent_used") != 29 {
-		t.Fatalf("API = %v, want 29", metricUsed(t, got, "plan_api_percent_used"))
-	}
-	if time.Since(got.Timestamp) > 5*time.Second {
-		t.Fatalf("timestamp = %v, want within 5s of enrich refresh", got.Timestamp)
-	}
-}
-
-func TestEnrichSnapshots_PreservesTelemetryCollections(t *testing.T) {
-	ts := startNestedPlanUsageServer(t)
-	defer ts.Close()
-
-	snaps := map[string]core.UsageSnapshot{
-		"cursor-nurulz": {
-			ProviderID: "cursor",
-			AccountID:  "cursor-nurulz",
-			Status:     core.StatusOK,
-			Metrics: map[string]core.Metric{
-				"context_window": {
-					Used:      core.Float64Ptr(24.5),
-					Remaining: core.Float64Ptr(75.5),
-					Limit:     core.Float64Ptr(100),
-					Unit:      "%",
-				},
-			},
-			ModelUsage: []core.ModelUsageRecord{
-				{RawModelID: "gpt-5", TotalTokens: core.Float64Ptr(900)},
-			},
-			DailySeries: map[string][]core.TimePoint{
-				"cost": {{Date: "2026-04-10", Value: 1.25}},
-			},
-		},
-	}
-	New().WithClient(NewClient(ts.URL, ts.Client())).EnrichSnapshots(context.Background(), []core.AccountConfig{{
-		ID:       "cursor-nurulz",
-		Provider: "cursor",
-		Token:    "test-jwt",
-		ProviderPaths: map[string]string{
-			"status_file": filepath.Join(t.TempDir(), "missing-status.json"),
-			"state_db":    filepath.Join(t.TempDir(), "missing.vscdb"),
-		},
-	}}, snaps)
-
-	got := snaps["cursor-nurulz"]
-	if metricUsed(t, got, "plan_percent_used") != 7 {
-		t.Fatalf("Included = %v, want 7 from live fetch", metricUsed(t, got, "plan_percent_used"))
-	}
-	if metricUsed(t, got, "context_window") != 24.5 {
-		t.Fatalf("context_window = %v, want preserved telemetry metric 24.5", metricUsed(t, got, "context_window"))
-	}
-	if len(got.ModelUsage) != 1 || got.ModelUsage[0].RawModelID != "gpt-5" {
-		t.Fatalf("ModelUsage = %+v, want telemetry record preserved", got.ModelUsage)
-	}
-	if len(got.DailySeries["cost"]) != 1 || got.DailySeries["cost"][0].Value != 1.25 {
-		t.Fatalf("DailySeries cost = %+v, want telemetry series preserved", got.DailySeries["cost"])
 	}
 }

@@ -231,7 +231,6 @@ func (p *Provider) fetchOrgData(ctx context.Context, binary string, snap *core.U
 			continue
 		}
 		p.fetchOrgBilling(ctx, binary, org, snap)
-		p.fetchOrgMetrics(ctx, binary, org, snap)
 	}
 }
 
@@ -265,89 +264,24 @@ func (p *Provider) fetchOrgBilling(ctx context.Context, binary, org string, snap
 	}
 }
 
-func (p *Provider) fetchOrgMetrics(ctx context.Context, binary, org string, snap *core.UsageSnapshot) {
-	body, err := runGHAPI(ctx, binary, fmt.Sprintf("/orgs/%s/copilot/metrics", org))
-	if err != nil {
-		return
+func parseCopilotTime(value string) time.Time {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}
 	}
-	var days []orgMetricsDay
-	if json.Unmarshal([]byte(body), &days) != nil {
-		return
-	}
-	if len(days) == 0 {
-		return
-	}
-
-	prefix := "org_" + org + "_"
-	activeUsers := make([]core.TimePoint, 0, len(days))
-	engagedUsers := make([]core.TimePoint, 0, len(days))
-	totalSuggestions := make([]core.TimePoint, 0, len(days))
-	totalAcceptances := make([]core.TimePoint, 0, len(days))
-	totalChats := make([]core.TimePoint, 0, len(days))
-	aggSuggestions := 0.0
-	aggAcceptances := 0.0
-	aggChats := 0.0
-
-	for _, day := range days {
-		activeUsers = append(activeUsers, core.TimePoint{Date: day.Date, Value: float64(day.TotalActiveUsers)})
-		engagedUsers = append(engagedUsers, core.TimePoint{Date: day.Date, Value: float64(day.TotalEngagedUsers)})
-
-		var daySugg, dayAccept float64
-		if day.Completions != nil {
-			for _, editor := range day.Completions.Editors {
-				for _, model := range editor.Models {
-					daySugg += float64(model.TotalSuggestions)
-					dayAccept += float64(model.TotalAcceptances)
-				}
-			}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.000Z",
+		"2006-01-02T15:04:05Z",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, value); err == nil {
+			return t.UTC()
 		}
-		totalSuggestions = append(totalSuggestions, core.TimePoint{Date: day.Date, Value: daySugg})
-		totalAcceptances = append(totalAcceptances, core.TimePoint{Date: day.Date, Value: dayAccept})
-		aggSuggestions += daySugg
-		aggAcceptances += dayAccept
-
-		var dayChats float64
-		if day.IDEChat != nil {
-			for _, editor := range day.IDEChat.Editors {
-				for _, model := range editor.Models {
-					dayChats += float64(model.TotalChats)
-				}
-			}
-		}
-		if day.DotcomChat != nil {
-			for _, editor := range day.DotcomChat.Editors {
-				for _, model := range editor.Models {
-					dayChats += float64(model.TotalChats)
-				}
-			}
-		}
-		totalChats = append(totalChats, core.TimePoint{Date: day.Date, Value: dayChats})
-		aggChats += dayChats
 	}
-
-	snap.DailySeries[prefix+"active_users"] = activeUsers
-	snap.DailySeries[prefix+"engaged_users"] = engagedUsers
-	snap.DailySeries[prefix+"suggestions"] = totalSuggestions
-	snap.DailySeries[prefix+"acceptances"] = totalAcceptances
-	snap.DailySeries[prefix+"chats"] = totalChats
-
-	if len(activeUsers) > 0 {
-		lastActive := activeUsers[len(activeUsers)-1].Value
-		snap.Metrics[prefix+"active_users"] = core.Metric{Used: core.Float64Ptr(lastActive), Unit: "users", Window: "day"}
-	}
-	if len(engagedUsers) > 0 {
-		lastEngaged := engagedUsers[len(engagedUsers)-1].Value
-		snap.Metrics[prefix+"engaged_users"] = core.Metric{Used: core.Float64Ptr(lastEngaged), Unit: "users", Window: "day"}
-	}
-	if aggSuggestions > 0 {
-		snap.Metrics[prefix+"suggestions"] = core.Metric{Used: core.Float64Ptr(aggSuggestions), Unit: "suggestions", Window: "series"}
-	}
-	if aggAcceptances > 0 {
-		snap.Metrics[prefix+"acceptances"] = core.Metric{Used: core.Float64Ptr(aggAcceptances), Unit: "acceptances", Window: "series"}
-	}
-	if aggChats > 0 {
-		snap.Metrics[prefix+"chats"] = core.Metric{Used: core.Float64Ptr(aggChats), Unit: "chats", Window: "series"}
-	}
+	return time.Time{}
 }
 
 func runGH(ctx context.Context, binary string, args ...string) (string, error) {

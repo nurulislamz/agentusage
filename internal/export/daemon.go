@@ -63,7 +63,7 @@ func (c *daemonCollector) available(ctx context.Context) bool {
 // direct mode, while `--source daemon` should surface it to the user.
 func (c *daemonCollector) collect(ctx context.Context) ([]core.UsageSnapshot, error) {
 	if c == nil || c.socketPath == "" {
-		return nil, errors.New("export: telemetry daemon socket path is not configured")
+		return nil, errors.New("export: daemon socket path is not configured")
 	}
 
 	client := c.newClient(c.socketPath)
@@ -73,7 +73,7 @@ func (c *daemonCollector) collect(ctx context.Context) ([]core.UsageSnapshot, er
 	cancel()
 	if healthErr != nil {
 		return nil, fmt.Errorf(
-			"export: telemetry daemon unreachable at %s: %w (start it with 'agentusage telemetry daemon install' or rerun with --source direct)",
+			"export: daemon unreachable at %s: %w (start it with 'agentusage daemon install' or rerun with --source direct)",
 			c.socketPath, healthErr,
 		)
 	}

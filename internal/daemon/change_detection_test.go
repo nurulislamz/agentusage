@@ -35,13 +35,8 @@ func TestChangeDetectorProviders(t *testing.T) {
 // if a file is modified after `since`, HasChanged returns true.
 func TestChangeDetectorReturnsTrue_WhenFileModified(t *testing.T) {
 	tmpDir := t.TempDir()
-	projectsDir := filepath.Join(tmpDir, "projects")
-	if err := os.MkdirAll(projectsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Write a file, then check with a time before the write.
-	testFile := filepath.Join(projectsDir, "test.jsonl")
+	// Write a credentials file, then check with a time before the write.
+	testFile := filepath.Join(tmpDir, ".credentials.json")
 	if err := os.WriteFile(testFile, []byte(`{"test":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}

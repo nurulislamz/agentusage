@@ -39,9 +39,6 @@ func configOrDefault(opts Options) config.Config {
 		return *opts.Config
 	}
 	cfg := config.DefaultConfig()
-	if opts.TimeWindow != "" {
-		cfg.Data.TimeWindow = opts.TimeWindow
-	}
 	if opts.Theme != "" {
 		cfg.Theme = opts.Theme
 	}

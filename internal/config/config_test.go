@@ -26,33 +26,11 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Theme != "Gruvbox" {
 		t.Errorf("default theme = %q, want 'Gruvbox'", cfg.Theme)
 	}
-	if cfg.Experimental.Analytics {
-		t.Error("expected experimental analytics to be false by default")
-	}
 	if cfg.Dashboard.UsageMode != UsageModeRemaining {
 		t.Errorf("default dashboard.usage_mode = %q, want %q", cfg.Dashboard.UsageMode, UsageModeRemaining)
 	}
 	if !cfg.AutoDetect {
 		t.Error("expected auto_detect to be true by default")
-	}
-	if !cfg.ModelNormalization.Enabled {
-		t.Error("expected model normalization enabled by default")
-	}
-	if cfg.ModelNormalization.GroupBy != core.ModelNormalizationGroupLineage {
-		t.Errorf("default group_by = %q", cfg.ModelNormalization.GroupBy)
-	}
-	if cfg.ModelNormalization.MinConfidence != 0.80 {
-		t.Errorf("default min_confidence = %f, want 0.80", cfg.ModelNormalization.MinConfidence)
-	}
-	// Export and Hub have zero defaults — runtime defaults are applied at usage points.
-	if cfg.Export.Target != "" {
-		t.Errorf("default export.target should be empty, got %q", cfg.Export.Target)
-	}
-	if cfg.Export.IntervalSeconds != 0 {
-		t.Errorf("default export.interval_seconds should be 0 (runtime default applied later), got %d", cfg.Export.IntervalSeconds)
-	}
-	if cfg.Hub.ListenAddr != "" {
-		t.Errorf("default hub.listen_addr should be empty (runtime default applied later), got %q", cfg.Hub.ListenAddr)
 	}
 	if cfg.Serve.ListenAddr != "" {
 		t.Errorf("default serve.listen_addr should be empty (runtime default applied later), got %q", cfg.Serve.ListenAddr)
@@ -107,9 +85,6 @@ func TestLoadFrom_ValidFile(t *testing.T) {
 	if cfg.Theme != "Nord" {
 		t.Errorf("theme = %q, want 'Nord'", cfg.Theme)
 	}
-	if !cfg.Experimental.Analytics {
-		t.Error("expected analytics=true")
-	}
 	if cfg.AutoDetect {
 		t.Error("expected auto_detect=false")
 	}
@@ -153,9 +128,6 @@ func TestLoadFrom_RecoversConfigFollowedByStaleBytes(t *testing.T) {
 	}
 	if cfg.Theme != "Nord" {
 		t.Errorf("theme = %q, want Nord", cfg.Theme)
-	}
-	if cfg.Tmux.Format != "{tool:icon}" {
-		t.Errorf("tmux format = %q, want {tool:icon}", cfg.Tmux.Format)
 	}
 	if cfg.UI.RefreshIntervalSeconds != DefaultConfig().UI.RefreshIntervalSeconds {
 		t.Errorf("recovered config skipped normalization: refresh = %d", cfg.UI.RefreshIntervalSeconds)
@@ -257,33 +229,12 @@ func TestLoadFrom_NegativeThresholdsGetDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadFrom_RetentionDaysExceedingMaxClamped(t *testing.T) {
-	// Long retention is allowed (downsampling, not a hard cap, manages size);
-	// only absurd values are clamped to the ~10y ceiling.
-	cfg := loadConfigJSON(t, `{"data":{"retention_days":200}}`)
-	if cfg.Data.RetentionDays != 200 {
-		t.Errorf("retention_days = %d, want 200 (kept; under the ceiling)", cfg.Data.RetentionDays)
-	}
-	cfg = loadConfigJSON(t, `{"data":{"retention_days":99999}}`)
-	if cfg.Data.RetentionDays != 3650 {
-		t.Errorf("retention_days = %d, want 3650 (clamped from 99999)", cfg.Data.RetentionDays)
-	}
-}
-
-func TestLoadFrom_NegativeRetentionDaysGetDefault(t *testing.T) {
-	cfg := loadConfigJSON(t, `{"data":{"retention_days":-5}}`)
-	if cfg.Data.RetentionDays != 90 {
-		t.Errorf("retention_days = %d, want 90 (default for negative)", cfg.Data.RetentionDays)
-	}
-}
-
 func TestSaveTo_CreatesFileAndDir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "nested", "dir")
 	path := filepath.Join(dir, "settings.json")
 
 	cfg := DefaultConfig()
 	cfg.Theme = "Dracula"
-	cfg.Experimental.Analytics = true
 
 	if err := SaveTo(path, cfg); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -295,9 +246,6 @@ func TestSaveTo_CreatesFileAndDir(t *testing.T) {
 	}
 	if loaded.Theme != "Dracula" {
 		t.Errorf("expected 'Dracula', got %q", loaded.Theme)
-	}
-	if !loaded.Experimental.Analytics {
-		t.Error("expected analytics=true after round-trip")
 	}
 }
 
@@ -447,7 +395,7 @@ func TestSaveAndLoad_RoundTrip(t *testing.T) {
 
 	original := DefaultConfig()
 	original.Theme = "Synthwave '84"
-	original.Experimental.Analytics = false
+	original.AutoDetect = false
 
 	if err := SaveTo(path, original); err != nil {
 		t.Fatalf("save error: %v", err)
@@ -461,8 +409,8 @@ func TestSaveAndLoad_RoundTrip(t *testing.T) {
 	if loaded.Theme != original.Theme {
 		t.Errorf("theme mismatch: got %q, want %q", loaded.Theme, original.Theme)
 	}
-	if loaded.Experimental.Analytics != original.Experimental.Analytics {
-		t.Errorf("analytics mismatch: got %v, want %v", loaded.Experimental.Analytics, original.Experimental.Analytics)
+	if loaded.AutoDetect != original.AutoDetect {
+		t.Errorf("auto_detect mismatch: got %v, want %v", loaded.AutoDetect, original.AutoDetect)
 	}
 }
 
@@ -471,7 +419,7 @@ func TestSaveThemeTo(t *testing.T) {
 
 	// Start with a config
 	cfg := DefaultConfig()
-	cfg.Experimental.Analytics = true
+	cfg.AutoDetect = false
 	if err := SaveTo(path, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -489,8 +437,8 @@ func TestSaveThemeTo(t *testing.T) {
 	if loaded.Theme != "Nord" {
 		t.Errorf("theme = %q, want 'Nord'", loaded.Theme)
 	}
-	if !loaded.Experimental.Analytics {
-		t.Error("analytics should be preserved after SaveThemeTo")
+	if loaded.AutoDetect {
+		t.Error("auto_detect=false should be preserved after SaveThemeTo")
 	}
 }
 
@@ -777,319 +725,6 @@ func TestSaveDashboardProviderOrderTo(t *testing.T) {
 		if loaded.Dashboard.ProviderOrder[i] != want {
 			t.Errorf("provider_order[%d] = %q, want %q", i, loaded.Dashboard.ProviderOrder[i], want)
 		}
-	}
-}
-
-func TestDefaultProviderLinks(t *testing.T) {
-	links := DefaultProviderLinks()
-	want := map[string]string{
-		"anthropic":      "claude_code",
-		"google":         "gemini_api",
-		"github-copilot": "copilot",
-		"azure":          "azure_openai",
-	}
-	for source, target := range want {
-		if got := links[source]; got != target {
-			t.Errorf("default link %q = %q, want %q", source, got, target)
-		}
-	}
-}
-
-func TestNormalizeTelemetryConfig_MergesDefaults(t *testing.T) {
-	// Empty user config gets defaults
-	out := normalizeTelemetryConfig(TelemetryConfig{})
-	if got := out.ProviderLinks["anthropic"]; got != "claude_code" {
-		t.Fatalf("default link anthropic = %q, want claude_code", got)
-	}
-
-	// User override wins
-	out = normalizeTelemetryConfig(TelemetryConfig{
-		ProviderLinks: map[string]string{
-			"anthropic": "my_custom_provider",
-		},
-	})
-	if got := out.ProviderLinks["anthropic"]; got != "my_custom_provider" {
-		t.Fatalf("user override anthropic = %q, want my_custom_provider", got)
-	}
-
-	// User can add additional links while keeping defaults
-	out = normalizeTelemetryConfig(TelemetryConfig{
-		ProviderLinks: map[string]string{
-			"openai": "codex",
-		},
-	})
-	if got := out.ProviderLinks["anthropic"]; got != "claude_code" {
-		t.Fatalf("default link anthropic = %q, want claude_code", got)
-	}
-	if got := out.ProviderLinks["openai"]; got != "codex" {
-		t.Fatalf("user link openai = %q, want codex", got)
-	}
-}
-
-func TestDefaultConfig_DataDefaults(t *testing.T) {
-	cfg := DefaultConfig()
-	if cfg.Data.TimeWindow != "30d" {
-		t.Errorf("default time_window = %q, want '30d'", cfg.Data.TimeWindow)
-	}
-	if cfg.Data.RetentionDays != 90 {
-		t.Errorf("default retention_days = %d, want 90", cfg.Data.RetentionDays)
-	}
-}
-
-func TestLoadFrom_DataConfigDefaults(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-	if err := os.WriteFile(path, []byte(`{"theme":"Nord"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Data.TimeWindow != "30d" {
-		t.Errorf("missing data section should default time_window to '30d', got %q", cfg.Data.TimeWindow)
-	}
-	if cfg.Data.RetentionDays != 90 {
-		t.Errorf("missing data section should default retention_days to 90, got %d", cfg.Data.RetentionDays)
-	}
-}
-
-func TestLoadFrom_DataConfigValidation(t *testing.T) {
-	tests := []struct {
-		name          string
-		json          string
-		wantWindow    string
-		wantRetention int
-	}{
-		{"valid 7d", `{"data":{"time_window":"7d","retention_days":30}}`, "7d", 30},
-		{"invalid 1h clamps to 7d", `{"data":{"time_window":"1h","retention_days":10}}`, "7d", 10},
-		{"invalid window defaults to 30d", `{"data":{"time_window":"bogus","retention_days":30}}`, "30d", 30},
-		{"zero retention defaults to 90", `{"data":{"time_window":"7d","retention_days":0}}`, "7d", 90},
-		{"negative retention defaults to 90", `{"data":{"time_window":"7d","retention_days":-5}}`, "7d", 90},
-		{"retention capped at 3650", `{"data":{"time_window":"30d","retention_days":99999}}`, "30d", 3650},
-		{"window clamped to retention", `{"data":{"time_window":"30d","retention_days":7}}`, "7d", 7},
-		{"invalid sub-day clamps to 1d", `{"data":{"time_window":"6h","retention_days":1}}`, "1d", 1},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "settings.json")
-			if err := os.WriteFile(path, []byte(tt.json), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := LoadFrom(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.Data.TimeWindow != tt.wantWindow {
-				t.Errorf("time_window = %q, want %q", cfg.Data.TimeWindow, tt.wantWindow)
-			}
-			if cfg.Data.RetentionDays != tt.wantRetention {
-				t.Errorf("retention_days = %d, want %d", cfg.Data.RetentionDays, tt.wantRetention)
-			}
-		})
-	}
-}
-
-func TestSaveTimeWindowTo(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-	cfg := DefaultConfig()
-	cfg.Theme = "Nord"
-	if err := SaveTo(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := SaveTimeWindowTo(path, "7d"); err != nil {
-		t.Fatalf("SaveTimeWindowTo error: %v", err)
-	}
-
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Data.TimeWindow != "7d" {
-		t.Errorf("time_window = %q, want '7d'", loaded.Data.TimeWindow)
-	}
-	if loaded.Theme != "Nord" {
-		t.Errorf("theme should be preserved, got %q", loaded.Theme)
-	}
-}
-
-func TestSaveTimeWindowTo_InvalidWindowDefaultsTo30d(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-	if err := SaveTo(path, DefaultConfig()); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := SaveTimeWindowTo(path, "bogus"); err != nil {
-		t.Fatal(err)
-	}
-
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Data.TimeWindow != "30d" {
-		t.Errorf("invalid window should save as '30d', got %q", loaded.Data.TimeWindow)
-	}
-}
-
-func TestSaveProviderLinkTo_RoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-	if err := SaveTo(path, DefaultConfig()); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := SaveProviderLinkTo(path, "  Google ", "  gemini_api  "); err != nil {
-		t.Fatalf("SaveProviderLinkTo error: %v", err)
-	}
-
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := loaded.Telemetry.ProviderLinks["google"]; got != "gemini_api" {
-		t.Fatalf("provider_links[google] = %q, want gemini_api", got)
-	}
-	// Default link must still be present after a save.
-	if got := loaded.Telemetry.ProviderLinks["anthropic"]; got != "claude_code" {
-		t.Fatalf("default link anthropic lost after save: got %q", got)
-	}
-}
-
-func TestSaveProviderLinkTo_RejectsEmpty(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-	if err := SaveTo(path, DefaultConfig()); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := SaveProviderLinkTo(path, "", "gemini_api"); err == nil {
-		t.Fatal("expected error for empty source")
-	}
-	if err := SaveProviderLinkTo(path, "google", "  "); err == nil {
-		t.Fatal("expected error for empty target")
-	}
-}
-
-func TestDeleteProviderLinkTo_RoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-	if err := SaveTo(path, DefaultConfig()); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := SaveProviderLinkTo(path, "openai", "codex"); err != nil {
-		t.Fatal(err)
-	}
-	if err := DeleteProviderLinkTo(path, " OpenAI "); err != nil {
-		t.Fatalf("DeleteProviderLinkTo error: %v", err)
-	}
-
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := loaded.Telemetry.ProviderLinks["openai"]; ok {
-		t.Fatalf("expected openai link to be deleted, got %q", got)
-	}
-}
-
-func TestLoadFrom_ModelNormalizationConfig(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-
-	content := `{
-  "model_normalization": {
-    "enabled": false,
-    "group_by": "release",
-    "min_confidence": 0.65,
-    "overrides": [
-      {
-        "provider": "cursor",
-        "raw_model_id": "claude-4.6-opus-high-thinking",
-        "canonical_lineage_id": "anthropic/claude-opus-4.6"
-      }
-    ]
-  }
-}`
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ModelNormalization.Enabled {
-		t.Fatal("expected model normalization enabled=false")
-	}
-	if cfg.ModelNormalization.GroupBy != core.ModelNormalizationGroupRelease {
-		t.Fatalf("group_by = %q", cfg.ModelNormalization.GroupBy)
-	}
-	if cfg.ModelNormalization.MinConfidence != 0.65 {
-		t.Fatalf("min_confidence = %.2f", cfg.ModelNormalization.MinConfidence)
-	}
-	if len(cfg.ModelNormalization.Overrides) != 1 {
-		t.Fatalf("overrides len = %d, want 1", len(cfg.ModelNormalization.Overrides))
-	}
-}
-
-func TestLoadFrom_MissingIntegrationsIsNil(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-
-	// Config without integrations key at all
-	content := `{
-  "theme": "Dracula",
-  "auto_detect": true,
-  "accounts": []
-}`
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if cfg.Integrations != nil {
-		t.Errorf("expected nil integrations map for config without integrations key, got %v", cfg.Integrations)
-	}
-
-	// Verify other fields still load correctly
-	if cfg.Theme != "Dracula" {
-		t.Errorf("theme = %q, want 'Dracula'", cfg.Theme)
-	}
-}
-
-func TestExportTargetPreservedAcrossModifyConfig(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-
-	// Write config with export target set.
-	initial := `{"theme":"Gruvbox","export":{"target":"http://hub:9190","interval_seconds":10,"machine_name":"mybox"}}`
-	if err := os.WriteFile(path, []byte(initial), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Simulate what SaveAutoDetected does: read-modify-write only touching AutoDetectedAccounts.
-	if err := SaveAutoDetectedTo(path, nil); err != nil {
-		t.Fatalf("SaveAutoDetected: %v", err)
-	}
-
-	cfg, err := LoadFrom(path)
-	if err != nil {
-		t.Fatalf("LoadFrom: %v", err)
-	}
-
-	if cfg.Export.Target != "http://hub:9190" {
-		t.Errorf("export.target = %q after SaveAutoDetected, want http://hub:9190", cfg.Export.Target)
-	}
-	if cfg.Export.IntervalSeconds != 10 {
-		t.Errorf("export.interval_seconds = %d after SaveAutoDetected, want 10", cfg.Export.IntervalSeconds)
-	}
-	if cfg.Export.MachineName != "mybox" {
-		t.Errorf("export.machine_name = %q after SaveAutoDetected, want mybox", cfg.Export.MachineName)
 	}
 }
 

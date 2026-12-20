@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nurulislamz/agentusage/internal/telemetry"
+	"github.com/nurulislamz/agentusage/internal/config"
 )
 
 func TestLastErrorLine_ReturnsMostRecentError(t *testing.T) {
@@ -270,7 +270,7 @@ func TestServiceManager_InstallHint_DomainCandidates_LoadServiceEnv(t *testing.T
 	}
 
 	// LoadServiceEnv should parse daemon.env file if present
-	stateDir, err := telemetry.DefaultStateDir()
+	stateDir, err := config.DefaultStateDir()
 	if err == nil && stateDir != "" {
 		_ = os.MkdirAll(stateDir, 0755)
 		envPath := filepath.Join(stateDir, "daemon.env")

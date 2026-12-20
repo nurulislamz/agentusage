@@ -11,10 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
-	"github.com/nurulislamz/agentusage/internal/providers/shared"
-	"github.com/nurulislamz/agentusage/internal/telemetry"
 )
 
 const (
@@ -75,7 +74,7 @@ func DefaultStatusFilePath() string {
 	if path := strings.TrimSpace(os.Getenv(statusFilePathEnvVar)); path != "" {
 		return path
 	}
-	stateDir, err := telemetry.DefaultStateDir()
+	stateDir, err := config.DefaultStateDir()
 	if err != nil || strings.TrimSpace(stateDir) == "" {
 		return ""
 	}
@@ -110,22 +109,6 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			// Check if optional CSV export is configured
-			csvExportPath := strings.TrimSpace(acct.Path("csv_export", ""))
-			if csvExportPath == "" && strings.HasSuffix(strings.ToLower(strings.TrimSpace(acct.Binary)), ".csv") {
-				csvExportPath = strings.TrimSpace(acct.Binary)
-			}
-			if csvExportPath != "" && fileExists(csvExportPath) {
-				if records, version, csvErr := parseCursorCSVFile(csvExportPath); csvErr == nil {
-					applyCursorCSVToSnapshot(records, &snap)
-					if version > 0 {
-						snap.Raw["csv_schema_version"] = fmt.Sprintf("v%d", version)
-					}
-					p.applyLivePlanUsage(ctx, acct, &snap)
-					return snap, nil
-				}
-			}
-
 			// Check if container/account has a cli-config.json
 			configDir := strings.TrimSpace(acct.Path("config_dir", ""))
 			if configDir == "" {
@@ -315,23 +298,6 @@ func planBucketHitMonthlyLimit(live livePlanUsage) bool {
 	return hit(live.Auto) || hit(live.API)
 }
 
-// EnrichSnapshots runs a live Fetch on refresh so status-line and plan usage are
-// current instead of waiting for the telemetry daemon poll cadence.
-// Live fields are overlaid onto the daemon read-model snapshot so telemetry-derived
-// collections (ModelUsage, DailySeries, composer costs) are not wiped.
-func (p *Provider) EnrichSnapshots(ctx context.Context, accounts []core.AccountConfig, snaps map[string]core.UsageSnapshot) {
-	if p == nil {
-		return
-	}
-	shared.EnrichSnapshotsWithFetch(ctx, providerID, p.Fetch, accounts, snaps, stampLiveRefreshTime)
-}
-
-func stampLiveRefreshTime(base, fresh core.UsageSnapshot) core.UsageSnapshot {
-	merged := shared.OverlayLiveFetch(base, fresh)
-	merged.Timestamp = time.Now().UTC()
-	return merged
-}
-
 // HasChanged reports whether the Cursor status-line state file has been modified since the given time.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
 	path := statusFilePath(acct)
@@ -410,41 +376,11 @@ func projectSnapshot(snap *core.UsageSnapshot, payload statusLinePayload) {
 		snap.Raw["agent_state"] = payload.AgentState
 	}
 
-	projectContextMetrics(snap, payload.ContextWindow)
-	projectCurrentUsageMetrics(snap, payload.ContextWindow.CurrentUsage)
 	projectQuotaMetrics(snap, payload)
 
 	if q, ok := snap.Metrics["quota"]; ok {
 		snap.Metrics["cursor_plan_usage"] = q
 		snap.Metrics["plan_percent_used"] = q
-	}
-	if cw, ok := snap.Metrics["context_window"]; ok {
-		snap.Metrics["context_window_percent"] = cw
-	}
-	if tt, ok := snap.Metrics["total_tokens"]; ok {
-		snap.Metrics["tokens_used"] = tt
-	}
-
-	if total := cumulativeTotalTokens(payload.ContextWindow); total > 0 {
-		snap.Metrics["total_tokens"] = core.Metric{
-			Used:   core.Float64Ptr(float64(total)),
-			Unit:   "tokens",
-			Window: defaultUsageWindow,
-		}
-		if modelName != "" {
-			record := core.ModelUsageRecord{
-				RawModelID:  modelName,
-				RawSource:   "statusline",
-				Window:      defaultUsageWindow,
-				InputTokens: core.Float64Ptr(float64(payload.ContextWindow.TotalInputTokens)),
-				TotalTokens: core.Float64Ptr(float64(total)),
-			}
-			if payload.ContextWindow.TotalOutputTokens != nil {
-				record.OutputTokens = core.Float64Ptr(float64(*payload.ContextWindow.TotalOutputTokens))
-			}
-			record.SetDimension("workspace", statusWorkspace(payload))
-			snap.AppendModelUsage(record)
-		}
 	}
 
 	if snap.Message == "" {
@@ -453,64 +389,6 @@ func projectSnapshot(snap *core.UsageSnapshot, payload statusLinePayload) {
 		} else {
 			snap.Message = "Cursor CLI status line"
 		}
-	}
-}
-
-func projectContextMetrics(snap *core.UsageSnapshot, contextWindow statusLineContextWindow) {
-	used, remaining, hasPercent := contextPercentages(contextWindow)
-	if hasPercent {
-		snap.Metrics["context_window"] = core.Metric{
-			Limit:     core.Float64Ptr(100),
-			Used:      core.Float64Ptr(used),
-			Remaining: core.Float64Ptr(remaining),
-			Unit:      "%",
-			Window:    defaultUsageWindow,
-		}
-	}
-
-	if contextWindow.TotalInputTokens > 0 {
-		snap.Metrics["total_input_tokens"] = core.Metric{
-			Used:   core.Float64Ptr(float64(contextWindow.TotalInputTokens)),
-			Unit:   "tokens",
-			Window: defaultUsageWindow,
-		}
-	}
-	if contextWindow.TotalOutputTokens != nil && *contextWindow.TotalOutputTokens > 0 {
-		snap.Metrics["total_output_tokens"] = core.Metric{
-			Used:   core.Float64Ptr(float64(*contextWindow.TotalOutputTokens)),
-			Unit:   "tokens",
-			Window: defaultUsageWindow,
-		}
-	}
-	if !hasPercent && contextWindow.ContextWindowSize != nil && *contextWindow.ContextWindowSize > 0 {
-		usedTokens := cumulativeTotalTokens(contextWindow)
-		if usedTokens > 0 {
-			snap.Metrics["context_window"] = core.Metric{
-				Limit:  core.Float64Ptr(float64(*contextWindow.ContextWindowSize)),
-				Used:   core.Float64Ptr(float64(usedTokens)),
-				Unit:   "tokens",
-				Window: defaultUsageWindow,
-			}
-		}
-	}
-}
-
-func projectCurrentUsageMetrics(snap *core.UsageSnapshot, usage *statusLineCurrentUsage) {
-	if usage == nil {
-		return
-	}
-	setTokenMetric := func(key string, value int64) {
-		if value <= 0 {
-			return
-		}
-		snap.Metrics[key] = core.Metric{Used: core.Float64Ptr(float64(value)), Unit: "tokens", Window: "current"}
-	}
-	setTokenMetric("current_input_tokens", usage.InputTokens)
-	setTokenMetric("current_output_tokens", usage.OutputTokens)
-	setTokenMetric("current_cache_read_tokens", usage.CacheReadTokens)
-	setTokenMetric("current_cache_write_tokens", usage.CacheWriteTokensValue())
-	if total := usage.TotalTokens(); total > 0 {
-		setTokenMetric("current_tokens", total)
 	}
 }
 
@@ -642,35 +520,6 @@ func worstQuotaFraction(payload statusLinePayload) (float64, bool) {
 		}
 	}
 	return worst, found
-}
-
-func contextPercentages(contextWindow statusLineContextWindow) (float64, float64, bool) {
-	if contextWindow.UsedPercentage == nil && contextWindow.RemainingPercentage == nil {
-		return 0, 0, false
-	}
-	used := 0.0
-	remaining := 0.0
-	if contextWindow.UsedPercentage != nil {
-		used = clamp(*contextWindow.UsedPercentage, 0, 100)
-	}
-	if contextWindow.RemainingPercentage != nil {
-		remaining = clamp(*contextWindow.RemainingPercentage, 0, 100)
-	}
-	if contextWindow.UsedPercentage == nil {
-		used = 100 - remaining
-	}
-	if contextWindow.RemainingPercentage == nil {
-		remaining = 100 - used
-	}
-	return used, remaining, true
-}
-
-func cumulativeTotalTokens(contextWindow statusLineContextWindow) int64 {
-	out := int64(0)
-	if contextWindow.TotalOutputTokens != nil {
-		out = *contextWindow.TotalOutputTokens
-	}
-	return contextWindow.TotalInputTokens + out
 }
 
 func statusWorkspace(payload statusLinePayload) string {

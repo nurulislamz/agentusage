@@ -17,19 +17,16 @@ func (c *collector) fetchSnapshots(ctx context.Context, refresh bool, accountID 
 		return demoSnapshots(c.now()), "demo", nil
 	}
 
-	cfg := configOrDefault(c.opts)
-	tw := core.ParseTimeWindow(cfg.Data.TimeWindow)
-
 	if c.source != export.SourceDirect && c.rt != nil {
 		var frame daemon.SnapshotFrame
 		if refresh {
 			if accountID != "" {
-				frame = c.rt.RefreshAccountForWindow(ctx, accountID, tw)
+				frame = c.rt.RefreshAccount(ctx, accountID)
 			} else {
-				frame = c.rt.RefreshForWindow(ctx, tw)
+				frame = c.rt.Refresh(ctx)
 			}
 		} else {
-			frame = c.rt.ReadWithFallbackForWindow(ctx, tw)
+			frame = c.rt.Read(ctx)
 		}
 		if len(frame.Snapshots) > 0 && daemon.SnapshotsHaveUsableData(frame.Snapshots) {
 			if c.enrich != nil {

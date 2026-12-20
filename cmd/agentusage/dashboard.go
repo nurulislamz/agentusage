@@ -14,7 +14,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
-	"github.com/nurulislamz/agentusage/internal/exporter"
 	"github.com/nurulislamz/agentusage/internal/theme"
 	"github.com/nurulislamz/agentusage/internal/tui"
 	"github.com/nurulislamz/agentusage/internal/version"
@@ -30,12 +29,10 @@ func runDashboard(cfg config.Config) {
 
 	interval := time.Duration(cfg.UI.RefreshIntervalSeconds) * time.Second
 
-	timeWindow := core.ParseTimeWindow(cfg.Data.TimeWindow)
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	model := tui.NewModel(cfg, timeWindow)
+	model := tui.NewModel(cfg)
 
 	socketPath := daemon.ResolveSocketPath()
 
@@ -44,7 +41,6 @@ func runDashboard(cfg config.Config) {
 		socketPath,
 		verbose,
 	)
-	viewRuntime.SetTimeWindow(timeWindow)
 
 	var program *tea.Program
 	dispatcher := &snapshotDispatcher{}
@@ -72,25 +68,12 @@ func runDashboard(cfg config.Config) {
 		)
 	}()
 
-	var exp *exporter.Exporter
-	if strings.TrimSpace(cfg.Export.Target) != "" {
-		if e, err := exporter.New(cfg.Export); err != nil {
-			log.Printf("exporter: init failed: %v", err)
-		} else {
-			exp = e
-			go exp.Start(ctx)
-		}
-	}
-
 	daemon.StartBroadcaster(
 		ctx,
 		viewRuntime,
 		interval,
 		func(frame daemon.SnapshotFrame) {
 			dispatcher.dispatch(frame)
-			if exp != nil {
-				exp.Ingest(frame.Snapshots)
-			}
 		},
 		func(state daemon.DaemonState) {
 			program.Send(mapDaemonState(state))

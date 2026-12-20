@@ -4,43 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
 )
-
-func floorToHour(t time.Time) time.Time {
-	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, t.Location())
-}
-
-func buildStatsCandidates(explicitPath, claudeDir, home string) []string {
-	if explicitPath != "" {
-		return []string{explicitPath}
-	}
-
-	candidates := []string{
-		filepath.Join(claudeDir, "stats-cache.json"),
-		filepath.Join(claudeDir, ".claude-backup", "stats-cache.json"),
-		filepath.Join(home, ".claude-backup", "stats-cache.json"),
-	}
-
-	seen := make(map[string]struct{}, len(candidates))
-	out := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		if candidate == "" {
-			continue
-		}
-		if _, ok := seen[candidate]; ok {
-			continue
-		}
-		seen[candidate] = struct{}{}
-		out = append(out, candidate)
-	}
-	return out
-}
 
 func applyUsageResponse(usage *usageResponse, snap *core.UsageSnapshot, now time.Time) {
 	applyUsageBucket := func(metricKey, window, resetKey string, bucket *usageBucket) {
@@ -85,201 +55,6 @@ func parseReset(raw string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return t, true
-}
-
-func (p *Provider) readStats(path string, snap *core.UsageSnapshot) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("reading stats cache: %w", err)
-	}
-
-	var stats statsCache
-	if err := json.Unmarshal(data, &stats); err != nil {
-		return fmt.Errorf("parsing stats cache: %w", err)
-	}
-
-	if stats.TotalMessages > 0 {
-		total := float64(stats.TotalMessages)
-		snap.Metrics["total_messages"] = core.Metric{
-			Used:   &total,
-			Unit:   "messages",
-			Window: "all-time",
-		}
-	}
-
-	if stats.TotalSessions > 0 {
-		total := float64(stats.TotalSessions)
-		snap.Metrics["total_sessions"] = core.Metric{
-			Used:   &total,
-			Unit:   "sessions",
-			Window: "all-time",
-		}
-	}
-
-	if stats.TotalSpeculationTimeSavedMs > 0 {
-		hoursSaved := float64(stats.TotalSpeculationTimeSavedMs) / float64(time.Hour/time.Millisecond)
-		snap.Metrics["speculation_time_saved_hours"] = core.Metric{
-			Used:   &hoursSaved,
-			Unit:   "hours",
-			Window: "all-time",
-		}
-	}
-
-	now := time.Now()
-	today := now.Format("2006-01-02")
-	weekStart := now.Add(-7 * 24 * time.Hour)
-	var weeklyMessages int
-	var weeklyToolCalls int
-	var weeklySessions int
-	for _, da := range stats.DailyActivity {
-		snap.DailySeries["messages"] = append(snap.DailySeries["messages"], core.TimePoint{
-			Date: da.Date, Value: float64(da.MessageCount),
-		})
-		snap.DailySeries["sessions"] = append(snap.DailySeries["sessions"], core.TimePoint{
-			Date: da.Date, Value: float64(da.SessionCount),
-		})
-		snap.DailySeries["tool_calls"] = append(snap.DailySeries["tool_calls"], core.TimePoint{
-			Date: da.Date, Value: float64(da.ToolCallCount),
-		})
-
-		if da.Date == today {
-			msgs := float64(da.MessageCount)
-			snap.Metrics["messages_today"] = core.Metric{Used: &msgs, Unit: "messages", Window: "1d"}
-			tools := float64(da.ToolCallCount)
-			snap.Metrics["tool_calls_today"] = core.Metric{Used: &tools, Unit: "calls", Window: "1d"}
-			sessions := float64(da.SessionCount)
-			snap.Metrics["sessions_today"] = core.Metric{Used: &sessions, Unit: "sessions", Window: "1d"}
-		}
-
-		if day, err := time.Parse("2006-01-02", da.Date); err == nil && (day.After(weekStart) || day.Equal(weekStart)) {
-			weeklyMessages += da.MessageCount
-			weeklyToolCalls += da.ToolCallCount
-			weeklySessions += da.SessionCount
-		}
-	}
-
-	if weeklyMessages > 0 {
-		wm := float64(weeklyMessages)
-		snap.Metrics["7d_messages"] = core.Metric{Used: &wm, Unit: "messages", Window: "rolling 7 days"}
-	}
-	if weeklyToolCalls > 0 {
-		wt := float64(weeklyToolCalls)
-		snap.Metrics["7d_tool_calls"] = core.Metric{Used: &wt, Unit: "calls", Window: "rolling 7 days"}
-	}
-	if weeklySessions > 0 {
-		ws := float64(weeklySessions)
-		snap.Metrics["7d_sessions"] = core.Metric{Used: &ws, Unit: "sessions", Window: "rolling 7 days"}
-	}
-
-	for _, dt := range stats.DailyModelTokens {
-		totalDayTokens := float64(0)
-		for model, tokens := range dt.TokensByModel {
-			name := sanitizeModelName(model)
-			key := fmt.Sprintf("tokens_%s", name)
-			snap.DailySeries[key] = append(snap.DailySeries[key], core.TimePoint{Date: dt.Date, Value: float64(tokens)})
-			totalDayTokens += float64(tokens)
-		}
-		snap.DailySeries["tokens_total"] = append(snap.DailySeries["tokens_total"], core.TimePoint{Date: dt.Date, Value: totalDayTokens})
-
-		if dt.Date == today {
-			for model, tokens := range dt.TokensByModel {
-				t := float64(tokens)
-				key := fmt.Sprintf("tokens_today_%s", sanitizeModelName(model))
-				snap.Metrics[key] = core.Metric{Used: &t, Unit: "tokens", Window: "1d"}
-			}
-		}
-	}
-
-	var totalCostUSD float64
-	for model, usage := range stats.ModelUsage {
-		outTokens := float64(usage.OutputTokens)
-		inTokens := float64(usage.InputTokens)
-		name := sanitizeModelName(model)
-		modelPrefix := "model_" + name
-
-		setMetricMax(snap, modelPrefix+"_input_tokens", inTokens, "tokens", "all-time")
-		setMetricMax(snap, modelPrefix+"_output_tokens", outTokens, "tokens", "all-time")
-		setMetricMax(snap, modelPrefix+"_cached_tokens", float64(usage.CacheReadInputTokens), "tokens", "all-time")
-		setMetricMax(snap, modelPrefix+"_cache_creation_tokens", float64(usage.CacheCreationInputTokens), "tokens", "all-time")
-		setMetricMax(snap, modelPrefix+"_web_search_requests", float64(usage.WebSearchRequests), "requests", "all-time")
-		setMetricMax(snap, modelPrefix+"_context_window_tokens", float64(usage.ContextWindow), "tokens", "all-time")
-		setMetricMax(snap, modelPrefix+"_max_output_tokens", float64(usage.MaxOutputTokens), "tokens", "all-time")
-
-		snap.Raw[fmt.Sprintf("model_%s_cache_read", name)] = fmt.Sprintf("%d tokens", usage.CacheReadInputTokens)
-		snap.Raw[fmt.Sprintf("model_%s_cache_create", name)] = fmt.Sprintf("%d tokens", usage.CacheCreationInputTokens)
-		if usage.WebSearchRequests > 0 {
-			snap.Raw[fmt.Sprintf("model_%s_web_search_requests", name)] = fmt.Sprintf("%d", usage.WebSearchRequests)
-		}
-		if usage.ContextWindow > 0 {
-			snap.Raw[fmt.Sprintf("model_%s_context_window", name)] = fmt.Sprintf("%d", usage.ContextWindow)
-		}
-		if usage.MaxOutputTokens > 0 {
-			snap.Raw[fmt.Sprintf("model_%s_max_output_tokens", name)] = fmt.Sprintf("%d", usage.MaxOutputTokens)
-		}
-
-		if usage.CostUSD > 0 {
-			totalCostUSD += usage.CostUSD
-			setMetricMax(snap, modelPrefix+"_cost_usd", usage.CostUSD, "USD", "all-time")
-		}
-
-		rec := core.ModelUsageRecord{
-			RawModelID:   model,
-			RawSource:    "stats_cache",
-			Window:       "all-time",
-			InputTokens:  core.Float64Ptr(inTokens),
-			OutputTokens: core.Float64Ptr(outTokens),
-			TotalTokens:  core.Float64Ptr(inTokens + outTokens),
-		}
-		if usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0 {
-			rec.CachedTokens = core.Float64Ptr(float64(usage.CacheReadInputTokens + usage.CacheCreationInputTokens))
-		}
-		if usage.CostUSD > 0 {
-			rec.CostUSD = core.Float64Ptr(usage.CostUSD)
-		}
-		snap.AppendModelUsage(rec)
-	}
-
-	if totalCostUSD > 0 {
-		cost := totalCostUSD
-		snap.Metrics["total_cost_usd"] = core.Metric{Used: &cost, Unit: "USD", Window: "all-time"}
-	}
-
-	snap.Raw["stats_last_computed"] = stats.LastComputedDate
-	if stats.FirstSessionDate != "" {
-		snap.Raw["first_session"] = stats.FirstSessionDate
-	}
-	if stats.LongestSession != nil {
-		if stats.LongestSession.Duration > 0 {
-			minutes := float64(stats.LongestSession.Duration) / float64(time.Minute/time.Millisecond)
-			snap.Metrics["longest_session_minutes"] = core.Metric{Used: &minutes, Unit: "minutes", Window: "all-time"}
-		}
-		if stats.LongestSession.MessageCount > 0 {
-			msgs := float64(stats.LongestSession.MessageCount)
-			snap.Metrics["longest_session_messages"] = core.Metric{Used: &msgs, Unit: "messages", Window: "all-time"}
-		}
-		if stats.LongestSession.SessionID != "" {
-			snap.Raw["longest_session_id"] = stats.LongestSession.SessionID
-		}
-		if stats.LongestSession.Timestamp != "" {
-			snap.Raw["longest_session_timestamp"] = stats.LongestSession.Timestamp
-		}
-	}
-	if len(stats.HourCounts) > 0 {
-		peakHour := ""
-		peakCount := 0
-		for h, c := range stats.HourCounts {
-			if c > peakCount {
-				peakHour = h
-				peakCount = c
-			}
-		}
-		if peakHour != "" {
-			snap.Raw["peak_hour"] = peakHour
-			snap.Raw["peak_hour_messages"] = fmt.Sprintf("%d", peakCount)
-		}
-	}
-
-	return nil
 }
 
 func (p *Provider) readAccount(path string, snap *core.UsageSnapshot) error {
@@ -360,27 +135,6 @@ func (p *Provider) readAccount(path string, snap *core.UsageSnapshot) error {
 	return nil
 }
 
-func (p *Provider) readSettings(path string, snap *core.UsageSnapshot) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("reading settings: %w", err)
-	}
-
-	var settings settingsConfig
-	if err := json.Unmarshal(data, &settings); err != nil {
-		return fmt.Errorf("parsing settings: %w", err)
-	}
-
-	if settings.Model != "" {
-		snap.Raw["active_model"] = settings.Model
-	}
-	if settings.AlwaysThinkingEnabled {
-		snap.Raw["always_thinking"] = "true"
-	}
-
-	return nil
-}
-
 // subscriptionPlan derives the Claude plan from ~/.claude.json. Current Claude
 // Code builds record the plan as oauthAccount.organizationType ("claude_pro",
 // "claude_max", ...) and billingType "stripe_subscription"; older builds wrote
@@ -402,4 +156,61 @@ func subscriptionPlan(acct accountConfig) string {
 		return "subscription"
 	}
 	return ""
+}
+
+func sanitizeModelName(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "" {
+		return "unknown"
+	}
+
+	result := make([]byte, 0, len(model))
+	for _, c := range model {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			result = append(result, byte(c))
+		} else {
+			result = append(result, '_')
+		}
+	}
+
+	out := strings.Trim(string(result), "_")
+	if out == "" {
+		return "unknown"
+	}
+	return out
+}
+
+func summarizeCountMap(values map[string]int, limit int) string {
+	type entry struct {
+		name  string
+		value int
+	}
+	entries := make([]entry, 0, len(values))
+	for name, value := range values {
+		if value <= 0 {
+			continue
+		}
+		entries = append(entries, entry{name: name, value: value})
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].value == entries[j].value {
+			return entries[i].name < entries[j].name
+		}
+		return entries[i].value > entries[j].value
+	})
+	if limit <= 0 || limit > len(entries) {
+		limit = len(entries)
+	}
+	parts := make([]string, 0, limit+1)
+	for i := 0; i < limit; i++ {
+		name := strings.ReplaceAll(entries[i].name, "_", "-")
+		parts = append(parts, fmt.Sprintf("%s %d", name, entries[i].value))
+	}
+	if len(entries) > limit {
+		parts = append(parts, fmt.Sprintf("+%d more", len(entries)-limit))
+	}
+	return strings.Join(parts, ", ")
 }

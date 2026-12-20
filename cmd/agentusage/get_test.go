@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
 	"github.com/nurulislamz/agentusage/internal/webserve"
@@ -277,9 +276,8 @@ func TestFetchAccountSnapshot_SuccessAndPolling(t *testing.T) {
 	defer func() { ensureDaemonClientFunc = origEnsure }()
 
 	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
-	cfg := config.DefaultConfig()
 
-	snap, err := fetchAccountSnapshot(context.Background(), acct, cfg)
+	snap, err := fetchAccountSnapshot(context.Background(), acct)
 	if err != nil {
 		t.Fatalf("fetchAccountSnapshot unexpected error: %v", err)
 	}
@@ -299,13 +297,12 @@ func TestFetchAccountSnapshot_ErrorSemantics(t *testing.T) {
 	defer func() { ensureDaemonClientFunc = origEnsure }()
 
 	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
-	cfg := config.DefaultConfig()
 
 	// 1. Daemon unavailable must error and NOT return zero quota
 	ensureDaemonClientFunc = func(ctx context.Context) (*daemon.Client, error) {
 		return nil, errors.New("daemon process failed to start")
 	}
-	snap, err := fetchAccountSnapshot(context.Background(), acct, cfg)
+	snap, err := fetchAccountSnapshot(context.Background(), acct)
 	if err == nil {
 		t.Fatal("expected error when daemon is unavailable, got nil")
 	}
@@ -325,7 +322,7 @@ func TestFetchAccountSnapshot_ErrorSemantics(t *testing.T) {
 	}
 	ctxTimeout, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	_, err = fetchAccountSnapshot(ctxTimeout, acct, cfg)
+	_, err = fetchAccountSnapshot(ctxTimeout, acct)
 	if err == nil {
 		t.Fatal("expected timeout error, got nil")
 	}
@@ -345,7 +342,7 @@ func TestFetchAccountSnapshot_ErrorSemantics(t *testing.T) {
 	ensureDaemonClientFunc = func(ctx context.Context) (*daemon.Client, error) {
 		return mockClientEmpty, nil
 	}
-	_, err = fetchAccountSnapshot(context.Background(), acct, cfg)
+	_, err = fetchAccountSnapshot(context.Background(), acct)
 	if err == nil {
 		t.Fatal("expected error when account missing from snapshots")
 	}
@@ -399,13 +396,11 @@ func TestFixture_GetAndViewAgree(t *testing.T) {
 
 	// 2. Presentation: webserve envelope
 	opts := webserve.Options{
-		TimeWindow: "5h",
-		Theme:      "Deep Space",
-		Now:        func() time.Time { return fixedNow },
+		Theme: "Deep Space",
+		Now:   func() time.Time { return fixedNow },
 		Collect: func() (webserve.Envelope, error) {
 			return webserve.Envelope{
-				TimeWindow: "5h",
-				Snapshots:  []core.UsageSnapshot{snap},
+				Snapshots: []core.UsageSnapshot{snap},
 			}, nil
 		},
 	}

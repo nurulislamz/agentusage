@@ -64,7 +64,13 @@ type periodUsageResponse struct {
 	PlanApiPercentUsed  float64         `json:"planApiPercentUsed"`
 }
 
+type planInfoBlock struct {
+	PlanName        string          `json:"planName"`
+	BillingCycleEnd json.RawMessage `json:"billingCycleEnd"`
+}
+
 type planInfoResponse struct {
+	PlanInfo        *planInfoBlock  `json:"planInfo"`
 	PlanName        string          `json:"planName"`
 	BillingCycleEnd json.RawMessage `json:"billingCycleEnd"`
 }
@@ -136,11 +142,21 @@ func (c *Client) fetchLivePlanUsage(ctx context.Context, token string) (livePlan
 
 	var plan planInfoResponse
 	if err := c.dashboardPOST(ctx, token, "GetPlanInfo", &plan); err == nil {
-		if name := strings.TrimSpace(plan.PlanName); name != "" {
+		name := strings.TrimSpace(plan.PlanName)
+		cycleEnd := plan.BillingCycleEnd
+		if plan.PlanInfo != nil {
+			if name == "" {
+				name = strings.TrimSpace(plan.PlanInfo.PlanName)
+			}
+			if len(bytes.TrimSpace(cycleEnd)) == 0 {
+				cycleEnd = plan.PlanInfo.BillingCycleEnd
+			}
+		}
+		if name != "" {
 			out.PlanName = name
 		}
 		if out.ResetAt.IsZero() {
-			out.ResetAt = parseFlexibleTime(plan.BillingCycleEnd)
+			out.ResetAt = parseFlexibleTime(cycleEnd)
 		}
 	}
 

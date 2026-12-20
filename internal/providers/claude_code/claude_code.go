@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/pricing"
 	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
@@ -24,30 +22,6 @@ type Provider struct {
 	usageAPICache       *usageResponse // last successful Usage API response
 	usageAPICachedAt    time.Time      // when usageAPICache was fetched
 	lastUsageAuthSource string         // name of the usageAuthSource that last succeeded; empty until a first success
-
-	jsonlCacheMu sync.Mutex
-	jsonlCache   map[string]*jsonlCacheEntry // keyed by file path
-
-	telemetryCacheMu sync.Mutex
-	telemetryCache   map[string]*telemetryCacheEntry // keyed by file path
-}
-
-// jsonlCacheEntry caches parsed conversation records for a single JSONL file.
-// The cache is invalidated when the file's mtime or size changes.
-type jsonlCacheEntry struct {
-	modTime time.Time
-	size    int64
-	records []conversationRecord
-}
-
-// telemetryCacheEntry caches parsed telemetry events for a single JSONL file.
-// Supports incremental parsing: when a file grows (append-only), only new
-// lines are parsed and appended to the cached events.
-type telemetryCacheEntry struct {
-	modTime  time.Time
-	size     int64
-	byteSize int64 // file size at last parse (for incremental seek)
-	events   []shared.TelemetryEvent
 }
 
 func New() *Provider {
@@ -57,9 +31,7 @@ func New() *Provider {
 			Info: core.ProviderInfo{
 				Name: "Claude Code CLI",
 				Capabilities: []string{
-					"local_stats", "daily_activity", "model_tokens",
-					"account_info", "jsonl_conversations", "5h_billing_blocks",
-					"cost_estimation", "burn_rate", "session_tracking",
+					"account_info", "live_usage_endpoint", "rate_limits",
 				},
 				DocURL: "https://code.claude.com/",
 			},
@@ -69,56 +41,12 @@ func New() *Provider {
 			Setup: core.ProviderSetupSpec{
 				Quickstart: []string{
 					"Install Claude Code and authenticate in the CLI.",
-					"Ensure Claude Code local stats/config files are readable.",
+					"Run `agentusage login claude` or ensure Claude Code account config is readable.",
 				},
 			},
 			Dashboard: dashboardWidget(),
 		}),
 	}
-}
-
-type statsCache struct {
-	Version                     int                   `json:"version"`
-	LastComputedDate            string                `json:"lastComputedDate"`
-	DailyActivity               []dailyActivity       `json:"dailyActivity"`
-	DailyModelTokens            []dailyTokens         `json:"dailyModelTokens"`
-	ModelUsage                  map[string]modelUsage `json:"modelUsage"`
-	TotalSessions               int                   `json:"totalSessions"`
-	TotalMessages               int                   `json:"totalMessages"`
-	TotalSpeculationTimeSavedMs int64                 `json:"totalSpeculationTimeSavedMs"`
-	LongestSession              *longestSession       `json:"longestSession"`
-	FirstSessionDate            string                `json:"firstSessionDate"`
-	HourCounts                  map[string]int        `json:"hourCounts"`
-}
-
-type dailyActivity struct {
-	Date          string `json:"date"`
-	MessageCount  int    `json:"messageCount"`
-	SessionCount  int    `json:"sessionCount"`
-	ToolCallCount int    `json:"toolCallCount"`
-}
-
-type dailyTokens struct {
-	Date          string         `json:"date"`
-	TokensByModel map[string]int `json:"tokensByModel"`
-}
-
-type modelUsage struct {
-	InputTokens              int     `json:"inputTokens"`
-	OutputTokens             int     `json:"outputTokens"`
-	CacheReadInputTokens     int     `json:"cacheReadInputTokens"`
-	CacheCreationInputTokens int     `json:"cacheCreationInputTokens"`
-	WebSearchRequests        int     `json:"webSearchRequests"`
-	CostUSD                  float64 `json:"costUSD"`
-	ContextWindow            int     `json:"contextWindow"`
-	MaxOutputTokens          int     `json:"maxOutputTokens"`
-}
-
-type longestSession struct {
-	SessionID    string `json:"sessionId"`
-	Duration     int64  `json:"duration"`
-	MessageCount int    `json:"messageCount"`
-	Timestamp    string `json:"timestamp"`
 }
 
 type accountConfig struct {
@@ -163,170 +91,6 @@ type skillUsageEntry struct {
 	LastUsedAt int64 `json:"lastUsedAt"`
 }
 
-type settingsConfig struct {
-	Model      string `json:"model"`
-	StatusLine *struct {
-		Type    string `json:"type"`
-		Command string `json:"command"`
-	} `json:"statusLine"`
-	AlwaysThinkingEnabled bool `json:"alwaysThinkingEnabled"`
-}
-
-type jsonlEntry struct {
-	Type      string    `json:"type"`
-	SessionID string    `json:"sessionId"`
-	Timestamp string    `json:"timestamp"`
-	RequestID string    `json:"requestId,omitempty"`
-	UUID      string    `json:"uuid,omitempty"`
-	Message   *jsonlMsg `json:"message,omitempty"`
-	Subtype   string    `json:"subtype,omitempty"`
-	Version   string    `json:"version,omitempty"`
-	CWD       string    `json:"cwd,omitempty"`
-	// CostUSD is the pre-computed cost Claude Code occasionally records on the
-	// entry. It powers the "display"/"auto" cost modes used by the headless
-	// report subcommands; the default "calculate" mode ignores it and recomputes
-	// from tokens.
-	CostUSD *float64 `json:"costUSD,omitempty"`
-}
-
-type jsonlMsg struct {
-	ID         string         `json:"id,omitempty"`
-	Model      string         `json:"model"`
-	Role       string         `json:"role"`
-	StopReason *string        `json:"stop_reason"`
-	Usage      *jsonlUsage    `json:"usage,omitempty"`
-	Content    []jsonlContent `json:"content,omitempty"`
-}
-
-type jsonlContent struct {
-	Type  string `json:"type"`
-	ID    string `json:"id,omitempty"`
-	Name  string `json:"name,omitempty"`
-	Input any    `json:"input,omitempty"`
-}
-
-type jsonlUsage struct {
-	InputTokens              int              `json:"input_tokens"`
-	CacheCreationInputTokens int              `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int              `json:"cache_read_input_tokens"`
-	OutputTokens             int              `json:"output_tokens"`
-	ReasoningTokens          int              `json:"reasoning_tokens"`
-	ServiceTier              string           `json:"service_tier"`
-	InferenceGeo             string           `json:"inference_geo"`
-	CacheCreation            *cacheBreakdown  `json:"cache_creation,omitempty"`
-	ServerToolUse            *serverToolUsage `json:"server_tool_use,omitempty"`
-}
-
-type cacheBreakdown struct {
-	Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
-	Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
-}
-
-type serverToolUsage struct {
-	WebSearchRequests int `json:"web_search_requests"`
-	WebFetchRequests  int `json:"web_fetch_requests"`
-}
-
-// localPricing is the offline-fallback rate sheet used when the dynamic
-// pricing package cannot resolve a model (offline, all upstreams down).
-type localPricing struct {
-	InputPerMillion       float64
-	OutputPerMillion      float64
-	CacheReadPerMillion   float64
-	CacheCreatePerMillion float64
-}
-
-var modelPricing = map[string]localPricing{
-	"opus": {
-		InputPerMillion:       15.0,
-		OutputPerMillion:      75.0,
-		CacheReadPerMillion:   1.50,
-		CacheCreatePerMillion: 18.75,
-	},
-	"sonnet": {
-		InputPerMillion:       3.0,
-		OutputPerMillion:      15.0,
-		CacheReadPerMillion:   0.30,
-		CacheCreatePerMillion: 3.75,
-	},
-	"haiku": {
-		InputPerMillion:       0.80,
-		OutputPerMillion:      4.0,
-		CacheReadPerMillion:   0.08,
-		CacheCreatePerMillion: 1.0,
-	},
-}
-
-func findPricing(model string) localPricing {
-	lower := strings.ToLower(model)
-	for _, family := range []string{"opus", "haiku", "sonnet"} {
-		if strings.Contains(lower, family) {
-			return modelPricing[family]
-		}
-	}
-	return modelPricing["sonnet"]
-}
-
-// priceLookup is the indirection used by estimateCost to query the dynamic
-// pricing package. Tests override this to inject fixtures or force the
-// hardcoded-family fallback path.
-var priceLookup = func(ctx context.Context, model string, ctxLen int) (*pricing.Price, error) {
-	return pricing.DefaultResolver().Lookup(ctx, model, ctxLen)
-}
-
-// priceLookupTimeout bounds the dynamic pricing query so a slow or hung
-// upstream cannot stall a Fetch.
-const priceLookupTimeout = 2 * time.Second
-
-func estimateCost(model string, u *jsonlUsage) float64 {
-	if u == nil {
-		return 0
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), priceLookupTimeout)
-	defer cancel()
-	// contextLen is the request's prompt size (input + cache tokens). Anthropic
-	// charges higher long-context rates above 200k tokens, so feed it to the
-	// pricing layer to select the right tier override instead of always using
-	// the base rate.
-	ctxLen := u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
-	if p, err := priceLookup(ctx, model, ctxLen); err == nil && p != nil {
-		return pricing.Estimate(p, ctxLen, pricing.Usage{
-			InputTokens:      u.InputTokens,
-			OutputTokens:     u.OutputTokens,
-			CacheReadTokens:  u.CacheReadInputTokens,
-			CacheWriteTokens: u.CacheCreationInputTokens,
-			ReasoningTokens:  u.ReasoningTokens,
-		})
-	}
-	// Fallback: dynamic pricing unavailable, use the hardcoded Anthropic
-	// family rates so the cost number stays useful when offline.
-	p := findPricing(model)
-	cost := float64(u.InputTokens) * p.InputPerMillion / 1_000_000
-	cost += float64(u.OutputTokens) * p.OutputPerMillion / 1_000_000
-	cost += float64(u.CacheReadInputTokens) * p.CacheReadPerMillion / 1_000_000
-	cost += float64(u.CacheCreationInputTokens) * p.CacheCreatePerMillion / 1_000_000
-	return cost
-}
-
-type modelUsageTotals struct {
-	input       float64
-	output      float64
-	cached      float64
-	cacheCreate float64
-	cache5m     float64
-	cache1h     float64
-	reasoning   float64
-	cost        float64
-	webSearch   float64
-	webFetch    float64
-	sessions    float64
-}
-
-const (
-	billingBlockDuration      = 5 * time.Hour
-	maxModelUsageSummaryItems = 6
-)
-
 func (p *Provider) DetailWidget() core.DetailWidget {
 	return core.CodingToolDetailWidget(true)
 }
@@ -334,8 +98,8 @@ func (p *Provider) DetailWidget() core.DetailWidget {
 // usageAPIMaxStaleness bounds how old the live quota may get between polls.
 const usageAPIMaxStaleness = 60 * time.Second
 
-// HasChanged reports whether any of the local data sources have been modified
-// since the given time, or the live quota is due for a refresh.
+// HasChanged reports whether the local account/credential files have been
+// modified since the given time, or the live quota is due for a refresh.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
 	home, _ := os.UserHomeDir()
 	claudeDir := filepath.Join(home, ".claude")
@@ -344,8 +108,8 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 		home = filepath.Dir(claudeDir)
 	}
 
-	normalizeLegacyPaths(&acct)
 	accountPath := acct.Path("account_config", filepath.Join(home, ".claude.json"))
+	credsPath := filepath.Join(claudeDir, ".credentials.json")
 
 	// The 5h/7d quota is remote and moves whenever Claude is used anywhere
 	// (other machines, claude.ai), so cap how long local-file change
@@ -357,11 +121,8 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 	}
 
 	return shared.AnyPathModifiedAfter([]string{
-		filepath.Join(claudeDir, "projects"),
-		filepath.Join(home, ".config", "claude", "projects"),
-		acct.Path("stats_cache", ""),
 		accountPath,
-		filepath.Join(claudeDir, "settings.json"),
+		credsPath,
 	}, since), nil
 }
 
@@ -387,53 +148,15 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		home = filepath.Dir(claudeDir) // derive "home" from the override
 	}
 
-	normalizeLegacyPaths(&acct)
-	statsPath := acct.Path("stats_cache", "")
 	accountPath := acct.Path("account_config", "")
-
 	if accountPath == "" {
 		accountPath = filepath.Join(home, ".claude.json")
 	}
 
 	var hasData bool
 
-	statsCandidates := buildStatsCandidates(statsPath, claudeDir, home)
-	snap.Raw["stats_candidates"] = strings.Join(statsCandidates, ", ")
-	// stats-cache.json is optional (current Claude Code builds no longer
-	// write it), so only a file that exists but can't be read is an error.
-	var statsErr error
-	for _, candidate := range statsCandidates {
-		err := p.readStats(candidate, &snap)
-		if err == nil {
-			hasData = true
-			snap.Raw["stats_path"] = candidate
-			statsErr = nil
-			break
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			statsErr = err
-		}
-	}
-	if statsErr != nil {
-		snap.Raw["stats_error"] = statsErr.Error()
-	}
-
 	if err := p.readAccount(accountPath, &snap); err != nil {
 		snap.Raw["account_error"] = err.Error()
-	} else {
-		hasData = true
-	}
-
-	settingsPath := filepath.Join(claudeDir, "settings.json")
-	if err := p.readSettings(settingsPath, &snap); err != nil {
-		snap.Raw["settings_error"] = err.Error()
-	}
-
-	projectsDir := filepath.Join(claudeDir, "projects")
-	newProjectsDir := filepath.Join(home, ".config", "claude", "projects")
-
-	if err := p.readConversationJSONL(projectsDir, newProjectsDir, &snap); err != nil {
-		snap.Raw["jsonl_error"] = err.Error()
 	} else {
 		hasData = true
 	}
@@ -446,15 +169,13 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		}
 	}
 
-	normalizeModelUsage(&snap)
-
 	if !hasData {
 		snap.Status = core.StatusError
 		snap.Message = "No Claude Code stats data accessible"
 		return snap, nil
 	}
 
-	snap.Message = "Claude Code CLI · costs are API-equivalent estimates, not subscription charges"
+	snap.Message = "Claude Code CLI"
 	if snap.Raw["usage_api_ok"] != "true" && needsAgentLogin(snap.Raw["usage_api_error"]+snap.Raw["usage_api_stale_reason"]) {
 		snap.Message = "Claude Code CLI · live 5h/7d quota unavailable — run `agentusage login claude`"
 	}

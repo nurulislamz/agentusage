@@ -202,12 +202,6 @@ func TestBuildReadModelRequest_DedupsAndNormalizes(t *testing.T) {
 			{ID: "openrouter", Provider: "openrouter"},
 			{ID: "", Provider: "openrouter"},
 		},
-		map[string]string{
-			" Anthropic ": " Claude_Code ",
-			"":            "openrouter",
-			"openai":      "",
-		},
-		"7d",
 	)
 
 	if len(req.Accounts) != 2 {
@@ -218,12 +212,6 @@ func TestBuildReadModelRequest_DedupsAndNormalizes(t *testing.T) {
 	}
 	if req.Accounts[1].AccountID != "openrouter" || req.Accounts[1].ProviderID != "openrouter" {
 		t.Fatalf("second account = %+v, want openrouter/openrouter", req.Accounts[1])
-	}
-	if len(req.ProviderLinks) != 1 {
-		t.Fatalf("provider links len = %d, want 1", len(req.ProviderLinks))
-	}
-	if got := req.ProviderLinks["anthropic"]; got != "claude_code" {
-		t.Fatalf("provider link anthropic = %q, want claude_code", got)
 	}
 }
 
@@ -270,28 +258,6 @@ func TestSnapshotsHaveUsableData(t *testing.T) {
 	}
 	if !SnapshotsHaveUsableData(ready) {
 		t.Fatal("SnapshotsHaveUsableData(ready) = false, want true")
-	}
-}
-
-func TestReadModelRequestKeyIncludesNormalizedTimeWindow(t *testing.T) {
-	base := ReadModelRequest{
-		Accounts: []ReadModelAccount{
-			{AccountID: "openrouter", ProviderID: "openrouter"},
-		},
-	}
-
-	key1d := ReadModelRequestKey(base)
-
-	base.TimeWindow = core.TimeWindow30d
-	keyExplicit30d := ReadModelRequestKey(base)
-	if key1d != keyExplicit30d {
-		t.Fatalf("empty and explicit 30d normalization mismatch: %q vs %q", key1d, keyExplicit30d)
-	}
-
-	base.TimeWindow = core.TimeWindow7d
-	key7d := ReadModelRequestKey(base)
-	if key7d == keyExplicit30d {
-		t.Fatalf("expected different cache keys for different windows, both were %q", key7d)
 	}
 }
 
@@ -355,13 +321,12 @@ func TestAccountsConfig_LoadAndBuild(t *testing.T) {
 	// 1. DisabledAccountsFromConfig
 	_ = DisabledAccountsFromConfig()
 
-	// 2. LoadAccountsAndNorm
-	accounts, norm, err := LoadAccountsAndNorm()
+	// 2. LoadAccounts
+	accounts, err := LoadAccounts()
 	if err != nil {
-		t.Fatalf("LoadAccountsAndNorm error: %v", err)
+		t.Fatalf("LoadAccounts error: %v", err)
 	}
 	_ = accounts
-	_ = norm
 
 	// 3. BuildReadModelRequestFromConfig
 	req, err := BuildReadModelRequestFromConfig()

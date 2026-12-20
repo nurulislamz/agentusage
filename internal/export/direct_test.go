@@ -62,7 +62,7 @@ func TestCollectSnapshotsReturnsWhenContextCancels(t *testing.T) {
 	start := time.Now()
 	done := make(chan []core.UsageSnapshot, 1)
 	go func() {
-		done <- collectSnapshots(ctx, accounts, providers, core.ModelNormalizationConfig{}, time.Now)
+		done <- collectSnapshots(ctx, accounts, providers, time.Now)
 	}()
 
 	var snaps []core.UsageSnapshot

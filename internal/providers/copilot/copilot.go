@@ -16,12 +16,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
-const (
-	copilotAllTimeWindow = "all-time"
-	maxCopilotModels     = 8
-	maxCopilotClients    = 6
-)
-
 // Default TTLs for the tiered cache. Binary paths and versions change rarely,
 // so they use long TTLs.  The full snapshot uses a shorter TTL to keep data
 // reasonably fresh while eliminating most subprocess spawns.
@@ -70,8 +64,7 @@ func New() *Provider {
 				Name: "GitHub Copilot",
 				Capabilities: []string{
 					"quota_tracking", "plan_detection", "chat_quota",
-					"completions_quota", "org_billing", "org_metrics",
-					"session_tracking", "local_config", "rate_limits",
+					"completions_quota", "org_billing", "rate_limits",
 				},
 				DocURL: "https://docs.github.com/en/copilot",
 			},
@@ -185,52 +178,6 @@ type orgBilling struct {
 	CLI                   string `json:"cli"`
 }
 
-type orgMetricsDay struct {
-	Date              string          `json:"date"`
-	TotalActiveUsers  int             `json:"total_active_users"`
-	TotalEngagedUsers int             `json:"total_engaged_users"`
-	Completions       *orgCompletions `json:"copilot_ide_code_completions"`
-	IDEChat           *orgChat        `json:"copilot_ide_chat"`
-	DotcomChat        *orgChat        `json:"copilot_dotcom_chat"`
-}
-
-type orgCompletions struct {
-	TotalEngagedUsers int               `json:"total_engaged_users"`
-	Editors           []orgEditorMetric `json:"editors"`
-}
-
-type orgChat struct {
-	TotalEngagedUsers int               `json:"total_engaged_users"`
-	Editors           []orgEditorMetric `json:"editors"`
-}
-
-type orgEditorMetric struct {
-	Name   string           `json:"name"`
-	Models []orgModelMetric `json:"models"`
-}
-
-type orgModelMetric struct {
-	Name                string `json:"name"`
-	IsCustomModel       bool   `json:"is_custom_model"`
-	TotalEngagedUsers   int    `json:"total_engaged_users"`
-	TotalSuggestions    int    `json:"total_code_suggestions,omitempty"`
-	TotalAcceptances    int    `json:"total_code_acceptances,omitempty"`
-	TotalLinesAccepted  int    `json:"total_code_lines_accepted,omitempty"`
-	TotalLinesSuggested int    `json:"total_code_lines_suggested,omitempty"`
-	TotalChats          int    `json:"total_chats,omitempty"`
-	TotalChatCopy       int    `json:"total_chat_copy_events,omitempty"`
-	TotalChatInsert     int    `json:"total_chat_insertion_events,omitempty"`
-}
-
-type copilotConfig struct {
-	Model           string   `json:"model"`
-	Banner          string   `json:"banner"`
-	ReasoningEffort string   `json:"reasoning_effort"`
-	RenderMarkdown  bool     `json:"render_markdown"`
-	Experimental    bool     `json:"experimental"`
-	AskedSetupTerms []string `json:"asked_setup_terminals"`
-}
-
 type sessionEvent struct {
 	Type      string          `json:"type"`
 	ID        string          `json:"id"`
@@ -238,36 +185,7 @@ type sessionEvent struct {
 	Data      json.RawMessage `json:"data"`
 }
 
-type sessionStartData struct {
-	SessionID      string `json:"sessionId"`
-	CopilotVersion string `json:"copilotVersion"`
-	StartTime      string `json:"startTime"`
-	SelectedModel  string `json:"selectedModel"`
-	Context        struct {
-		CWD        string `json:"cwd"`
-		GitRoot    string `json:"gitRoot"`
-		Branch     string `json:"branch"`
-		Repository string `json:"repository"`
-	} `json:"context"`
-}
-
-type modelChangeData struct {
-	OldModel string `json:"oldModel"`
-	NewModel string `json:"newModel"`
-}
-
-type sessionInfoData struct {
-	InfoType string `json:"infoType"`
-	Message  string `json:"message"`
-}
-
-type logTokenEntry struct {
-	Timestamp time.Time
-	Used      int
-	Total     int
-}
-
-// HasChanged reports whether Copilot's local log/session files have been modified since the given time.
+// HasChanged reports whether Copilot's local session files have been modified since the given time.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
 	configDir := acct.Hint("config_dir", "")
 	if configDir == "" {
@@ -279,9 +197,7 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 		return true, nil
 	}
 	return shared.AnyPathModifiedAfter([]string{
-		filepath.Join(configDir, "logs"),
 		filepath.Join(configDir, "session-state"),
-		filepath.Join(configDir, "config.json"),
 	}, since), nil
 }
 
@@ -507,9 +423,7 @@ func detectCopilotVersion(ctx context.Context, ghBinary, copilotBinary string) (
 
 func (p *Provider) fetchLocalData(acct core.AccountConfig, snap *core.UsageSnapshot) {
 	if dir := strings.TrimSpace(acct.Hint("config_dir", "")); dir != "" {
-		p.readConfig(dir, snap)
-		logData := p.readLogs(dir, snap)
-		p.readSessions(dir, snap, logData)
+		p.readLocalQuotaFallback(dir, snap)
 		return
 	}
 
@@ -517,13 +431,7 @@ func (p *Provider) fetchLocalData(acct core.AccountConfig, snap *core.UsageSnaps
 	if err != nil {
 		return
 	}
-	copilotDir := filepath.Join(home, ".copilot")
-
-	p.readConfig(copilotDir, snap)
-
-	logData := p.readLogs(copilotDir, snap)
-
-	p.readSessions(copilotDir, snap, logData)
+	p.readLocalQuotaFallback(filepath.Join(home, ".copilot"), snap)
 }
 
 func (p *Provider) resolveStatus(snap *core.UsageSnapshot, authOutput string) {

@@ -8,16 +8,9 @@ import (
 	"testing"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/pricing"
 )
 
-// TestMain installs a stub priceLookup so the existing test suite remains
-// deterministic and offline. Individual tests that exercise the resolver
-// path override priceLookup locally and restore it via t.Cleanup.
 func TestMain(m *testing.M) {
-	priceLookup = func(_ context.Context, _ string, _ int) (*pricing.Price, error) {
-		return nil, errors.New("pricing disabled in tests")
-	}
 	refreshClaudeCLIFunc = func(_ context.Context) error {
 		return errors.New("cli refresh disabled in tests")
 	}
@@ -32,17 +25,16 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func testClaudeAccount(id, statsPath, accountPath string) core.AccountConfig {
-	return core.AccountConfig{
-		ID:      id,
-		Binary:  statsPath,
-		BaseURL: accountPath,
+func testClaudeAccount(id, accountPath string) core.AccountConfig {
+	acct := core.AccountConfig{ID: id}
+	if accountPath != "" {
+		acct.SetPath("account_config", accountPath)
 	}
+	return acct
 }
 
-func testClaudeAccountWithDir(id, statsPath, accountPath, claudeDir string) core.AccountConfig {
-	acct := testClaudeAccount(id, statsPath, accountPath)
-	acct.RuntimeHints = map[string]string{"claude_dir": claudeDir}
+func testClaudeAccountWithDir(id, accountPath, claudeDir string) core.AccountConfig {
+	acct := testClaudeAccount(id, accountPath)
 	acct.SetHint("claude_dir", claudeDir)
 	return acct
 }

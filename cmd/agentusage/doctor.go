@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"io"
 	"os"
@@ -11,14 +10,11 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/spf13/cobra"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/daemon"
 	"github.com/nurulislamz/agentusage/internal/detect"
-	"github.com/nurulislamz/agentusage/internal/integrations"
-	"github.com/nurulislamz/agentusage/internal/telemetry"
 	"github.com/nurulislamz/agentusage/internal/version"
 )
 
@@ -50,23 +46,18 @@ func (d *doctorChecker) fail(format string, a ...any) {
 
 func newDoctorCommand() *cobra.Command {
 	var (
-		verbose              bool
-		detectFlag           bool
-		showAll              bool
-		fixLegacyStatuslines bool
+		verbose    bool
+		detectFlag bool
+		showAll    bool
 	)
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Run comprehensive system and environment diagnostics",
 		Long: `Run full health and diagnostic checks across agentUsage configuration,
-telemetry daemon, database integrity, auto-detected tools, and integration hooks.
+daemon, snapshot store, and auto-detected tools.
 
-Use --detect to run the detailed credential auto-detection report (read-only).
-Use --fix-legacy-statuslines to migrate and clean legacy status-line configurations.`,
+Use --detect to run the detailed credential auto-detection report (read-only).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if fixLegacyStatuslines {
-				return runFixLegacyStatuslines(cmd.OutOrStdout())
-			}
 			if detectFlag {
 				return runDetectReport(cmd.OutOrStdout(), showAll)
 			}
@@ -77,41 +68,7 @@ Use --fix-legacy-statuslines to migrate and clean legacy status-line configurati
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "include verbose diagnostic details")
 	cmd.Flags().BoolVar(&detectFlag, "detect", false, "run detailed workstation tool and credential discovery")
 	cmd.Flags().BoolVar(&showAll, "all", false, "include providers with no credentials in the detect report (used with --detect)")
-	cmd.Flags().BoolVar(&fixLegacyStatuslines, "fix-legacy-statuslines", false, "remove obsolete agentUsage/openusage statusline settings from config files")
 	return cmd
-}
-
-func runFixLegacyStatuslines(out io.Writer) error {
-	dirs := integrations.NewDefaultDirs()
-	results := integrations.CleanLegacyStatusLines(dirs)
-
-	fmt.Fprintln(out, "Legacy Status-Line Migration")
-	fmt.Fprintln(out, strings.Repeat("-", 40))
-
-	var cleaned, skipped, errors int
-	for _, res := range results {
-		switch res.Outcome {
-		case integrations.OutcomeCleaned:
-			cleaned++
-			fmt.Fprintf(out, "[CLEANED] %s (backup: %s)\n", res.Path, res.Backup)
-		case integrations.OutcomeSkippedCustom:
-			skipped++
-			fmt.Fprintf(out, "[SKIPPED] %s (preserved custom statusline)\n", res.Path)
-		case integrations.OutcomeError:
-			errors++
-			fmt.Fprintf(out, "[ERROR]   %s: %v\n", res.Path, res.Err)
-		case integrations.OutcomeNotFound, integrations.OutcomeNoStatusline:
-			// Normal clean state; no output needed
-		}
-	}
-
-	fmt.Fprintln(out)
-	if cleaned == 0 && skipped == 0 && errors == 0 {
-		fmt.Fprintln(out, "Result: No legacy status-line configurations found.")
-	} else {
-		fmt.Fprintf(out, "Result: Migration complete (%d cleaned, %d custom preserved, %d error(s)).\n", cleaned, skipped, errors)
-	}
-	return nil
 }
 
 func runDoctorDiagnostics(out io.Writer, verbose bool) {
@@ -123,7 +80,7 @@ func runDoctorDiagnostics(out io.Writer, verbose bool) {
 	checkDoctorSystem(d)
 	checkDoctorConfig(d)
 	checkDoctorDaemon(d, verbose)
-	checkDoctorToolsAndIntegrations(d, verbose)
+	checkDoctorTools(d)
 
 	fmt.Fprintln(out)
 	if d.failCount == 0 && d.warnCount == 0 {
@@ -197,7 +154,7 @@ func checkDoctorConfig(d *doctorChecker) {
 		d.warn("Credentials: %s (%v)", credPath, err)
 	}
 
-	stateDir, err := telemetry.DefaultStateDir()
+	stateDir, err := config.DefaultStateDir()
 	if err != nil {
 		d.fail("State directory: %v", err)
 	} else if fi, err := os.Stat(stateDir); err == nil && fi.IsDir() {
@@ -207,10 +164,10 @@ func checkDoctorConfig(d *doctorChecker) {
 	}
 }
 
-func checkDoctorDaemon(d *doctorChecker, verbose bool) {
+func checkDoctorDaemon(d *doctorChecker, _ bool) {
 	socketPath := daemon.ResolveSocketPath()
 	if strings.TrimSpace(socketPath) == "" {
-		defaultSock, _ := telemetry.DefaultSocketPath()
+		defaultSock, _ := config.DefaultSocketPath()
 		socketPath = defaultSock
 	}
 
@@ -239,28 +196,23 @@ func checkDoctorDaemon(d *doctorChecker, verbose bool) {
 		}
 	}
 
-	dbPath, err := telemetry.DefaultDBPath()
+	snapsPath, err := config.DefaultSnapshotsPath()
 	if err == nil {
-		if fi, statErr := os.Stat(dbPath); statErr == nil {
-			if db, openErr := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=ro", dbPath)); openErr == nil {
-				var integrity string
-				_ = db.QueryRow("PRAGMA integrity_check(1);").Scan(&integrity)
-				_ = db.Close()
-				if strings.EqualFold(integrity, "ok") {
-					d.ok("Telemetry Database: %s (healthy, %s)", dbPath, formatFileSize(fi.Size()))
-				} else {
-					d.warn("Telemetry Database: %s (integrity check: %s)", dbPath, integrity)
-				}
+		if fi, statErr := os.Stat(snapsPath); statErr == nil {
+			store := daemon.NewSnapshotStore(snapsPath)
+			snaps, loadErr := store.Load()
+			if loadErr != nil {
+				d.warn("Snapshots File: %s (unparseable: %v)", snapsPath, loadErr)
 			} else {
-				d.ok("Telemetry Database: %s (%s)", dbPath, formatFileSize(fi.Size()))
+				d.ok("Snapshots File: %s (%d accounts, %s)", snapsPath, len(snaps), formatFileSize(fi.Size()))
 			}
 		} else if os.IsNotExist(statErr) {
-			d.info("Telemetry Database: %s (will be initialized on first event)", dbPath)
+			d.info("Snapshots File: %s (will be created on first poll)", snapsPath)
 		}
 	}
 }
 
-func checkDoctorToolsAndIntegrations(d *doctorChecker, verbose bool) {
+func checkDoctorTools(d *doctorChecker) {
 	result := detect.AutoDetect()
 	detect.ApplyCredentials(&result)
 
@@ -288,28 +240,6 @@ func checkDoctorToolsAndIntegrations(d *doctorChecker, verbose bool) {
 		d.ok("Active Accounts (%d across %d providers): %s", len(result.Accounts), len(provList), strings.Join(provList, ", "))
 	} else {
 		d.warn("Active Accounts: no provider API keys or accounts detected")
-	}
-
-	dirs := integrations.NewDefaultDirs()
-	matches := integrations.MatchDetected(integrations.AllDefinitions(), result, dirs)
-	var installedHooks []string
-	var actionableHooks []string
-
-	for _, m := range matches {
-		if m.Status.Installed {
-			installedHooks = append(installedHooks, string(m.Definition.ID))
-		} else if m.Actionable {
-			actionableHooks = append(actionableHooks, string(m.Definition.ID))
-		}
-	}
-
-	if len(installedHooks) > 0 {
-		sort.Strings(installedHooks)
-		d.ok("Integration Hooks: %s", strings.Join(installedHooks, ", "))
-	}
-	if len(actionableHooks) > 0 {
-		sort.Strings(actionableHooks)
-		d.info("Recommended Hooks: %s", strings.Join(actionableHooks, ", "))
 	}
 }
 

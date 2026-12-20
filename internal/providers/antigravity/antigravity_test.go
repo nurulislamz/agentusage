@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 func TestProvider_MetadataAndWidgets(t *testing.T) {
@@ -44,12 +43,6 @@ func TestProvider_MetadataAndWidgets(t *testing.T) {
 	}
 	if len(widget.CompactRows) != 2 {
 		t.Errorf("CompactRows len = %d, want 2", len(widget.CompactRows))
-	}
-}
-
-func TestParseHookPayloadRejected(t *testing.T) {
-	if _, err := New().ParseHookPayload([]byte(`{}`), shared.TelemetryCollectOptions{}); err == nil {
-		t.Fatal("expected status-line hook rejection")
 	}
 }
 
@@ -1036,83 +1029,6 @@ func TestRetrieveUserQuotaSummary_Branches(t *testing.T) {
 	_, err = retrieveUserQuotaSummary(context.Background(), "token", "http://invalid domain with spaces", nil)
 	if err == nil {
 		t.Error("expected error for invalid URL")
-	}
-}
-
-func TestEnrichSnapshots_NilAndMultiple(t *testing.T) {
-	// Nil provider should safe no-op
-	var nilProvider *Provider
-	nilProvider.EnrichSnapshots(context.Background(), nil, nil)
-
-	quotaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{
-			"groups":[{"buckets":[
-				{"bucketId":"gemini-5h","remainingFraction":0.42,"resetTime":"2030-01-01T00:00:00Z"},
-				{"bucketId":"gemini-weekly","remainingFraction":0.8,"resetTime":"2030-01-08T00:00:00Z"}
-			]}]
-		}`))
-	}))
-	defer quotaServer.Close()
-
-	configDir := t.TempDir()
-	writeTestToken(t, filepath.Join(configDir, oauthTokenFile), "access-token", "2030-01-01T00:00:00Z", "refresh-token")
-
-	p := New()
-	p.HTTPClient = quotaServer.Client()
-	snaps := map[string]core.UsageSnapshot{
-		"antigravity-1": {
-			ProviderID: "antigravity",
-			AccountID:  "antigravity-1",
-			Status:     core.StatusUnknown,
-			Metrics:    map[string]core.Metric{},
-			ModelUsage: []core.ModelUsageRecord{
-				{RawModelID: "gemini-flash", TotalTokens: core.Float64Ptr(42)},
-			},
-			DailySeries: map[string][]core.TimePoint{
-				"cost": {{Date: "2026-04-10", Value: 0.5}},
-			},
-		},
-		"antigravity-2": {
-			ProviderID: "antigravity",
-			AccountID:  "antigravity-2",
-			Status:     core.StatusUnknown,
-			Metrics:    map[string]core.Metric{},
-		},
-	}
-	p.EnrichSnapshots(context.Background(), []core.AccountConfig{
-		{
-			ID:       "antigravity-1",
-			Provider: "antigravity",
-			ProviderPaths: map[string]string{
-				"config_dir": configDir,
-			},
-			RuntimeHints: map[string]string{
-				"quota_endpoint": quotaServer.URL + "/v1internal",
-			},
-		},
-		{
-			ID:       "antigravity-2",
-			Provider: "antigravity",
-			ProviderPaths: map[string]string{
-				"config_dir": configDir,
-			},
-			RuntimeHints: map[string]string{
-				"quota_endpoint": quotaServer.URL + "/v1internal",
-			},
-		},
-	}, snaps)
-
-	if snaps["antigravity-1"].Status != core.StatusOK {
-		t.Fatalf("snap1 status = %q, want ok", snaps["antigravity-1"].Status)
-	}
-	if snaps["antigravity-2"].Status != core.StatusOK {
-		t.Fatalf("snap2 status = %q, want ok", snaps["antigravity-2"].Status)
-	}
-	if len(snaps["antigravity-1"].ModelUsage) != 1 || snaps["antigravity-1"].ModelUsage[0].RawModelID != "gemini-flash" {
-		t.Fatalf("ModelUsage wiped on enrich: %+v", snaps["antigravity-1"].ModelUsage)
-	}
-	if len(snaps["antigravity-1"].DailySeries["cost"]) != 1 {
-		t.Fatalf("DailySeries wiped on enrich: %+v", snaps["antigravity-1"].DailySeries)
 	}
 }
 

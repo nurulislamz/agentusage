@@ -24,12 +24,11 @@ type ViewRuntime struct {
 
 	logThrottle *core.LogThrottle
 
-	stateMu    sync.RWMutex
-	state      DaemonState
-	timeWindow core.TimeWindow
+	stateMu sync.RWMutex
+	state   DaemonState
 
 	lastGoodMu        sync.RWMutex
-	lastGoodSnapshots map[core.TimeWindow]map[string]core.UsageSnapshot
+	lastGoodSnapshots map[string]core.UsageSnapshot
 }
 
 func NewViewRuntime(
@@ -38,12 +37,11 @@ func NewViewRuntime(
 	verbose bool,
 ) *ViewRuntime {
 	return &ViewRuntime{
-		client:            client,
-		socketPath:        strings.TrimSpace(socketPath),
-		verbose:           verbose,
-		logThrottle:       core.NewLogThrottle(8, time.Minute),
-		state:             DaemonState{Status: DaemonStatusConnecting},
-		lastGoodSnapshots: make(map[core.TimeWindow]map[string]core.UsageSnapshot),
+		client:      client,
+		socketPath:  strings.TrimSpace(socketPath),
+		verbose:     verbose,
+		logThrottle: core.NewLogThrottle(8, time.Minute),
+		state:       DaemonState{Status: DaemonStatusConnecting},
 	}
 }
 
@@ -119,27 +117,6 @@ func (r *ViewRuntime) State() DaemonState {
 	return r.state
 }
 
-func (r *ViewRuntime) SetTimeWindow(tw core.TimeWindow) {
-	if r == nil {
-		return
-	}
-	r.stateMu.Lock()
-	r.timeWindow = normalizeReadModelTimeWindow(tw)
-	r.stateMu.Unlock()
-}
-
-func (r *ViewRuntime) TimeWindow() core.TimeWindow {
-	if r == nil {
-		return core.TimeWindow30d
-	}
-	r.stateMu.RLock()
-	defer r.stateMu.RUnlock()
-	if r.timeWindow == "" {
-		return core.TimeWindow30d
-	}
-	return r.timeWindow
-}
-
 func (r *ViewRuntime) ResetEnsureThrottle() {
 	if r == nil {
 		return
@@ -161,30 +138,19 @@ func NewMockClient(socketPath string, rt http.RoundTripper) *Client {
 	}
 }
 
-func (r *ViewRuntime) ReadForWindow(ctx context.Context, window core.TimeWindow) SnapshotFrame {
-	return r.readFrame(ctx, window, false)
+func (r *ViewRuntime) Read(ctx context.Context) SnapshotFrame {
+	return r.readFrame(ctx, false)
 }
 
-// Deprecated: ReadWithFallback is a compatibility wrapper; callers should prefer ReadForWindow.
-func (r *ViewRuntime) ReadWithFallback(ctx context.Context) SnapshotFrame {
-	return r.ReadForWindow(ctx, r.TimeWindow())
+// Refresh kicks a blocking daemon poll, then reads the latest snapshots.
+func (r *ViewRuntime) Refresh(ctx context.Context) SnapshotFrame {
+	return r.RefreshAccount(ctx, "")
 }
 
-// Deprecated: ReadWithFallbackForWindow is a compatibility wrapper; callers should prefer ReadForWindow.
-func (r *ViewRuntime) ReadWithFallbackForWindow(ctx context.Context, timeWindow core.TimeWindow) SnapshotFrame {
-	return r.ReadForWindow(ctx, timeWindow)
-}
-
-// RefreshForWindow kicks a blocking daemon poll, then reads the read-model
-// with the cache bypassed so the caller sees freshly fetched snapshots.
-func (r *ViewRuntime) RefreshForWindow(ctx context.Context, timeWindow core.TimeWindow) SnapshotFrame {
-	return r.RefreshAccountForWindow(ctx, "", timeWindow)
-}
-
-// RefreshAccountForWindow kicks a blocking daemon poll for a specific account (or all accounts if empty),
-// then reads the read-model with the cache bypassed so the caller sees freshly fetched snapshots.
-func (r *ViewRuntime) RefreshAccountForWindow(ctx context.Context, accountID string, timeWindow core.TimeWindow) SnapshotFrame {
-	frame := SnapshotFrame{TimeWindow: normalizeReadModelTimeWindow(timeWindow)}
+// RefreshAccount kicks a blocking daemon poll for a specific account (or all accounts if empty),
+// then reads the latest snapshots.
+func (r *ViewRuntime) RefreshAccount(ctx context.Context, accountID string) SnapshotFrame {
+	var frame SnapshotFrame
 	if r == nil {
 		return frame
 	}
@@ -203,11 +169,11 @@ func (r *ViewRuntime) RefreshAccountForWindow(ctx context.Context, accountID str
 			r.throttledLogError(err)
 		}
 	}
-	return r.readFrame(ctx, timeWindow, true)
+	return r.readFrame(ctx, true)
 }
 
-func (r *ViewRuntime) readFrame(ctx context.Context, timeWindow core.TimeWindow, refresh bool) SnapshotFrame {
-	frame := SnapshotFrame{TimeWindow: normalizeReadModelTimeWindow(timeWindow)}
+func (r *ViewRuntime) readFrame(ctx context.Context, refresh bool) SnapshotFrame {
+	var frame SnapshotFrame
 	if r == nil {
 		return frame
 	}
@@ -217,29 +183,26 @@ func (r *ViewRuntime) readFrame(ctx context.Context, timeWindow core.TimeWindow,
 		client = r.EnsureClient(ctx)
 	}
 
-	snaps, err := r.fetchReadModel(ctx, client, ReadModelRequest{TimeWindow: frame.TimeWindow, Refresh: refresh})
+	snaps, err := r.fetchReadModel(ctx, client, ReadModelRequest{Refresh: refresh})
 	if err != nil {
 		r.throttledLogError(err)
 		r.lastGoodMu.RLock()
-		if cached, ok := r.lastGoodSnapshots[frame.TimeWindow]; ok && len(cached) > 0 {
-			frame.Snapshots = core.DeepCloneSnapshots(cached)
+		if len(r.lastGoodSnapshots) > 0 {
+			frame.Snapshots = core.DeepCloneSnapshots(r.lastGoodSnapshots)
 		}
 		r.lastGoodMu.RUnlock()
 		return frame
 	}
 	if len(snaps) > 0 && SnapshotsHaveUsableData(snaps) {
 		r.lastGoodMu.Lock()
-		if r.lastGoodSnapshots == nil {
-			r.lastGoodSnapshots = make(map[core.TimeWindow]map[string]core.UsageSnapshot)
-		}
-		r.lastGoodSnapshots[frame.TimeWindow] = core.DeepCloneSnapshots(snaps)
+		r.lastGoodSnapshots = core.DeepCloneSnapshots(snaps)
 		r.lastGoodMu.Unlock()
 		frame.Snapshots = snaps
 		return frame
 	}
 	r.lastGoodMu.RLock()
-	if cached, ok := r.lastGoodSnapshots[frame.TimeWindow]; ok && len(cached) > 0 {
-		frame.Snapshots = core.DeepCloneSnapshots(cached)
+	if len(r.lastGoodSnapshots) > 0 {
+		frame.Snapshots = core.DeepCloneSnapshots(r.lastGoodSnapshots)
 		r.lastGoodMu.RUnlock()
 		return frame
 	}
@@ -326,7 +289,7 @@ func StartBroadcaster(
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				frame := rt.ReadWithFallback(ctx)
+				frame := rt.Read(ctx)
 				emitState()
 				if len(frame.Snapshots) == 0 {
 					continue
@@ -343,9 +306,8 @@ func StartBroadcaster(
 }
 
 // snapshotFingerprint builds a lightweight fingerprint from snapshot keys,
-// timestamps, and metric counts so the broadcaster can skip sending unchanged
-// frames. We include metric/model/series counts to detect telemetry-derived
-// changes that don't alter the root limit_snapshot timestamp.
+// status, timestamps, and metric/reset counts so the broadcaster can skip
+// sending unchanged frames.
 func snapshotFingerprint(snaps map[string]core.UsageSnapshot) string {
 	if len(snaps) == 0 {
 		return ""
@@ -356,17 +318,17 @@ func snapshotFingerprint(snaps map[string]core.UsageSnapshot) string {
 		snap := snaps[k]
 		b.WriteString(k)
 		b.WriteByte(':')
+		b.WriteString(string(snap.Status))
+		b.WriteByte(':')
 		b.WriteString(snap.Timestamp.UTC().Format(time.RFC3339Nano))
-		fmt.Fprintf(&b, ":%d:%d:%d:%d",
-			len(snap.Metrics), len(snap.ModelUsage),
-			len(snap.DailySeries), len(snap.Raw))
+		fmt.Fprintf(&b, ":%d:%d", len(snap.Metrics), len(snap.Resets))
 		b.WriteByte(',')
 	}
 	return b.String()
 }
 
 func warmUp(ctx context.Context, rt *ViewRuntime, handler SnapshotHandler, emitState func()) (cancelled bool) {
-	frame := rt.ReadWithFallback(ctx)
+	frame := rt.Read(ctx)
 	emitState()
 	if len(frame.Snapshots) > 0 {
 		handler(frame)
@@ -382,7 +344,7 @@ func warmUp(ctx context.Context, rt *ViewRuntime, handler SnapshotHandler, emitS
 		case <-ctx.Done():
 			return true
 		case <-ticker.C:
-			frame := rt.ReadWithFallback(ctx)
+			frame := rt.Read(ctx)
 			emitState()
 			if len(frame.Snapshots) == 0 {
 				continue

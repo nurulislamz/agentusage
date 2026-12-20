@@ -32,9 +32,9 @@ func (d *snapshotDispatcher) refresh(ctx context.Context, rt *daemon.ViewRuntime
 	go func() {
 		var frame daemon.SnapshotFrame
 		if req.AccountID != "" {
-			frame = rt.RefreshAccountForWindow(ctx, req.AccountID, req.TimeWindow)
+			frame = rt.RefreshAccount(ctx, req.AccountID)
 		} else {
-			frame = rt.RefreshForWindow(ctx, req.TimeWindow)
+			frame = rt.Refresh(ctx)
 		}
 		d.send(frame, requestID)
 	}()
@@ -53,8 +53,7 @@ func (d *snapshotDispatcher) send(frame daemon.SnapshotFrame, requestID uint64) 
 		return
 	}
 	sendFn(tui.SnapshotsMsg{
-		Snapshots:  frame.Snapshots,
-		TimeWindow: frame.TimeWindow,
-		RequestID:  requestID,
+		Snapshots: frame.Snapshots,
+		RequestID: requestID,
 	})
 }

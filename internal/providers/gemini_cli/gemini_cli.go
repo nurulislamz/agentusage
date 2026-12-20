@@ -33,11 +33,7 @@ const (
 	codeAssistEndpoint   = "https://cloudcode-pa.googleapis.com"
 	codeAssistAPIVersion = "v1internal"
 
-	defaultUsageWindowLabel = "all-time"
-
-	maxBreakdownMetrics = 8
-	maxBreakdownRaw     = 6
-
+	maxBreakdownRaw        = 6
 	quotaNearLimitFraction = 0.15
 )
 
@@ -51,7 +47,7 @@ func New() *Provider {
 			ID: "gemini_cli",
 			Info: core.ProviderInfo{
 				Name:         "Gemini CLI",
-				Capabilities: []string{"local_config", "oauth_status", "conversation_count", "local_sessions", "token_usage", "by_model", "by_client", "mcp_config", "code_generation", "quota_api"},
+				Capabilities: []string{"oauth_status", "quota_api"},
 				DocURL:       "https://github.com/google-gemini/gemini-cli",
 			},
 			Auth: core.ProviderAuthSpec{
@@ -99,17 +95,6 @@ type geminiSettings struct {
 	Experimental struct {
 		Plan bool `json:"plan"`
 	} `json:"experimental"`
-	MCPServers map[string]geminiMCPServer `json:"mcpServers,omitempty"`
-}
-
-type geminiMCPServer struct {
-	Command string   `json:"command,omitempty"`
-	Args    []string `json:"args,omitempty"`
-	URL     string   `json:"url,omitempty"`
-}
-
-type geminiMCPEnablement struct {
-	Enabled bool `json:"enabled"`
 }
 
 type tokenRefreshResponse struct {
@@ -190,31 +175,6 @@ type geminiChatMessage struct {
 	Model     string              `json:"model"`
 	Content   json.RawMessage     `json:"content,omitempty"`
 	Tokens    *geminiMessageToken `json:"tokens,omitempty"`
-	ToolCalls []geminiToolCall    `json:"toolCalls,omitempty"`
-}
-
-type geminiToolCall struct {
-	ID                     string          `json:"id,omitempty"`
-	Name                   string          `json:"name"`
-	Status                 string          `json:"status,omitempty"`
-	Timestamp              string          `json:"timestamp,omitempty"`
-	DisplayName            string          `json:"displayName,omitempty"`
-	Description            string          `json:"description,omitempty"`
-	RenderOutputAsMarkdown *bool           `json:"renderOutputAsMarkdown,omitempty"`
-	Result                 json.RawMessage `json:"result,omitempty"`
-	ResultDisplay          json.RawMessage `json:"resultDisplay,omitempty"`
-	Args                   json.RawMessage `json:"args,omitempty"`
-}
-
-type geminiDiffStat struct {
-	ModelAddedLines   int `json:"model_added_lines"`
-	ModelRemovedLines int `json:"model_removed_lines"`
-	ModelAddedChars   int `json:"model_added_chars"`
-	ModelRemovedChars int `json:"model_removed_chars"`
-	UserAddedLines    int `json:"user_added_lines"`
-	UserRemovedLines  int `json:"user_removed_lines"`
-	UserAddedChars    int `json:"user_added_chars"`
-	UserRemovedChars  int `json:"user_removed_chars"`
 }
 
 type geminiMessageToken struct {
@@ -224,20 +184,6 @@ type geminiMessageToken struct {
 	Thoughts int `json:"thoughts"`
 	Tool     int `json:"tool"`
 	Total    int `json:"total"`
-}
-
-type tokenUsage struct {
-	InputTokens       int
-	CachedInputTokens int
-	OutputTokens      int
-	ReasoningTokens   int
-	ToolTokens        int
-	TotalTokens       int
-}
-
-type usageEntry struct {
-	Name string
-	Data tokenUsage
 }
 
 // HasChanged reports whether Gemini CLI's local data files have been modified since the given time.
@@ -252,7 +198,6 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 		return true, nil
 	}
 	return shared.AnyPathModifiedAfter([]string{
-		filepath.Join(configDir, "antigravity/conversations"),
 		filepath.Join(configDir, "settings.json"),
 		filepath.Join(configDir, "oauth_creds.json"),
 		filepath.Join(configDir, "tmp"),
@@ -338,7 +283,6 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 			if settings.General.PreviewFeatures {
 				snap.Raw["preview_features"] = "enabled"
 			}
-			applyGeminiMCPMetadata(&snap, settings, filepath.Join(configDir, "mcp-server-enablement.json"))
 		}
 	}
 
@@ -350,40 +294,12 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		}
 	}
 
-	convDir := filepath.Join(configDir, "antigravity", "conversations")
-	if entries, err := os.ReadDir(convDir); err == nil {
-		count := 0
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".pb") {
-				count++
-			}
-		}
-		if count > 0 {
-			hasData = true
-			convCount := float64(count)
-			snap.Metrics["total_conversations"] = core.Metric{
-				Used:   &convCount,
-				Unit:   "conversations",
-				Window: "all-time",
-			}
-		}
-	}
-
-	sessionCount, err := p.readSessionUsageBreakdowns(filepath.Join(configDir, "tmp"), &snap)
+	sessionCount, err := p.readLocalQuotaLimitFallback(filepath.Join(configDir, "tmp"), &snap)
 	if err != nil {
 		snap.Raw["session_usage_error"] = err.Error()
 	}
 	if sessionCount > 0 {
 		hasData = true
-		existing, ok := snap.Metrics["total_conversations"]
-		if !ok || existing.Used == nil || *existing.Used < float64(sessionCount) {
-			conversations := float64(sessionCount)
-			snap.Metrics["total_conversations"] = core.Metric{
-				Used:   &conversations,
-				Unit:   "conversations",
-				Window: defaultUsageWindowLabel,
-			}
-		}
 	}
 
 	binary := acct.Binary

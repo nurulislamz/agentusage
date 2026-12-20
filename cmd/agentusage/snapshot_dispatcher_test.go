@@ -33,7 +33,6 @@ func TestSnapshotDispatcher_DispatchSendsSnapshotsMsg(t *testing.T) {
 	}
 
 	frame := daemon.SnapshotFrame{
-		TimeWindow: core.TimeWindow30d,
 		Snapshots: map[string]core.UsageSnapshot{
 			"test-1": {ProviderID: "test", AccountID: "test-1", Message: "base"},
 		},
@@ -45,9 +44,6 @@ func TestSnapshotDispatcher_DispatchSendsSnapshotsMsg(t *testing.T) {
 	case msg := <-msgCh:
 		if msg.RequestID == 0 {
 			t.Error("expected non-zero RequestID")
-		}
-		if msg.TimeWindow != core.TimeWindow30d {
-			t.Errorf("got TimeWindow %v, want 30d", msg.TimeWindow)
 		}
 		if msg.Snapshots["test-1"].Message != "base" {
 			t.Fatalf("dispatch message = %q, want base", msg.Snapshots["test-1"].Message)
@@ -103,9 +99,7 @@ func TestSnapshotDispatcher_RefreshRoutesThroughViewRuntime(t *testing.T) {
 	rt := daemon.NewViewRuntime(nil, "/tmp/mock.sock", false)
 	rt.SetClient(mockClient)
 
-	reqID := d.refresh(context.Background(), rt, tui.RefreshRequest{
-		TimeWindow: core.TimeWindow7d,
-	})
+	reqID := d.refresh(context.Background(), rt, tui.RefreshRequest{})
 	if reqID == 0 {
 		t.Fatal("expected non-zero requestID returned by refresh")
 	}
@@ -114,9 +108,6 @@ func TestSnapshotDispatcher_RefreshRoutesThroughViewRuntime(t *testing.T) {
 	case msg := <-msgCh:
 		if msg.RequestID != reqID {
 			t.Errorf("msg.RequestID = %d, want %d", msg.RequestID, reqID)
-		}
-		if msg.TimeWindow != core.TimeWindow7d {
-			t.Errorf("msg.TimeWindow = %v, want 7d", msg.TimeWindow)
 		}
 		if _, ok := msg.Snapshots["acct-refreshed"]; !ok {
 			t.Fatalf("expected acct-refreshed in snapshots: %+v", msg.Snapshots)

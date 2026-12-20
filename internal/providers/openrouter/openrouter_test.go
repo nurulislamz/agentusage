@@ -3,6 +3,7 @@ package openrouter
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,10 +13,6 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/core"
 )
-
-func todayISO() string {
-	return time.Now().UTC().Format(time.RFC3339)
-}
 
 func TestFetch_ParsesCredits(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,9 +42,6 @@ func TestFetch_ParsesCredits(t *testing.T) {
 					"remaining_balance": 94.75
 				}
 			}`))
-		case "/generation":
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"data": []}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -167,222 +161,6 @@ func TestFetch_Unauthorized(t *testing.T) {
 	}
 }
 
-func TestFetch_PerModelBreakdown(t *testing.T) {
-	now := todayISO()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch r.URL.Path {
-		case "/auth/key":
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"data":{"label":"test","usage":10.0,"limit":100.0,"is_free_tier":false,"rate_limit":{"requests":200,"interval":"10s"}}}`))
-		case "/credits":
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"data":{"total_credits":100.0,"total_usage":10.0,"remaining_balance":90.0}}`))
-		case "/generation":
-			w.WriteHeader(http.StatusOK)
-			data := fmt.Sprintf(`{"data":[
-				{
-					"id":"gen-1",
-					"model":"anthropic/claude-3.5-sonnet",
-					"total_cost":0.003,
-					"tokens_prompt":1000,
-					"tokens_completion":500,
-					"created_at":"%s",
-					"provider_name":"Anthropic",
-					"latency":2500,
-					"streamed":true,
-					"origin":"api"
-				},
-				{
-					"id":"gen-2",
-					"model":"anthropic/claude-3.5-sonnet",
-					"total_cost":0.005,
-					"tokens_prompt":2000,
-					"tokens_completion":800,
-					"created_at":"%s",
-					"provider_name":"Anthropic",
-					"latency":3000,
-					"cache_discount":0.001,
-					"streamed":true,
-					"origin":"api"
-				},
-				{
-					"id":"gen-3",
-					"model":"openai/gpt-4o",
-					"total_cost":0.010,
-					"tokens_prompt":3000,
-					"tokens_completion":1000,
-					"created_at":"%s",
-					"provider_name":"OpenAI",
-					"latency":1500,
-					"streamed":false,
-					"origin":"api"
-				}
-			]}`, now, now, now)
-			w.Write([]byte(data))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-
-	os.Setenv("TEST_OR_KEY_MODELS", "test-key")
-	defer os.Unsetenv("TEST_OR_KEY_MODELS")
-
-	p := New()
-	acct := core.AccountConfig{
-		ID:        "test-models",
-		Provider:  "openrouter",
-		APIKeyEnv: "TEST_OR_KEY_MODELS",
-		BaseURL:   server.URL,
-	}
-
-	snap, err := p.Fetch(context.Background(), acct)
-	if err != nil {
-		t.Fatalf("Fetch() error: %v", err)
-	}
-
-	if snap.Status != core.StatusOK {
-		t.Errorf("Status = %v, want OK; message=%s", snap.Status, snap.Message)
-	}
-
-	todayReqs, ok := snap.Metrics["today_requests"]
-	if !ok {
-		t.Fatal("missing today_requests metric")
-	}
-	if todayReqs.Used == nil || *todayReqs.Used != 3 {
-		t.Errorf("today_requests = %v, want 3", todayReqs.Used)
-	}
-
-	todayInputTokens, ok := snap.Metrics["today_input_tokens"]
-	if !ok {
-		t.Fatal("missing today_input_tokens metric")
-	}
-	if todayInputTokens.Used == nil || *todayInputTokens.Used != 6000 {
-		t.Errorf("today_input_tokens = %v, want 6000", todayInputTokens.Used)
-	}
-
-	todayOutputTokens, ok := snap.Metrics["today_output_tokens"]
-	if !ok {
-		t.Fatal("missing today_output_tokens metric")
-	}
-	if todayOutputTokens.Used == nil || *todayOutputTokens.Used != 2300 {
-		t.Errorf("today_output_tokens = %v, want 2300", todayOutputTokens.Used)
-	}
-
-	todayCost, ok := snap.Metrics["today_cost"]
-	if !ok {
-		t.Fatal("missing today_cost metric")
-	}
-	expectedCost := 0.018 // 0.003 + 0.005 + 0.010
-	if todayCost.Used == nil || (*todayCost.Used-expectedCost) > 0.0001 {
-		t.Errorf("today_cost = %v, want ~%v", todayCost.Used, expectedCost)
-	}
-
-	todayLatency, ok := snap.Metrics["today_avg_latency"]
-	if !ok {
-		t.Fatal("missing today_avg_latency metric")
-	}
-	expectedAvgLatency := float64(2500+3000+1500) / 3.0 / 1000.0 // seconds
-	if todayLatency.Used == nil || (*todayLatency.Used-expectedAvgLatency) > 0.01 {
-		t.Errorf("today_avg_latency = %v, want ~%v", todayLatency.Used, expectedAvgLatency)
-	}
-
-	claudeInput, ok := snap.Metrics["model_anthropic_claude-3.5-sonnet_input_tokens"]
-	if !ok {
-		t.Fatal("missing model_anthropic_claude-3.5-sonnet_input_tokens metric")
-	}
-	if claudeInput.Used == nil || *claudeInput.Used != 3000 {
-		t.Errorf("claude input tokens = %v, want 3000", claudeInput.Used)
-	}
-
-	claudeOutput, ok := snap.Metrics["model_anthropic_claude-3.5-sonnet_output_tokens"]
-	if !ok {
-		t.Fatal("missing model_anthropic_claude-3.5-sonnet_output_tokens metric")
-	}
-	if claudeOutput.Used == nil || *claudeOutput.Used != 1300 {
-		t.Errorf("claude output tokens = %v, want 1300", claudeOutput.Used)
-	}
-
-	claudeCost, ok := snap.Metrics["model_anthropic_claude-3.5-sonnet_cost_usd"]
-	if !ok {
-		t.Fatal("missing model_anthropic_claude-3.5-sonnet_cost_usd metric")
-	}
-	expectedClaudeCost := 0.008
-	if claudeCost.Used == nil || (*claudeCost.Used-expectedClaudeCost) > 0.0001 {
-		t.Errorf("claude cost = %v, want ~%v", claudeCost.Used, expectedClaudeCost)
-	}
-
-	gptInput, ok := snap.Metrics["model_openai_gpt-4o_input_tokens"]
-	if !ok {
-		t.Fatal("missing model_openai_gpt-4o_input_tokens metric")
-	}
-	if gptInput.Used == nil || *gptInput.Used != 3000 {
-		t.Errorf("gpt-4o input tokens = %v, want 3000", gptInput.Used)
-	}
-
-	gptCost, ok := snap.Metrics["model_openai_gpt-4o_cost_usd"]
-	if !ok {
-		t.Fatal("missing model_openai_gpt-4o_cost_usd metric")
-	}
-	if gptCost.Used == nil || *gptCost.Used != 0.010 {
-		t.Errorf("gpt-4o cost = %v, want 0.010", gptCost.Used)
-	}
-
-	if got := snap.Raw["model_anthropic_claude-3.5-sonnet_requests"]; got != "2" {
-		t.Errorf("claude requests in raw = %q, want 2", got)
-	}
-	if got := snap.Raw["model_anthropic_claude-3.5-sonnet_providers"]; got != "Anthropic" {
-		t.Errorf("claude providers in raw = %q, want 'Anthropic'", got)
-	}
-
-	if got := snap.Raw["provider_anthropic_requests"]; got != "2" {
-		t.Errorf("provider anthropic requests = %q, want 2", got)
-	}
-	if got := snap.Raw["provider_openai_requests"]; got != "1" {
-		t.Errorf("provider openai requests = %q, want 1", got)
-	}
-
-	clientAnthropic, ok := snap.Metrics["client_anthropic_total_tokens"]
-	if !ok || clientAnthropic.Used == nil {
-		t.Fatal("missing client_anthropic_total_tokens metric")
-	}
-	if *clientAnthropic.Used != 4300 {
-		t.Errorf("client_anthropic_total_tokens = %v, want 4300", *clientAnthropic.Used)
-	}
-	clientOpenAIReq, ok := snap.Metrics["client_openai_requests"]
-	if !ok || clientOpenAIReq.Used == nil {
-		t.Fatal("missing client_openai_requests metric")
-	}
-	if *clientOpenAIReq.Used != 1 {
-		t.Errorf("client_openai_requests = %v, want 1", *clientOpenAIReq.Used)
-	}
-	langGeneral, ok := snap.Metrics["lang_general"]
-	if !ok || langGeneral.Used == nil {
-		t.Fatal("missing lang_general metric")
-	}
-	if *langGeneral.Used != 3 {
-		t.Errorf("lang_general = %v, want 3", *langGeneral.Used)
-	}
-	if got := snap.Raw["language_usage_source"]; got != "inferred_from_model_ids" {
-		t.Errorf("language_usage_source = %q, want inferred_from_model_ids", got)
-	}
-	if got := snap.Raw["client_usage"]; !strings.Contains(got, "anthropic") {
-		t.Errorf("client_usage = %q, expected anthropic share", got)
-	}
-	if got := snap.Raw["model_usage"]; !strings.Contains(got, "anthropic claude-3.5-sonnet") {
-		t.Errorf("model_usage = %q, expected model summary", got)
-	}
-	if series, ok := snap.DailySeries["tokens_client_anthropic"]; !ok || len(series) == 0 {
-		t.Errorf("missing tokens_client_anthropic daily series")
-	}
-	if series, ok := snap.DailySeries["usage_client_openai"]; !ok || len(series) == 0 {
-		t.Errorf("missing usage_client_openai daily series")
-	}
-}
-
 func TestFetch_RateLimitHeaders(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -398,9 +176,6 @@ func TestFetch_RateLimitHeaders(t *testing.T) {
 
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte(`{"data":{"label":"rl-test","usage":1.0,"limit":100.0,"is_free_tier":false,"rate_limit":{"requests":200,"interval":"10s"}}}`))
-		case "/generation":
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"data":[]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -453,107 +228,6 @@ func TestFetch_RateLimitHeaders(t *testing.T) {
 	}
 }
 
-func TestFetch_Pagination(t *testing.T) {
-	page := 0
-	now := todayISO()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch r.URL.Path {
-		case "/auth/key":
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"data":{"label":"test","usage":1.0,"is_free_tier":false,"rate_limit":{"requests":100,"interval":"10s"}}}`))
-		case "/generation":
-			page++
-			if page == 1 {
-				data := fmt.Sprintf(`{"data":[
-					{"id":"gen-1","model":"openai/gpt-4o","total_cost":0.01,"tokens_prompt":100,"tokens_completion":50,"created_at":"%s","provider_name":"OpenAI"},
-					{"id":"gen-2","model":"openai/gpt-4o","total_cost":0.01,"tokens_prompt":100,"tokens_completion":50,"created_at":"%s","provider_name":"OpenAI"},
-					{"id":"gen-3","model":"openai/gpt-4o","total_cost":0.01,"tokens_prompt":100,"tokens_completion":50,"created_at":"%s","provider_name":"OpenAI"}
-				]}`, now, now, now)
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(data))
-			} else {
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(`{"data":[]}`))
-			}
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-
-	os.Setenv("TEST_OR_KEY_PAGE", "test-key")
-	defer os.Unsetenv("TEST_OR_KEY_PAGE")
-
-	p := New()
-	acct := core.AccountConfig{
-		ID:        "test-pagination",
-		Provider:  "openrouter",
-		APIKeyEnv: "TEST_OR_KEY_PAGE",
-		BaseURL:   server.URL,
-	}
-
-	snap, err := p.Fetch(context.Background(), acct)
-	if err != nil {
-		t.Fatalf("Fetch() error: %v", err)
-	}
-
-	if snap.Raw["generations_fetched"] != "3" {
-		t.Errorf("generations_fetched = %q, want 3", snap.Raw["generations_fetched"])
-	}
-
-	reqs, ok := snap.Metrics["today_requests"]
-	if !ok {
-		t.Fatal("missing today_requests")
-	}
-	if reqs.Used == nil || *reqs.Used != 3 {
-		t.Errorf("today_requests = %v, want 3", reqs.Used)
-	}
-}
-
-func TestSanitizeModelName(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"anthropic/claude-3.5-sonnet", "anthropic_claude-3.5-sonnet"},
-		{"openai/gpt-4o", "openai_gpt-4o"},
-		{"simple-model", "simple-model"},
-		{"google/gemini-2.5-pro", "google_gemini-2.5-pro"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := sanitizeName(tt.input)
-			if got != tt.want {
-				t.Errorf("sanitizeName(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestSanitizeProviderName(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"Anthropic", "Anthropic"},
-		{"OpenAI", "OpenAI"},
-		{"Google AI Studio", "Google_AI_Studio"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := sanitizeName(tt.input)
-			if got != tt.want {
-				t.Errorf("sanitizeName(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestFetch_FreeTier(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -562,9 +236,6 @@ func TestFetch_FreeTier(t *testing.T) {
 		case "/auth/key":
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte(`{"data":{"label":"free-key","usage":0.0,"limit":null,"is_free_tier":true,"rate_limit":{"requests":20,"interval":"10s"}}}`))
-		case "/generation":
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"data":[]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -613,5 +284,176 @@ func TestFetch_FreeTier(t *testing.T) {
 
 	if !strings.Contains(snap.Message, "$0.0000") {
 		t.Errorf("message = %q, want to contain $0.0000", snap.Message)
+	}
+}
+
+func TestFetch_CurrentKeyRichData(t *testing.T) {
+	limitReset := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339)
+	expiresAt := time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/key":
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(fmt.Sprintf(`{"data":{
+				"label":"mgmt-key",
+				"usage":12.5,
+				"limit":50.0,
+				"limit_remaining":37.5,
+				"usage_daily":1.25,
+				"usage_weekly":6.5,
+				"usage_monthly":12.5,
+				"byok_usage":3.0,
+				"byok_usage_inference":0.2,
+				"byok_usage_daily":0.2,
+				"byok_usage_weekly":0.9,
+				"byok_usage_monthly":3.0,
+				"is_free_tier":false,
+				"is_management_key":true,
+				"is_provisioning_key":false,
+				"include_byok_in_limit":true,
+				"limit_reset":"%s",
+				"expires_at":"%s",
+				"rate_limit":{"requests":240,"interval":"10s","note":"model-dependent"}
+			}}`, limitReset, expiresAt)))
+		case "/credits":
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"data":{"total_credits":50.0,"total_usage":12.5}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	os.Setenv("TEST_OR_KEY_RICH", "test-key")
+	defer os.Unsetenv("TEST_OR_KEY_RICH")
+
+	p := New()
+	acct := core.AccountConfig{
+		ID:        "test-rich-key",
+		Provider:  "openrouter",
+		APIKeyEnv: "TEST_OR_KEY_RICH",
+		BaseURL:   server.URL,
+	}
+
+	snap, err := p.Fetch(context.Background(), acct)
+	if err != nil {
+		t.Fatalf("Fetch() error: %v", err)
+	}
+
+	if snap.Status != core.StatusOK {
+		t.Fatalf("Status = %v, want OK", snap.Status)
+	}
+
+	checkMetric := func(name string, want float64) {
+		t.Helper()
+		m, ok := snap.Metrics[name]
+		if !ok || m.Used == nil {
+			t.Fatalf("missing metric %s", name)
+		}
+		if math.Abs(*m.Used-want) > 0.0001 {
+			t.Fatalf("%s = %v, want %v", name, *m.Used, want)
+		}
+	}
+
+	checkMetric("usage_daily", 1.25)
+	checkMetric("usage_weekly", 6.5)
+	checkMetric("usage_monthly", 12.5)
+	checkMetric("byok_usage", 3.0)
+	checkMetric("byok_daily", 0.2)
+	checkMetric("byok_weekly", 0.9)
+	checkMetric("byok_monthly", 3.0)
+	checkMetric("limit_remaining", 37.5)
+
+	if got := snap.Raw["key_type"]; got != "management" {
+		t.Fatalf("key_type = %q, want management", got)
+	}
+	if got := snap.Raw["rate_limit_note"]; got != "model-dependent" {
+		t.Fatalf("rate_limit_note = %q, want model-dependent", got)
+	}
+	if _, ok := snap.Resets["limit_reset"]; !ok {
+		t.Fatal("missing limit_reset in Resets")
+	}
+	if _, ok := snap.Resets["key_expires"]; !ok {
+		t.Fatal("missing key_expires in Resets")
+	}
+}
+
+func TestFetch_ManagementKeyLoadsKeysMetadata(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/key":
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"data":{
+				"label":"sk-or-v1-mgr...abc",
+				"usage":1.0,
+				"limit":50.0,
+				"is_free_tier":false,
+				"is_management_key":true,
+				"is_provisioning_key":true,
+				"rate_limit":{"requests":240,"interval":"10s","note":"deprecated"}
+			}}`))
+		case "/credits":
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"data":{"total_credits":50.0,"total_usage":1.0}}`))
+		case "/keys":
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"data":[
+				{"hash":"1234567890abcdef","name":"Primary","label":"sk-or-v1-mgr...abc","disabled":false,"limit":50.0,"limit_remaining":49.0,"limit_reset":null,"include_byok_in_limit":false,"usage":1.0,"usage_daily":0.1,"usage_weekly":0.2,"usage_monthly":1.0,"byok_usage":0.0,"byok_usage_daily":0.0,"byok_usage_weekly":0.0,"byok_usage_monthly":0.0,"created_at":"2026-02-20T10:00:00Z","updated_at":"2026-02-20T10:30:00Z","expires_at":null},
+				{"hash":"abcdef0123456789","name":"Secondary","label":"sk-or-v1-secondary","disabled":true,"limit":null,"limit_remaining":null,"limit_reset":null,"include_byok_in_limit":false,"usage":0.0,"usage_daily":0.0,"usage_weekly":0.0,"usage_monthly":0.0,"byok_usage":0.0,"byok_usage_daily":0.0,"byok_usage_weekly":0.0,"byok_usage_monthly":0.0,"created_at":"2026-02-19T10:00:00Z","updated_at":null,"expires_at":null}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	os.Setenv("TEST_OR_KEY_KEYS_META", "test-key")
+	defer os.Unsetenv("TEST_OR_KEY_KEYS_META")
+
+	p := New()
+	acct := core.AccountConfig{
+		ID:        "test-keys-meta",
+		Provider:  "openrouter",
+		APIKeyEnv: "TEST_OR_KEY_KEYS_META",
+		BaseURL:   server.URL,
+	}
+
+	snap, err := p.Fetch(context.Background(), acct)
+	if err != nil {
+		t.Fatalf("Fetch() error: %v", err)
+	}
+
+	if got := snap.Raw["keys_total"]; got != "2" {
+		t.Fatalf("keys_total = %q, want 2", got)
+	}
+	if got := snap.Raw["keys_active"]; got != "1" {
+		t.Fatalf("keys_active = %q, want 1", got)
+	}
+	if got := snap.Raw["keys_disabled"]; got != "1" {
+		t.Fatalf("keys_disabled = %q, want 1", got)
+	}
+	if got := snap.Raw["key_name"]; got != "Primary" {
+		t.Fatalf("key_name = %q, want Primary", got)
+	}
+	if got := snap.Raw["key_disabled"]; got != "false" {
+		t.Fatalf("key_disabled = %q, want false", got)
+	}
+	if got := snap.Raw["key_created_at"]; got == "" {
+		t.Fatal("expected key_created_at")
+	}
+
+	if total := snap.Metrics["keys_total"]; total.Used == nil || *total.Used != 2 {
+		t.Fatalf("keys_total metric = %v, want 2", total.Used)
+	}
+	if active := snap.Metrics["keys_active"]; active.Used == nil || *active.Used != 1 {
+		t.Fatalf("keys_active metric = %v, want 1", active.Used)
+	}
+	if disabled := snap.Metrics["keys_disabled"]; disabled.Used == nil || *disabled.Used != 1 {
+		t.Fatalf("keys_disabled metric = %v, want 1", disabled.Used)
 	}
 }

@@ -17,6 +17,7 @@ var removedCommands = []string{
 	"integrations",
 	"monthly",
 	"daily",
+	"detect",
 	"pricing",
 	"session",
 	"statusline",
@@ -28,7 +29,6 @@ var removedCommands = []string{
 
 var retainedCommands = []string{
 	"daemon",
-	"detect",
 	"doctor",
 	"get",
 	"help",
@@ -47,10 +47,6 @@ var visibleEverydayCommands = []string{
 
 var visibleAdminCommands = []string{
 	"daemon",
-}
-
-var compatibilityCommands = []string{
-	"detect",
 }
 
 func TestRootCommands_RemovedCommandsNotPresent(t *testing.T) {
@@ -150,39 +146,5 @@ func TestRootCommands_HelpOutputGroupsAndCompatibility(t *testing.T) {
 		if !strings.Contains(helpOutput, admin) {
 			t.Errorf("visible admin command %q not found in help output", admin)
 		}
-	}
-
-	// Verify compatibility command (detect) is hidden from help output
-	for _, comp := range compatibilityCommands {
-		for _, line := range strings.Split(helpOutput, "\n") {
-			fields := strings.Fields(line)
-			if len(fields) > 0 && fields[0] == comp {
-				t.Errorf("compatibility command %q should be hidden, but found in help output: %q", comp, line)
-			}
-		}
-	}
-}
-
-func TestRootCommands_CompatibilityRoutesExecute(t *testing.T) {
-	root := newRootCommand()
-	var stdout, stderr bytes.Buffer
-	root.SetOut(&stdout)
-	root.SetErr(&stderr)
-	root.SetArgs([]string{"detect"})
-
-	if err := root.Execute(); err != nil {
-		t.Fatalf("unexpected error executing compatibility route 'detect': %v", err)
-	}
-
-	// Assert deprecation diagnostic is sent to stderr
-	errOutput := stderr.String()
-	if !strings.Contains(errOutput, "deprecated") || !strings.Contains(errOutput, "doctor --detect") {
-		t.Errorf("expected deprecation notice in stderr, got:\n%s", errOutput)
-	}
-
-	// Assert report output was produced on stdout
-	outText := stdout.String()
-	if !strings.Contains(outText, "Tools detected:") || !strings.Contains(outText, "Accounts detected:") {
-		t.Errorf("expected detection report on stdout, got:\n%s", outText)
 	}
 }

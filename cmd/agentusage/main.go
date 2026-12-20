@@ -41,7 +41,7 @@ func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:     "agentusage",
 		Aliases: []string{"agu", "openusage"},
-		Short:   "agentUsage is a terminal dashboard for monitoring AI coding tool usage and spend.",
+		Short:   "agentUsage is a terminal dashboard for monitoring AI coding tool quotas.",
 		PersistentPreRun: func(_ *cobra.Command, _ []string) {
 			if cfg, err := config.Load(); err == nil && cfg.Observability.Enabled {
 				_ = observability.Init(context.Background(), observability.Config{
@@ -111,7 +111,6 @@ func newRootCommand() *cobra.Command {
 	daemonCmd.GroupID = "admin"
 	root.AddCommand(daemonCmd)
 
-	root.AddCommand(newDetectCommand())
 	root.InitDefaultHelpCmd()
 
 	return root

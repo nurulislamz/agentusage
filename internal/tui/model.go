@@ -17,16 +17,14 @@ import (
 
 // SnapshotsMsg delivers a fresh frame of snapshots.
 type SnapshotsMsg struct {
-	Snapshots  map[string]core.UsageSnapshot
-	TimeWindow core.TimeWindow
-	RequestID  uint64
+	Snapshots map[string]core.UsageSnapshot
+	RequestID uint64
 }
 
 // RefreshRequest scopes a manual refresh. An empty AccountID refreshes every
 // account.
 type RefreshRequest struct {
-	TimeWindow core.TimeWindow
-	AccountID  string
+	AccountID string
 }
 
 type DaemonStatus string
@@ -58,10 +56,9 @@ type tickMsg time.Time
 
 // Model is the Bubble Tea model for the terminal dashboard.
 type Model struct {
-	cfg        config.Config
-	opts       view.Options
-	timeWindow core.TimeWindow
-	onRefresh  func(RefreshRequest) uint64
+	cfg       config.Config
+	opts      view.Options
+	onRefresh func(RefreshRequest) uint64
 
 	snaps    map[string]core.UsageSnapshot
 	all      []view.Account
@@ -82,13 +79,12 @@ type Model struct {
 }
 
 // NewModel builds the dashboard for cfg.
-func NewModel(cfg config.Config, timeWindow core.TimeWindow) Model {
+func NewModel(cfg config.Config) Model {
 	return Model{
-		cfg:        cfg,
-		opts:       view.OptionsFromConfig(cfg),
-		timeWindow: timeWindow,
-		snaps:      map[string]core.UsageSnapshot{},
-		daemon:     DaemonStatusMsg{Status: DaemonConnecting},
+		cfg:    cfg,
+		opts:   view.OptionsFromConfig(cfg),
+		snaps:  map[string]core.UsageSnapshot{},
+		daemon: DaemonStatusMsg{Status: DaemonConnecting},
 	}
 }
 
@@ -201,7 +197,7 @@ func (m *Model) refresh(accountID string) {
 		return
 	}
 	m.refreshing = true
-	m.onRefresh(RefreshRequest{TimeWindow: m.timeWindow, AccountID: accountID})
+	m.onRefresh(RefreshRequest{AccountID: accountID})
 	if accountID == "" {
 		m.flash("refreshing all accounts…")
 	} else {

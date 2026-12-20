@@ -6,33 +6,23 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/telemetry"
 )
 
 func TestService_FullIntegration(t *testing.T) {
 	tempDir := t.TempDir()
-	dbPath := filepath.Join(tempDir, "telemetry.db")
-	spoolDir := filepath.Join(tempDir, "spool")
+	snapsPath := filepath.Join(tempDir, "snapshots.json")
 	socketPath := filepath.Join(tempDir, "daemon.sock")
 
 	cfg := Config{
-		SocketPath:      socketPath,
-		DBPath:          dbPath,
-		SpoolDir:        spoolDir,
-		CollectInterval: 10 * time.Minute,
-		PollInterval:    10 * time.Minute,
-		Verbose:         true,
-		Export: config.ExportConfig{
-			Target:          "http://127.0.0.1:9190",
-			IntervalSeconds: 60,
-		},
+		SocketPath:    socketPath,
+		SnapshotsPath: snapsPath,
+		PollInterval:  10 * time.Minute,
+		Verbose:       true,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -44,27 +34,6 @@ func TestService_FullIntegration(t *testing.T) {
 	}
 	defer svc.Close()
 
-	// 1. Test IngestRequest and IngestBatch
-	inTokens := int64(100)
-	outTokens := int64(50)
-	cost := 0.005
-	req := telemetry.IngestRequest{
-		SourceSystem:  telemetry.SourceSystem("claude_code"),
-		SourceChannel: "hook",
-		OccurredAt:    time.Now().UTC(),
-		ProviderID:    "anthropic",
-		AccountID:     "work-account",
-		EventType:     "usage",
-		TokenUsage:    core.TokenUsage{InputTokens: &inTokens, OutputTokens: &outTokens, CostUSD: &cost},
-		ModelRaw:      "claude-3-5-sonnet",
-	}
-
-	tally, retries := svc.ingestBatch(ctx, []telemetry.IngestRequest{req})
-	if tally.ingested != 1 || tally.failed != 0 || len(retries) != 0 {
-		t.Errorf("ingestBatch tally = %+v, retries = %d", tally, len(retries))
-	}
-
-	// 2. Test IngestQuotaSnapshots and RecordBalanceObservations
 	usedVal := 12.50
 	limitVal := 100.00
 	snap := core.UsageSnapshot{
@@ -82,20 +51,11 @@ func TestService_FullIntegration(t *testing.T) {
 		},
 	}
 
-	err = svc.ingestQuotaSnapshots(ctx, map[string]core.UsageSnapshot{"openrouter-main": snap})
-	if err != nil {
-		t.Errorf("ingestQuotaSnapshots error: %v", err)
+	svc.storePollState("openrouter-main", snap)
+	if err := svc.persistSnapshots(); err != nil {
+		t.Fatalf("persistSnapshots error: %v", err)
 	}
 
-	// 3. Test FlushBacklog
-	flushRes, enqueued, warnings := svc.flushBacklog(ctx, nil, 100)
-	if len(warnings) > 0 {
-		t.Logf("flushBacklog warnings: %v", warnings)
-	}
-	_ = flushRes
-	_ = enqueued
-
-	// 4. Test HTTP Endpoints against live Service
 	// Health
 	reqHealth := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	wHealth := httptest.NewRecorder()
@@ -115,7 +75,14 @@ func TestService_FullIntegration(t *testing.T) {
 	wRM := httptest.NewRecorder()
 	svc.handleReadModel(wRM, reqRM)
 	if wRM.Code != http.StatusOK {
-		t.Errorf("handleReadModel code = %d, body: %s", wRM.Code, wRM.Body.String())
+		t.Fatalf("handleReadModel code = %d, body: %s", wRM.Code, wRM.Body.String())
+	}
+	var rmResp ReadModelResponse
+	if err := json.Unmarshal(wRM.Body.Bytes(), &rmResp); err != nil {
+		t.Fatalf("decode read-model resp: %v", err)
+	}
+	if rmResp.Snapshots["openrouter-main"].Status != core.StatusOK {
+		t.Errorf("expected openrouter-main ok, got %+v", rmResp.Snapshots["openrouter-main"])
 	}
 
 	// Poll POST (kick)
@@ -126,37 +93,7 @@ func TestService_FullIntegration(t *testing.T) {
 		t.Errorf("handlePoll code = %d", wPoll.Code)
 	}
 
-	// 5. Test Retention and Orphan Pruning
-	svc.pruneTelemetryOrphans(ctx)
-	_ = svc.pruneOldData(ctx)
-
-	// 6. Cancel context and verify shutdown
 	cancel()
 	time.Sleep(50 * time.Millisecond)
-
-	// Stat socket after close
 	_ = svc.Close()
-}
-
-func TestStartService_InvalidConfig(t *testing.T) {
-	// Invalid DB Path (directory as DB)
-	tempDir := t.TempDir()
-	invalidDB := filepath.Join(tempDir, "nonexistent_parent_dir", "sub", "telemetry.db")
-	_ = os.MkdirAll(invalidDB, 0755)
-
-	cfg := Config{
-		DBPath:   invalidDB,
-		SpoolDir: tempDir,
-	}
-
-	_, err := startService(context.Background(), cfg)
-	if err == nil {
-		t.Error("expected error for invalid DBPath in startService")
-	}
-
-	// RunServer with invalid DB Path returns error
-	runErr := RunServer(cfg)
-	if runErr == nil {
-		t.Error("expected error for invalid DBPath in RunServer")
-	}
 }

@@ -332,7 +332,6 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"agentusage_version":       env.AgentUsageVersion,
 		"source":                   env.Source,
-		"time_window":              env.TimeWindow,
 		"theme":                    env.Theme,
 		"refresh_interval_seconds": env.RefreshIntervalSeconds,
 		"catalog":                  env.Catalog,

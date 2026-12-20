@@ -22,11 +22,9 @@ type Envelope struct {
 	GeneratedAt            time.Time      `json:"generated_at"`
 	AgentUsageVersion      string         `json:"agentusage_version"`
 	Source                 string         `json:"source"`
-	TimeWindow             string         `json:"time_window"`
 	Theme                  string         `json:"theme"`
 	RefreshIntervalSeconds int            `json:"refresh_interval_seconds"`
 	UsageMode              string         `json:"usage_mode"`
-	TimeWindowLabel        string         `json:"time_window_label,omitempty"`
 	OkCount                int            `json:"ok_count"`
 	WarnCount              int            `json:"warn_count"`
 	ErrCount               int            `json:"err_count"`
@@ -70,7 +68,6 @@ type Options struct {
 	ListenAddr     string
 	AuthToken      string
 	Source         string // auto | direct | daemon | demo
-	TimeWindow     string
 	Theme          string
 	UsageMode      string
 	WarnThreshold  float64

@@ -13,52 +13,37 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/exporter"
 	"github.com/nurulislamz/agentusage/internal/observability"
 	"github.com/nurulislamz/agentusage/internal/providers"
-	"github.com/nurulislamz/agentusage/internal/telemetry"
 )
 
 type Service struct {
 	cfg Config
 	ctx context.Context
 
-	store        *telemetry.Store
-	pipeline     *telemetry.Pipeline
-	quotaIngest  *telemetry.QuotaSnapshotIngestor
-	providerByID map[string]core.UsageProvider
-	exp          *exporter.Exporter
-
-	spoolMu     sync.Mutex // guards spool filesystem operations (read/write/cleanup)
-	logThrottle *core.LogThrottle
-
-	rmCache       *readModelCache
-	dataIngested  atomic.Bool  // set when new data is ingested; read model loop skips refresh when clean
-	lastIngestAt  atomic.Int64 // UnixNano of the most recent ingest; lets readers refresh only when data changed
+	snapshotStore *SnapshotStore
+	providerByID  map[string]core.UsageProvider
+	logThrottle   *core.LogThrottle
 	pollScheduler *PollScheduler
 
 	pollStateMu sync.Mutex
-	pollState   map[string]*providerPollState // per-account change detection state
+	pollState   map[string]*providerPollState // latest snapshot + change detection per account
 	pollMu      sync.Mutex                    // serializes pollProviders (ticker vs wait=1)
 
-	// pollKick coalesces on-demand poll requests (status-line notify, fsnotify).
-	// Capacity 1 so bursts of Antigravity updates collapse into one Fetch cycle.
+	// pollKick coalesces on-demand poll requests.
 	pollKick chan struct{}
 
-	// clock provides the wall-clock used for snapshot timestamps and any
-	// state that needs to be reproducible in tests. Defaults to
-	// core.SystemClock{}; tests can override via WithClock.
+	// clock provides the wall-clock used for snapshot timestamps and tests.
 	clock core.Clock
 }
 
 // RequestPoll asks the poll loop to run provider Fetch() as soon as possible.
-// Safe to call from any goroutine; no-ops when the service is nil. Extra
-// kicks while one is already pending are dropped (coalesced).
+// Safe to call from any goroutine; no-ops when the service is nil.
 func (s *Service) RequestPoll() {
 	if s == nil || s.pollKick == nil {
 		return
@@ -69,10 +54,6 @@ func (s *Service) RequestPoll() {
 	}
 }
 
-// now is the canonical "what time is it?" hook for the daemon. Code that
-// stamps snap.Timestamp, persists state, or computes deadlines should call
-// this rather than time.Now(). Pure observability paths (request duration
-// logging) can keep time.Now() — they don't need to be deterministic.
 func (s *Service) now() time.Time {
 	if s.clock != nil {
 		return s.clock.Now()
@@ -80,31 +61,11 @@ func (s *Service) now() time.Time {
 	return time.Now()
 }
 
-// markDataIngested records that new data landed. It arms the flag the
-// background read-model refresh loop consumes and stamps the ingest time so
-// on-demand readers can tell whether their cached view is stale relative to
-// real data (rather than merely old in wall-clock terms).
-func (s *Service) markDataIngested() {
-	s.dataIngested.Store(true)
-	s.lastIngestAt.Store(time.Now().UnixNano())
-}
-
-// ingestedSince reports whether any data was ingested after t. A zero
-// lastIngestAt (nothing ingested yet) reports false.
-func (s *Service) ingestedSince(t time.Time) bool {
-	last := s.lastIngestAt.Load()
-	return last > 0 && last > t.UnixNano()
-}
-
 func RunServer(cfg Config) error {
 	if !cfg.Verbose {
 		log.SetOutput(io.Discard)
 	}
 
-	// Pull in API keys / settings captured at `daemon install` time. No-op when
-	// the var is already set in the environment (e.g. injected by systemd/launchd
-	// or exported in the shell); the primary beneficiary is the Windows scheduled
-	// task, which can't inject an env file itself.
 	LoadServiceEnv()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -123,103 +84,65 @@ func RunServer(cfg Config) error {
 }
 
 func startService(ctx context.Context, cfg Config) (*Service, error) {
-	if strings.TrimSpace(cfg.DBPath) == "" {
-		defaultDBPath, err := telemetry.DefaultDBPath()
+	if strings.TrimSpace(cfg.SnapshotsPath) == "" {
+		defaultSnapshotsPath, err := config.DefaultSnapshotsPath()
 		if err != nil {
 			return nil, err
 		}
-		cfg.DBPath = defaultDBPath
-	}
-	if strings.TrimSpace(cfg.SpoolDir) == "" {
-		defaultSpoolDir, err := telemetry.DefaultSpoolDir()
-		if err != nil {
-			return nil, err
-		}
-		cfg.SpoolDir = defaultSpoolDir
+		cfg.SnapshotsPath = defaultSnapshotsPath
 	}
 	if strings.TrimSpace(cfg.SocketPath) == "" {
-		defaultSocketPath, err := telemetry.DefaultSocketPath()
+		defaultSocketPath, err := config.DefaultSocketPath()
 		if err != nil {
 			return nil, err
 		}
 		cfg.SocketPath = defaultSocketPath
 	}
-	if cfg.CollectInterval <= 0 {
-		cfg.CollectInterval = 20 * time.Second
-	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 30 * time.Second
 	}
 
-	store, err := telemetry.OpenStore(cfg.DBPath)
-	if err != nil {
-		return nil, fmt.Errorf("open daemon telemetry store: %w", err)
-	}
-	if err := store.RunMigrations(ctx); err != nil {
-		log.Printf("[daemon] warning: migrations failed: %v", err)
-	}
-
-	var exp *exporter.Exporter
-	if cfg.Export.Target != "" {
-		if e, err := exporter.New(cfg.Export); err != nil {
-			log.Printf("exporter: init failed: %v", err)
-		} else {
-			exp = e
+	snapStore := NewSnapshotStore(cfg.SnapshotsPath)
+	pollState := make(map[string]*providerPollState)
+	if loaded, err := snapStore.Load(); err != nil {
+		log.Printf("[daemon] warning: failed to load snapshots from %s: %v", cfg.SnapshotsPath, err)
+	} else {
+		for id, snap := range loaded {
+			pollState[id] = &providerPollState{
+				lastFetchAt: snap.Timestamp,
+				lastSnap:    snap,
+				hasSnap:     true,
+			}
 		}
 	}
 
 	svc := &Service{
 		cfg:           cfg,
 		ctx:           ctx,
-		store:         store,
-		pipeline:      telemetry.NewPipeline(store, telemetry.NewSpool(cfg.SpoolDir)),
-		quotaIngest:   telemetry.NewQuotaSnapshotIngestor(store),
+		snapshotStore: snapStore,
 		providerByID:  providersByID(),
-		exp:           exp,
 		logThrottle:   core.NewLogThrottle(200, 10*time.Minute),
-		rmCache:       newReadModelCache(),
 		pollScheduler: newPollScheduler(cfg.PollInterval),
-		pollState:     make(map[string]*providerPollState),
+		pollState:     pollState,
 		pollKick:      make(chan struct{}, 1),
 		clock:         core.SystemClock{},
 	}
 
 	svc.infof(
 		"daemon_start",
-		"socket=%s db=%s spool=%s collect_interval=%s poll_interval=%s collectors=%d providers=%d",
+		"socket=%s snapshots=%s loaded=%d poll_interval=%s providers=%d",
 		svc.cfg.SocketPath,
-		svc.cfg.DBPath,
-		svc.cfg.SpoolDir,
-		svc.cfg.CollectInterval,
+		svc.cfg.SnapshotsPath,
+		len(pollState),
 		svc.cfg.PollInterval,
-		telemetrySourceCount(),
 		len(svc.providerByID),
 	)
 
 	if err := svc.startSocketServer(ctx); err != nil {
-		_ = store.Close()
 		return nil, err
 	}
 
-	go telemetry.RunWALCheckpointLoop(ctx, store.DB(), cfg.DBPath, func(key, level, msg string) {
-		switch level {
-		case "error", "warn":
-			svc.warnf(key, "%s", msg)
-		default:
-			svc.infof(key, "%s", msg)
-		}
-	})
-	go svc.runCollectLoop(ctx)
 	go svc.runPollLoop(ctx)
-	go svc.runReadModelCacheLoop(ctx)
-	go svc.runWatchLoop(ctx)
-	go svc.runSpoolMaintenanceLoop(ctx)
-	go svc.runHookSpoolLoop(ctx)
-	go svc.runRetentionLoop(ctx)
-
-	if svc.exp != nil {
-		go svc.exp.Start(ctx)
-	}
 
 	return svc, nil
 }
@@ -229,126 +152,33 @@ func (s *Service) Close() error {
 		return nil
 	}
 	_ = observability.Flush(context.Background())
-	if s.store == nil {
+	return nil
+}
+
+func (s *Service) persistSnapshots() error {
+	if s == nil || s.snapshotStore == nil {
 		return nil
 	}
-	return s.store.Close()
-}
-
-// --- Ingest helpers ---
-
-func (s *Service) ingestRequest(ctx context.Context, req telemetry.IngestRequest) (telemetry.IngestResult, error) {
-	if s == nil || s.store == nil {
-		return telemetry.IngestResult{}, fmt.Errorf("telemetry store unavailable")
-	}
-	return s.store.Ingest(ctx, req)
-}
-
-func (s *Service) ingestQuotaSnapshots(ctx context.Context, snapshots map[string]core.UsageSnapshot) error {
-	if s == nil || s.quotaIngest == nil {
-		return fmt.Errorf("quota ingestor unavailable")
-	}
-	// Persist a durable numeric balance series alongside the limit_snapshot
-	// events so windowed spend can be derived from deltas later. Best-effort:
-	// a recording failure must not abort quota ingestion.
-	s.recordBalanceObservations(ctx, snapshots)
-	return s.quotaIngest.Ingest(ctx, snapshots)
-}
-
-// recordBalanceObservations walks each snapshot's money metrics, classifies
-// them via the provider's declared CreditMetrics (falling back to Window-based
-// inference), and appends a row per metric to the balance observation series.
-func (s *Service) recordBalanceObservations(ctx context.Context, snapshots map[string]core.UsageSnapshot) {
-	if s.store == nil {
-		return
-	}
-	for _, snap := range snapshots {
-		provider, ok := s.providerByID[snap.ProviderID]
-		if !ok {
+	s.pollStateMu.Lock()
+	snaps := make(map[string]core.UsageSnapshot, len(s.pollState))
+	for id, st := range s.pollState {
+		if st == nil || !st.hasSnap {
 			continue
 		}
-		spec := provider.Spec()
-		var obs []telemetry.BalanceObservation
-		for key, met := range snap.Metrics {
-			sem, ok := spec.InferBalanceSemantics(key, met.Window)
-			if !ok || sem == core.BalanceLimit {
-				continue
-			}
-			// Require the field the semantics depend on.
-			if sem == core.BalanceCumulative && met.Used == nil {
-				continue
-			}
-			if sem == core.BalancePoint && met.Remaining == nil {
-				continue
-			}
-			obs = append(obs, telemetry.BalanceObservation{
-				MetricKey:  key,
-				ObservedAt: snap.Timestamp,
-				Used:       met.Used,
-				Limit:      met.Limit,
-				Remaining:  met.Remaining,
-				Unit:       met.Unit,
-				Semantics:  string(sem),
-			})
-		}
-		if len(obs) == 0 {
-			continue
-		}
-		if err := s.store.RecordBalanceObservations(ctx, snap.ProviderID, snap.AccountID, obs); err != nil {
-			if s.shouldLog("balance_obs_warning", 30*time.Second) {
-				s.warnf("balance_obs_warning", "provider=%s error=%v", snap.ProviderID, err)
-			}
-		}
+		snaps[id] = st.lastSnap.DeepClone()
 	}
-}
-
-func (s *Service) ingestBatch(ctx context.Context, reqs []telemetry.IngestRequest) (ingestTally, []telemetry.IngestRequest) {
-	var tally ingestTally
-	var retries []telemetry.IngestRequest
-	for _, req := range reqs {
-		tally.processed++
-		result, err := s.ingestRequest(ctx, req)
-		if err != nil {
-			tally.failed++
-			retries = append(retries, req)
-			continue
-		}
-		if result.Deduped {
-			tally.deduped++
-		} else {
-			tally.ingested++
-		}
-	}
-	return tally, retries
-}
-
-func (s *Service) flushBacklog(ctx context.Context, retryReqs []telemetry.IngestRequest, limit int) (telemetry.FlushResult, int, []string) {
-	var warnings []string
-	enqueued := 0
-
-	s.spoolMu.Lock()
-	if len(retryReqs) > 0 {
-		n, err := s.pipeline.EnqueueRequests(retryReqs)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("retry enqueue: %v", err))
-		} else {
-			enqueued = n
-		}
-	}
-	flush, flushWarnings := FlushInBatches(ctx, s.pipeline, limit)
-	s.spoolMu.Unlock()
-
-	return flush, enqueued, append(warnings, flushWarnings...)
+	s.pollStateMu.Unlock()
+	return s.snapshotStore.Save(snaps, s.now().UTC())
 }
 
 // --- HTTP server ---
 
 func (s *Service) startSocketServer(ctx context.Context) error {
 	if strings.TrimSpace(s.cfg.SocketPath) == "" {
-		return fmt.Errorf("telemetry daemon socket path is empty")
+		return fmt.Errorf("daemon socket path is empty")
 	}
 	if err := os.MkdirAll(filepath.Dir(s.cfg.SocketPath), 0o755); err != nil {
-		return fmt.Errorf("create telemetry daemon socket dir: %w", err)
+		return fmt.Errorf("create daemon socket dir: %w", err)
 	}
 	if err := EnsureSocketPathAvailable(s.cfg.SocketPath); err != nil {
 		return err
@@ -356,14 +186,13 @@ func (s *Service) startSocketServer(ctx context.Context) error {
 
 	listener, err := net.Listen("unix", s.cfg.SocketPath)
 	if err != nil {
-		return fmt.Errorf("listen telemetry daemon socket: %w", err)
+		return fmt.Errorf("listen daemon socket: %w", err)
 	}
 	_ = os.Chmod(s.cfg.SocketPath, 0o600)
 	s.infof("socket_listening", "path=%s", s.cfg.SocketPath)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
-	mux.HandleFunc("/v1/hook/", s.handleHook)
 	mux.HandleFunc("/v1/poll", s.handlePoll)
 	mux.HandleFunc("/v1/read-model", s.handleReadModel)
 
@@ -418,9 +247,9 @@ func EnsureSocketPathAvailable(socketPath string) error {
 	if dialErr == nil {
 		_ = conn.Close()
 		if owner := SocketOwnerSummary(socketPath); strings.TrimSpace(owner) != "" {
-			return fmt.Errorf("telemetry daemon already running on socket %s\nsocket_owner:\n%s", socketPath, owner)
+			return fmt.Errorf("daemon already running on socket %s\nsocket_owner:\n%s", socketPath, owner)
 		}
-		return fmt.Errorf("telemetry daemon already running on socket %s", socketPath)
+		return fmt.Errorf("daemon already running on socket %s", socketPath)
 	}
 
 	if err := os.Remove(socketPath); err != nil {
@@ -429,51 +258,10 @@ func EnsureSocketPathAvailable(socketPath string) error {
 	return nil
 }
 
-// --- Helpers ---
-
 func providersByID() map[string]core.UsageProvider {
 	out := make(map[string]core.UsageProvider)
 	for _, provider := range providers.AllProviders() {
 		out[provider.ID()] = provider
 	}
 	return out
-}
-
-func FlushInBatches(ctx context.Context, pipeline *telemetry.Pipeline, maxTotal int) (telemetry.FlushResult, []string) {
-	var (
-		accum    telemetry.FlushResult
-		warnings []string
-	)
-
-	remaining := maxTotal
-	for {
-		batchLimit := 10000
-		if maxTotal > 0 {
-			if remaining <= 0 {
-				break
-			}
-			if remaining < batchLimit {
-				batchLimit = remaining
-			}
-		}
-
-		batch, err := pipeline.Flush(ctx, batchLimit)
-		accum.Processed += batch.Processed
-		accum.Ingested += batch.Ingested
-		accum.Deduped += batch.Deduped
-		accum.Failed += batch.Failed
-
-		if err != nil {
-			warnings = append(warnings, err.Error())
-		}
-		if maxTotal > 0 {
-			remaining -= batch.Processed
-		}
-
-		if batch.Processed == 0 || (batch.Ingested == 0 && batch.Deduped == 0) {
-			break
-		}
-	}
-
-	return accum, warnings
 }

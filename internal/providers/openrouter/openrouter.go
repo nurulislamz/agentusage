@@ -2,8 +2,6 @@ package openrouter
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -12,18 +10,7 @@ import (
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
-const (
-	defaultBaseURL = "https://openrouter.ai/api/v1"
-
-	maxGenerationsToFetch = 500
-	generationPageSize    = 100
-	generationMaxAge      = 30 * 24 * time.Hour
-	// Keep enrichment bounded: only a subset of ambiguous rows are upgraded
-	// via /generation?id=<id> to recover upstream hosting providers.
-	maxGenerationProviderDetailLookups = 20
-)
-
-var errGenerationListUnsupported = errors.New("generation list endpoint unsupported")
+const defaultBaseURL = "https://openrouter.ai/api/v1"
 
 type keyResponse struct {
 	Data keyData `json:"data"`
@@ -90,114 +77,6 @@ type keyListEntry struct {
 	CreatedAt          string   `json:"created_at"`
 	UpdatedAt          *string  `json:"updated_at"`
 	ExpiresAt          *string  `json:"expires_at"`
-}
-
-type providerResolutionSource string
-
-const (
-	providerSourceResponses     providerResolutionSource = "responses"
-	providerSourceEntryField    providerResolutionSource = "entry_field"
-	providerSourceUpstreamID    providerResolutionSource = "upstream_id"
-	providerSourceProviderName  providerResolutionSource = "provider_name"
-	providerSourceModelPrefix   providerResolutionSource = "model_prefix"
-	providerSourceFallbackLabel providerResolutionSource = "fallback_label"
-)
-
-var knownModelVendorPrefixes = []string{
-	"black-forest-labs",
-	"meta-llama",
-	"moonshotai",
-	"deepseek",
-	"nvidia",
-	"openai",
-	"anthropic",
-	"google",
-	"mistral",
-	"qwen",
-	"z-ai",
-	"x-ai",
-	"xai",
-	"alibaba",
-}
-
-type analyticsEntry struct {
-	Date               string  `json:"date"`
-	Model              string  `json:"model"`
-	ModelPermaslug     string  `json:"model_permaslug"`
-	Variant            string  `json:"variant"`
-	ProviderName       string  `json:"provider_name"`
-	EndpointID         string  `json:"endpoint_id"`
-	Usage              float64 `json:"usage"`
-	ByokUsageInference float64 `json:"byok_usage_inference"`
-	ByokRequests       int     `json:"byok_requests"`
-	TotalCost          float64 `json:"total_cost"`
-	TotalTokens        int     `json:"total_tokens"`
-	PromptTokens       int     `json:"prompt_tokens"`
-	CompletionTokens   int     `json:"completion_tokens"`
-	ReasoningTokens    int     `json:"reasoning_tokens"`
-	CachedTokens       int     `json:"cached_tokens"`
-	Requests           int     `json:"requests"`
-}
-
-type analyticsResponse struct {
-	Data []analyticsEntry `json:"data"`
-}
-
-type analyticsEnvelopeResponse struct {
-	Data struct {
-		Data     []analyticsEntry `json:"data"`
-		CachedAt json.RawMessage  `json:"cachedAt"`
-	} `json:"data"`
-}
-
-type apiErrorResponse struct {
-	Error struct {
-		Message string `json:"message"`
-		Code    int    `json:"code"`
-		Name    string `json:"name"`
-	} `json:"error"`
-	Success bool `json:"success"`
-}
-
-type modelStats struct {
-	Requests         int
-	PromptTokens     int
-	CompletionTokens int
-	NativePrompt     int
-	NativeCompletion int
-	ReasoningTokens  int
-	CachedTokens     int
-	ImageTokens      int
-	TotalCost        float64
-	TotalLatencyMs   int
-	LatencyCount     int
-	TotalGenMs       int
-	GenerationCount  int
-	TotalModeration  int
-	ModerationCount  int
-	CacheDiscountUSD float64
-	Providers        map[string]int
-}
-
-type providerStats struct {
-	Requests         int
-	PromptTokens     int
-	CompletionTokens int
-	ReasoningTokens  int
-	ByokCost         float64
-	TotalCost        float64
-	Models           map[string]int
-}
-
-type endpointStats struct {
-	Requests         int
-	PromptTokens     int
-	CompletionTokens int
-	ReasoningTokens  int
-	ByokCost         float64
-	TotalCost        float64
-	Model            string
-	Provider         string
 }
 
 type Provider struct {
@@ -276,17 +155,6 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 			snap.Raw["keys_error"] = err.Error()
 		}
 	}
-
-	snap.DailySeries = make(map[string][]core.TimePoint)
-
-	if err := p.fetchAnalytics(ctx, baseURL, apiKey, &snap); err != nil {
-		snap.Raw["analytics_error"] = err.Error()
-	}
-
-	if err := p.fetchGenerationStats(ctx, baseURL, apiKey, &snap); err != nil {
-		snap.Raw["generation_error"] = err.Error()
-	}
-	enrichDashboardRepresentations(&snap)
 
 	return snap, nil
 }

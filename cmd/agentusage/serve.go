@@ -16,7 +16,6 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/telemetry"
 	"github.com/nurulislamz/agentusage/internal/version"
 	"github.com/nurulislamz/agentusage/internal/webserve"
 	"github.com/spf13/cobra"
@@ -46,8 +45,7 @@ func newServeCommand() *cobra.Command {
 			"the terminal UI shows.",
 			"",
 			"By default the server binds to 127.0.0.1:8080 and opens your browser.",
-			"Collection prefers the telemetry daemon and falls back to a direct provider poll",
-			"(same as `agentusage export --source auto`).",
+			"Collection prefers the daemon and falls back to a direct provider poll.",
 			"",
 			"Pass --base-path /agentusage (or AGENTUSAGE_SERVE_BASE_PATH) when a reverse proxy",
 			"exposes the dashboard under a URL prefix (Tailscale Serve --set-path=/agentusage).",
@@ -80,7 +78,6 @@ func newServeCommand() *cobra.Command {
 				BasePath:       firstNonEmpty(basePath, os.Getenv(envServeBasePath), cfg.Serve.BasePath),
 				AuthToken:      firstNonEmpty(cfg.Serve.AuthToken, os.Getenv(envServeToken)),
 				Source:         sourceFlag,
-				TimeWindow:     cfg.Data.TimeWindow,
 				Theme:          cfg.Theme,
 				UsageMode:      cfg.Dashboard.UsageMode,
 				WarnThreshold:  cfg.UI.WarnThreshold,
@@ -122,7 +119,7 @@ func newServeCommand() *cobra.Command {
 }
 
 func detachServe(opts webserve.Options) error {
-	stateDir, err := telemetry.DefaultStateDir()
+	stateDir, err := config.DefaultStateDir()
 	if err != nil {
 		return err
 	}
@@ -156,7 +153,7 @@ func detachServe(opts webserve.Options) error {
 }
 
 func stopDetachedServe() error {
-	stateDir, err := telemetry.DefaultStateDir()
+	stateDir, err := config.DefaultStateDir()
 	if err != nil {
 		return err
 	}

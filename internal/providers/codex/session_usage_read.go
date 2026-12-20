@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 func (p *Provider) readLatestSession(sessionsDir string, snap *core.UsageSnapshot) error {
@@ -124,7 +124,7 @@ func (p *Provider) readLatestSession(sessionsDir string, snap *core.UsageSnapsho
 }
 
 func findLatestSessionFile(sessionsDir string) (string, error) {
-	fileInfos, err := shared.CollectFilesWithStat([]string{sessionsDir}, map[string]bool{".jsonl": true})
+	fileInfos, err := collectFilesWithStat([]string{sessionsDir}, map[string]bool{".jsonl": true})
 	if err != nil {
 		return "", fmt.Errorf("collect codex latest session files: %w", err)
 	}
@@ -199,40 +199,71 @@ func findLastTokenCount(path string) (*eventPayload, error) {
 	}
 }
 
-func (p *Provider) readDailySessionCounts(sessionsDir string, snap *core.UsageSnapshot) error {
-	dayCounts := make(map[string]int)
-
-	files, err := shared.CollectFilesByExt([]string{sessionsDir}, map[string]bool{".jsonl": true})
-	if err != nil {
-		return fmt.Errorf("collect codex daily session files: %w", err)
-	}
-	for _, path := range files {
-		rel, relErr := filepath.Rel(sessionsDir, path)
-		if relErr != nil {
+func collectFilesWithStat(roots []string, exts map[string]bool) (map[string]os.FileInfo, error) {
+	result := make(map[string]os.FileInfo)
+	for _, root := range roots {
+		root = expandHome(root)
+		if root == "" {
 			continue
 		}
-		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) >= 3 {
-			dateStr := fmt.Sprintf("%s-%s-%s", parts[0], parts[1], parts[2])
-			if _, parseErr := time.Parse("2006-01-02", dateStr); parseErr == nil {
-				dayCounts[dateStr]++
+		info, err := os.Stat(root)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
 			}
+			return nil, fmt.Errorf("stat %s: %w", root, err)
+		}
+		if info == nil {
+			continue
+		}
+		if !info.IsDir() {
+			ext := strings.ToLower(filepath.Ext(root))
+			if exts[ext] {
+				result[root] = info
+			}
+			continue
+		}
+		if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d == nil || d.IsDir() {
+				return nil
+			}
+			ext := strings.ToLower(filepath.Ext(path))
+			if !exts[ext] {
+				return nil
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if fi != nil {
+				result[path] = fi
+			}
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("walk %s: %w", root, err)
 		}
 	}
+	return result, nil
+}
 
-	if len(dayCounts) == 0 {
-		return nil
+func expandHome(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
 	}
-
-	dates := core.SortedStringKeys(dayCounts)
-
-	for _, d := range dates {
-		snap.DailySeries["sessions"] = append(snap.DailySeries["sessions"], core.TimePoint{
-			Date:  d,
-			Value: float64(dayCounts[d]),
-		})
+	if strings.HasPrefix(path, "~/") || path == "~" {
+		home, err := os.UserHomeDir()
+		if err == nil && home != "" {
+			if path == "~" {
+				return home
+			}
+			return filepath.Join(home, path[2:])
+		}
 	}
-	return nil
+	return path
 }
 
 func formatWindow(minutes int) string {

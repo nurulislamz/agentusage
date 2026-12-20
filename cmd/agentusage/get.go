@@ -103,7 +103,7 @@ func runGet(out io.Writer, id string, opts getOptions) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	snap, err := fetchAccountSnapshot(ctx, acct, cfg)
+	snap, err := fetchAccountSnapshot(ctx, acct)
 	if err != nil {
 		return fmt.Errorf("fetch usage for %s (%s): %w", acct.ID, acct.Provider, err)
 	}
@@ -248,7 +248,7 @@ var ensureDaemonClientFunc = func(ctx context.Context) (*daemon.Client, error) {
 	return daemon.EnsureRunning(ctx, socketPath, core.DebugEnabled())
 }
 
-func fetchAccountSnapshot(ctx context.Context, acct core.AccountConfig, cfg config.Config) (core.UsageSnapshot, error) {
+func fetchAccountSnapshot(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
 	client, err := ensureDaemonClientFunc(ctx)
 	if err != nil {
 		return core.UsageSnapshot{}, fmt.Errorf("daemon unavailable: %w", err)
@@ -260,12 +260,7 @@ func fetchAccountSnapshot(ctx context.Context, acct core.AccountConfig, cfg conf
 		return core.UsageSnapshot{}, ctx.Err()
 	}
 
-	tw := core.ParseTimeWindow(cfg.Data.TimeWindow)
-	req := daemon.ReadModelRequest{
-		TimeWindow: tw,
-		Refresh:    true,
-	}
-	snaps, err := client.ReadModel(ctx, req)
+	snaps, err := client.ReadModel(ctx, daemon.ReadModelRequest{Refresh: true})
 	if err != nil {
 		return core.UsageSnapshot{}, fmt.Errorf("reading usage from daemon: %w", err)
 	}

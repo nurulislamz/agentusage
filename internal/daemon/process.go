@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/mod/semver"
 
-	"github.com/nurulislamz/agentusage/internal/telemetry"
+	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/version"
 )
 
@@ -346,7 +346,7 @@ func spawnDaemonProcess(socketPath string, verbose bool) error {
 	}
 	exe = ResolveStableExecutable(exe)
 
-	stateDir, err := telemetry.DefaultStateDir()
+	stateDir, err := config.DefaultStateDir()
 	if err == nil && strings.TrimSpace(stateDir) != "" {
 		_ = os.MkdirAll(stateDir, 0o755)
 	}

@@ -26,15 +26,3 @@ func TestFindLastTokenCountDoesNotScanLargeHistoricalPrefix(t *testing.T) {
 		t.Fatalf("total_tokens = %d, want 25", got)
 	}
 }
-
-func TestSessionUsageBreakdownsCanBeDisabled(t *testing.T) {
-	t.Setenv("OPENUSAGE_CODEX_SKIP_SESSION_BREAKDOWNS", "true")
-	if codexSessionUsageBreakdownsEnabled() {
-		t.Fatal("session usage breakdowns enabled with skip flag set")
-	}
-
-	t.Setenv("OPENUSAGE_CODEX_SKIP_SESSION_BREAKDOWNS", "false")
-	if !codexSessionUsageBreakdownsEnabled() {
-		t.Fatal("session usage breakdowns disabled without skip flag")
-	}
-}

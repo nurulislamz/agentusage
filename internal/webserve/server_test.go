@@ -23,7 +23,7 @@ func testServer(t *testing.T, opts Options) *Server {
 	}
 	opts.RefreshSeconds = 30
 	opts.Version = "test"
-	opts.TimeWindow = "7d"
+	opts.Theme = "Gruvbox"
 	opts.Theme = "Gruvbox"
 	srv, err := NewServer(opts)
 	if err != nil {

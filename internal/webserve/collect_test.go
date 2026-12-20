@@ -94,7 +94,6 @@ func TestCollectorDemoDecorates(t *testing.T) {
 	c := newCollector(Options{
 		Demo:           true,
 		Version:        "v-test",
-		TimeWindow:     "7d",
 		Theme:          "Tokyo Night",
 		RefreshSeconds: 15,
 		Now:            func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
@@ -112,8 +111,8 @@ func TestCollectorDemoDecorates(t *testing.T) {
 	if env.AgentUsageVersion != "v-test" {
 		t.Errorf("version = %q", env.AgentUsageVersion)
 	}
-	if env.TimeWindow != "7d" || env.Theme != "Tokyo Night" {
-		t.Errorf("meta window/theme = %q / %q", env.TimeWindow, env.Theme)
+	if env.Theme != "Tokyo Night" {
+		t.Errorf("meta theme = %q", env.Theme)
 	}
 	if env.RefreshIntervalSeconds != 15 {
 		t.Errorf("refresh = %d", env.RefreshIntervalSeconds)
@@ -150,7 +149,6 @@ func TestProviderCatalogIncludesKnownIDs(t *testing.T) {
 
 func TestCollectorViewRuntimeMaintained(t *testing.T) {
 	c := newCollector(Options{
-		TimeWindow:     "14d",
 		RefreshSeconds: 30,
 	})
 	if c.rt == nil {

@@ -64,7 +64,7 @@ Listening on anything but localhost needs `AGENTUSAGE_SERVE_TOKEN` (or `--allow-
 
 ### Daemon
 
-The daemon polls providers and stores usage. Both dashboards read from it.
+The daemon polls providers and keeps the latest reading per account. Both dashboards read from it.
 
 ```bash
 agentusage daemon status
@@ -97,7 +97,7 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 | --- | --- |
 | `~/.config/agentusage/settings.json` | Settings ([example](configs/example_settings.json)) |
 | `~/.config/agentusage/credentials.json` | API keys and sign-ins, readable only by you |
-| `~/.local/state/agentusage/telemetry.db` | Usage history (SQLite) |
+| `~/.local/state/agentusage/snapshots.json` | Latest quota reading per account |
 | `~/.local/state/agentusage/serve.log` | Log for the detached web dashboard |
 
 | Variable | Purpose |
@@ -106,12 +106,6 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 | `AGENTUSAGE_SERVE_TOKEN` | Token for the web dashboard |
 | `AGENTUSAGE_SERVE_BASE_PATH` | Same as `--base-path` |
 | `AGENTUSAGE_OTEL_ENABLED`, `AGENTUSAGE_OTEL_ENDPOINT` | OpenTelemetry export |
-
-If usage is recorded under a provider name you haven't configured, map it in `settings.json`:
-
-```json
-{ "telemetry": { "provider_links": { "google": "gemini_cli" } } }
-```
 
 ## Development
 
@@ -124,7 +118,7 @@ make serve    # rebuild, install and restart the detached web dashboard
 ```
 
 ```text
-provider.Fetch → daemon → SQLite → read model → view.Build → terminal UI / web UI
+provider.Fetch → daemon → snapshots.json → view.Build → terminal UI / web UI
 ```
 
 | Package | Job |
@@ -133,7 +127,7 @@ provider.Fetch → daemon → SQLite → read model → view.Build → terminal 
 | `internal/core` | Shared types (`UsageSnapshot`, `UsageProvider`) |
 | `internal/providers` | One package per provider, listed in `registry.go` |
 | `internal/detect` | Finds installed tools and keys |
-| `internal/daemon`, `internal/telemetry` | Polling, storage, deduplication |
+| `internal/daemon` | Polling and latest-reading JSON store |
 | `internal/view` | Turns a snapshot into labels, percentages and badges |
 | `internal/tui`, `internal/webserve` | Draw what `internal/view` produces |
 

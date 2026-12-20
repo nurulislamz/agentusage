@@ -15,10 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
-	"github.com/nurulislamz/agentusage/internal/providers/shared"
-	"github.com/nurulislamz/agentusage/internal/telemetry"
 )
 
 const (
@@ -229,7 +228,7 @@ func resolveStatusFilePath(acct core.AccountConfig) string {
 	if p := strings.TrimSpace(acct.Path("status_file", "")); p != "" {
 		return p
 	}
-	stateDir, err := telemetry.DefaultStateDir()
+	stateDir, err := config.DefaultStateDir()
 	if err != nil || strings.TrimSpace(stateDir) == "" {
 		return ""
 	}
@@ -308,16 +307,6 @@ func projectSnapshot(snap *core.UsageSnapshot, payload quotaPayload) {
 	if snap.Message == "" {
 		snap.Message = "Antigravity quota"
 	}
-}
-
-// Deprecated: EnrichSnapshots was historically used by presentations on manual refresh.
-// Presentations now consume shared usage directly from the daemon.
-// Retained as a retired compatibility wrapper for testing.
-func (p *Provider) EnrichSnapshots(ctx context.Context, accounts []core.AccountConfig, snaps map[string]core.UsageSnapshot) {
-	if p == nil {
-		return
-	}
-	shared.EnrichSnapshotsWithFetch(ctx, providerID, p.Fetch, accounts, snaps, shared.OverlayLiveFetch)
 }
 
 func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload) {

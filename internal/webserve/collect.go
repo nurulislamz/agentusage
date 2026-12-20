@@ -37,7 +37,6 @@ type collector struct {
 
 type collectorMeta struct {
 	version        string
-	timeWindow     string
 	theme          string
 	refreshSeconds int
 	catalog        []CatalogEntry
@@ -63,9 +62,7 @@ func newCollector(opts Options) *collector {
 	if name := strings.TrimSpace(core.FirstNonEmpty(opts.Theme, cfg.Theme)); name != "" {
 		theme.SetThemeByName(name)
 	}
-	tw := core.ParseTimeWindow(cfg.Data.TimeWindow)
 	rt := daemon.NewViewRuntime(nil, daemon.ResolveSocketPath(), core.DebugEnabled())
-	rt.SetTimeWindow(tw)
 
 	c := &collector{
 		ttl:    time.Duration(refresh) * time.Second,
@@ -77,7 +74,6 @@ func newCollector(opts Options) *collector {
 		enrich: nil,
 		meta: collectorMeta{
 			version:        strings.TrimSpace(opts.Version),
-			timeWindow:     strings.TrimSpace(opts.TimeWindow),
 			theme:          strings.TrimSpace(opts.Theme),
 			refreshSeconds: refresh,
 			catalog:        providerCatalog(),
@@ -87,9 +83,6 @@ func newCollector(opts Options) *collector {
 	}
 	if c.meta.version == "" {
 		c.meta.version = strings.TrimSpace(version.Version)
-	}
-	if c.meta.timeWindow == "" {
-		c.meta.timeWindow = "30d"
 	}
 	if c.meta.theme == "" {
 		c.meta.theme = "Gruvbox"
@@ -245,7 +238,6 @@ func (c *collector) decorate(env Envelope) Envelope {
 	out.SchemaVersion = schemaVersion
 	out.GeneratedAt = c.now()
 	out.AgentUsageVersion = c.meta.version
-	out.TimeWindow = c.meta.timeWindow
 	out.Theme = c.meta.theme
 	out.RefreshIntervalSeconds = c.meta.refreshSeconds
 	out.Catalog = c.meta.catalog
@@ -265,7 +257,6 @@ func (c *collector) decorate(env Envelope) Envelope {
 	views, tokens := buildViews(c.opts, out.Snapshots)
 	out.Views = views
 	out.ThemeTokens = tokens
-	out.TimeWindowLabel = core.ParseTimeWindow(out.TimeWindow).Label()
 	if out.UsageMode == "" {
 		out.UsageMode = "remaining"
 	}

@@ -99,10 +99,6 @@ func TestViewRuntime_LifecycleAndNilSafety(t *testing.T) {
 	if st := nilRuntime.State(); st.Status != DaemonStatusUnknown {
 		t.Errorf("nil.State() = %v, want Unknown", st.Status)
 	}
-	nilRuntime.SetTimeWindow(core.TimeWindow7d)
-	if tw := nilRuntime.TimeWindow(); tw != core.TimeWindow30d {
-		t.Errorf("nil.TimeWindow() = %v, want 30d", tw)
-	}
 	nilRuntime.ResetEnsureThrottle()
 	if c := nilRuntime.EnsureClient(nil); c != nil {
 		t.Errorf("nil.EnsureClient() = %v, want nil", c)
@@ -120,11 +116,6 @@ func TestViewRuntime_LifecycleAndNilSafety(t *testing.T) {
 		t.Errorf("CurrentClient() = %v, want %v", rt.CurrentClient(), mockClient)
 	}
 
-	rt.SetTimeWindow(core.TimeWindow7d)
-	if rt.TimeWindow() != core.TimeWindow7d {
-		t.Errorf("TimeWindow() = %v, want 7d", rt.TimeWindow())
-	}
-
 	rt.ResetEnsureThrottle()
 	if rt.CurrentClient() != nil {
 		t.Error("ResetEnsureThrottle should clear client")
@@ -136,26 +127,26 @@ func TestViewRuntime_ReadWithFallback_And_Refresh(t *testing.T) {
 
 	// 1. Fallback when client fails or is nil
 	rt := NewViewRuntime(nil, "", false)
-	frame := rt.ReadWithFallback(ctx)
+	frame := rt.Read(ctx)
 	if rt.State().Status != DaemonStatusError && rt.State().Status != DaemonStatusConnecting {
 		t.Errorf("rt.State().Status = %v", rt.State().Status)
 	}
 	_ = frame
 
-	// 2. ReadWithFallbackForWindow with offline client
+	// 2. Read with offline client
 	offlineClient := &Client{
 		SocketPath: "/tmp/nonexistent_socket_test.sock",
 		http:       &http.Client{Timeout: 100 * time.Millisecond},
 	}
 	rt.SetClient(offlineClient)
-	frame2 := rt.ReadWithFallbackForWindow(ctx, core.TimeWindow30d)
+	frame2 := rt.Read(ctx)
 	if rt.State().Status != DaemonStatusError && rt.State().Status != DaemonStatusConnecting {
 		t.Errorf("rt.State().Status = %v", rt.State().Status)
 	}
 	_ = frame2
 
-	// 3. RefreshForWindow with offline client returns frame
-	frame3 := rt.RefreshForWindow(ctx, core.TimeWindow7d)
+	// 3. Refresh with offline client returns frame
+	frame3 := rt.Refresh(ctx)
 	_ = frame3
 }
 
@@ -278,10 +269,10 @@ func TestFetchReadModel_Success_And_RefreshForWindow(t *testing.T) {
 		t.Errorf("state status = %v, want Running", rt.State().Status)
 	}
 
-	// 2. RefreshForWindow with live client
-	frame := rt.RefreshForWindow(ctx, core.TimeWindow7d)
+	// 2. Refresh with live client
+	frame := rt.Refresh(ctx)
 	if len(frame.Snapshots) != 1 {
-		t.Errorf("RefreshForWindow frame = %+v", frame)
+		t.Errorf("Refresh frame = %+v", frame)
 	}
 }
 
@@ -301,14 +292,8 @@ func TestEnsureClient_Branches(t *testing.T) {
 		t.Errorf("rtEmpty status = %v, want DaemonStatusError", rtEmpty.State().Status)
 	}
 
-	// 3. TimeWindow getter/setter
+	// 3. ResetEnsureThrottle
 	rt := NewViewRuntime(nil, "/tmp/test.sock", false)
-	rt.SetTimeWindow(core.TimeWindow7d)
-	if tw := rt.TimeWindow(); tw != core.TimeWindow7d {
-		t.Errorf("TimeWindow() = %v, want 7d", tw)
-	}
-
-	// 4. ResetEnsureThrottle
 	rt.ResetEnsureThrottle()
 }
 
@@ -336,19 +321,9 @@ func TestViewRuntime_ReadForWindow_And_Wrappers(t *testing.T) {
 	rt.SetClient(mockClient)
 	ctx := context.Background()
 
-	frame1 := rt.ReadForWindow(ctx, core.TimeWindow30d)
+	frame1 := rt.Read(ctx)
 	if len(frame1.Snapshots) != 1 || frame1.Snapshots["acc1"].AccountID != "acc1" {
-		t.Fatalf("ReadForWindow failed: %+v", frame1)
-	}
-
-	frame2 := rt.ReadWithFallbackForWindow(ctx, core.TimeWindow30d)
-	if len(frame2.Snapshots) != 1 || frame2.Snapshots["acc1"].AccountID != "acc1" {
-		t.Fatalf("ReadWithFallbackForWindow failed: %+v", frame2)
-	}
-
-	frame3 := rt.ReadWithFallback(ctx)
-	if len(frame3.Snapshots) != 1 || frame3.Snapshots["acc1"].AccountID != "acc1" {
-		t.Fatalf("ReadWithFallback failed: %+v", frame3)
+		t.Fatalf("Read failed: %+v", frame1)
 	}
 }
 
@@ -364,7 +339,7 @@ func TestViewRuntime_ColdStartLoadingState(t *testing.T) {
 		t.Fatalf("initial cold start state = %v, want Connecting", st.Status)
 	}
 
-	frame := rt.ReadForWindow(context.Background(), core.TimeWindow30d)
+	frame := rt.Read(context.Background())
 	if len(frame.Snapshots) != 0 {
 		t.Fatalf("cold start snapshots = %v, want empty", frame.Snapshots)
 	}
@@ -415,7 +390,7 @@ func TestViewRuntime_DisconnectReturnsLastGoodSnapshots(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Initial successful read
-	frame := rt.ReadForWindow(ctx, core.TimeWindow30d)
+	frame := rt.Read(ctx)
 	if len(frame.Snapshots) != 1 {
 		t.Fatalf("initial read failed: %+v", frame)
 	}
@@ -427,7 +402,7 @@ func TestViewRuntime_DisconnectReturnsLastGoodSnapshots(t *testing.T) {
 	isOnline = false
 
 	// 3. Read again on disconnect -> returns last good snapshots
-	frameAfterDisconnect := rt.ReadForWindow(ctx, core.TimeWindow30d)
+	frameAfterDisconnect := rt.Read(ctx)
 	if len(frameAfterDisconnect.Snapshots) != 1 {
 		t.Fatalf("expected last-good snapshots on disconnect, got: %+v", frameAfterDisconnect)
 	}
@@ -514,7 +489,7 @@ func TestOverlappingClientRefreshes_DoNotMultiplyUpstreamFetches(t *testing.T) {
 		go func(idx int) {
 			defer upstreamFetches.Done()
 			<-startBarrier
-			frames[idx] = rts[idx].RefreshForWindow(context.Background(), core.TimeWindow30d)
+			frames[idx] = rts[idx].Refresh(context.Background())
 		}(i)
 	}
 

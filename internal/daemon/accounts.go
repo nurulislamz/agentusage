@@ -10,7 +10,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/detect"
-	"github.com/nurulislamz/agentusage/internal/telemetry"
 )
 
 func ResolveAccounts(cfg *config.Config) []core.AccountConfig {
@@ -30,10 +29,6 @@ func ResolveAccounts(cfg *config.Config) []core.AccountConfig {
 			}
 		}
 
-		// Only persist when the auto-detected set actually changed. Without
-		// this guard we'd take saveMu and rewrite settings.json on every
-		// poll cycle (~30s), even when nothing about the workstation has
-		// moved.
 		if !sameAutoDetectedAccounts(cfg.AutoDetectedAccounts, autoDetected) {
 			if err := config.SaveAutoDetected(autoDetected); err != nil {
 				log.Printf("Warning: could not persist auto-detected accounts: %v", err)
@@ -59,10 +54,6 @@ func ApplyCredentials(accounts []core.AccountConfig) []core.AccountConfig {
 	return credResult.Accounts
 }
 
-// sameAutoDetectedAccounts compares two slices of auto-detected accounts by
-// the persisted-fields subset (ID, Provider, Auth, APIKeyEnv, BaseURL, Binary,
-// ProviderPaths, Paths). Runtime-only fields (Token, RuntimeHints) are
-// ignored — they change every run for sources like Cursor's vscdb token.
 func sameAutoDetectedAccounts(a, b []core.AccountConfig) bool {
 	if len(a) != len(b) {
 		return false
@@ -87,7 +78,6 @@ func sameAutoDetectedAccounts(a, b []core.AccountConfig) bool {
 	return true
 }
 
-// samePathMap reports map-equality, treating nil and empty as equal.
 func samePathMap(a, b map[string]string) bool {
 	if len(a) != len(b) {
 		return false
@@ -109,7 +99,7 @@ func ResolveSocketPathWithError() (string, error) {
 	if value := strings.TrimSpace(os.Getenv("AGENTUSAGE_TELEMETRY_SOCKET")); value != "" {
 		return value, nil
 	}
-	return telemetry.DefaultSocketPath()
+	return config.DefaultSocketPath()
 }
 
 func FilterAccountsByDashboard(
@@ -183,25 +173,20 @@ func resolveConfigAccounts(
 }
 
 var (
-	loadAccountsAndNormFunc             = LoadAccountsAndNorm
+	loadAccountsFunc                    = LoadAccounts
 	buildReadModelRequestFromConfigFunc = BuildReadModelRequestFromConfig
 	disabledAccountsFromConfigFunc      = DisabledAccountsFromConfig
 )
 
-func LoadAccountsAndNorm() ([]core.AccountConfig, core.ModelNormalizationConfig, error) {
+func LoadAccounts() ([]core.AccountConfig, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return nil, core.DefaultModelNormalizationConfig(), err
+		return nil, err
 	}
-	accounts := resolveConfigAccounts(&cfg, ResolveAccounts)
-	return accounts, core.NormalizeModelNormalizationConfig(cfg.ModelNormalization), nil
+	return resolveConfigAccounts(&cfg, ResolveAccounts), nil
 }
 
-func BuildReadModelRequest(
-	accounts []core.AccountConfig,
-	providerLinks map[string]string,
-	timeWindow core.TimeWindow,
-) ReadModelRequest {
+func BuildReadModelRequest(accounts []core.AccountConfig) ReadModelRequest {
 	seen := make(map[string]bool, len(accounts))
 	outAccounts := make([]ReadModelAccount, 0, len(accounts))
 	for _, acct := range accounts {
@@ -216,19 +201,7 @@ func BuildReadModelRequest(
 			ProviderID: providerID,
 		})
 	}
-	links := make(map[string]string, len(providerLinks))
-	for source, target := range providerLinks {
-		source = strings.ToLower(strings.TrimSpace(source))
-		target = strings.ToLower(strings.TrimSpace(target))
-		if source != "" && target != "" {
-			links[source] = target
-		}
-	}
-	return ReadModelRequest{
-		Accounts:      outAccounts,
-		ProviderLinks: links,
-		TimeWindow:    normalizeReadModelTimeWindow(timeWindow),
-	}
+	return ReadModelRequest{Accounts: outAccounts}
 }
 
 func BuildReadModelRequestFromConfig() (ReadModelRequest, error) {
@@ -237,67 +210,7 @@ func BuildReadModelRequestFromConfig() (ReadModelRequest, error) {
 		return ReadModelRequest{}, err
 	}
 	accounts := resolveConfigAccounts(&cfg, ResolveAccounts)
-	return BuildReadModelRequest(accounts, cfg.Telemetry.ProviderLinks, core.ParseTimeWindow(cfg.Data.TimeWindow)), nil
-}
-
-func ReadModelRequestKey(req ReadModelRequest) string {
-	accounts := make([]ReadModelAccount, 0, len(req.Accounts))
-	seenAccounts := make(map[string]bool, len(req.Accounts))
-	for _, account := range req.Accounts {
-		accountID := strings.TrimSpace(account.AccountID)
-		providerID := strings.TrimSpace(account.ProviderID)
-		if accountID == "" || providerID == "" {
-			continue
-		}
-		key := accountID + "|" + providerID
-		if seenAccounts[key] {
-			continue
-		}
-		seenAccounts[key] = true
-		accounts = append(accounts, ReadModelAccount{
-			AccountID:  accountID,
-			ProviderID: providerID,
-		})
-	}
-	sort.Slice(accounts, func(i, j int) bool {
-		if accounts[i].AccountID != accounts[j].AccountID {
-			return accounts[i].AccountID < accounts[j].AccountID
-		}
-		return accounts[i].ProviderID < accounts[j].ProviderID
-	})
-
-	linkKeys := make([]string, 0, len(req.ProviderLinks))
-	for source, target := range req.ProviderLinks {
-		source = strings.ToLower(strings.TrimSpace(source))
-		target = strings.ToLower(strings.TrimSpace(target))
-		if source == "" || target == "" {
-			continue
-		}
-		linkKeys = append(linkKeys, source+"="+target)
-	}
-	linkKeys = core.SortedCompactStrings(linkKeys)
-
-	var b strings.Builder
-	b.Grow(128 + len(accounts)*32 + len(linkKeys)*24)
-	b.WriteString("accounts:")
-	for _, account := range accounts {
-		b.WriteString(account.AccountID)
-		b.WriteByte(':')
-		b.WriteString(account.ProviderID)
-		b.WriteByte(';')
-	}
-	b.WriteString("|links:")
-	for _, key := range linkKeys {
-		b.WriteString(key)
-		b.WriteByte(';')
-	}
-	b.WriteString("|window:")
-	b.WriteString(string(normalizeReadModelTimeWindow(req.TimeWindow)))
-	return b.String()
-}
-
-func normalizeReadModelTimeWindow(timeWindow core.TimeWindow) core.TimeWindow {
-	return core.ParseTimeWindow(strings.TrimSpace(string(timeWindow)))
+	return BuildReadModelRequest(accounts), nil
 }
 
 func ReadModelTemplatesFromRequest(
@@ -328,7 +241,7 @@ func ReadModelTemplatesFromRequest(
 	for _, account := range accounts {
 		out[account.AccountID] = core.UsageSnapshot{
 			ProviderID:  account.ProviderID,
-			AccountID:   account.AccountID,
+			AccountID:   account.ID(),
 			Timestamp:   now,
 			Status:      core.StatusUnknown,
 			Metrics:     map[string]core.Metric{},
@@ -336,10 +249,13 @@ func ReadModelTemplatesFromRequest(
 			Attributes:  map[string]string{},
 			Diagnostics: map[string]string{},
 			Raw:         map[string]string{},
-			DailySeries: map[string][]core.TimePoint{},
 		}
 	}
 	return out
+}
+
+func (a ReadModelAccount) ID() string {
+	return a.AccountID
 }
 
 func SnapshotsHaveUsableData(snaps map[string]core.UsageSnapshot) bool {
@@ -347,7 +263,7 @@ func SnapshotsHaveUsableData(snaps map[string]core.UsageSnapshot) bool {
 		if snap.Status != core.StatusUnknown {
 			return true
 		}
-		if len(snap.Metrics) > 0 || len(snap.Resets) > 0 || len(snap.DailySeries) > 0 || len(snap.ModelUsage) > 0 {
+		if len(snap.Metrics) > 0 || len(snap.Resets) > 0 {
 			return true
 		}
 	}

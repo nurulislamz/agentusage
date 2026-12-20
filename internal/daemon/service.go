@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nurulislamz/agentusage/internal/telemetry"
+	"github.com/nurulislamz/agentusage/internal/config"
 )
 
 const (
@@ -73,7 +73,7 @@ func (m ServiceManager) StatusHint() string {
 // so the daemon loads it itself. Calling it on every platform is safe because it
 // never overwrites an already-set variable. Missing/unreadable file is a no-op.
 func LoadServiceEnv() {
-	stateDir, err := telemetry.DefaultStateDir()
+	stateDir, err := config.DefaultStateDir()
 	if err != nil || strings.TrimSpace(stateDir) == "" {
 		return
 	}
@@ -114,7 +114,7 @@ func NewServiceManager(socketPath string) (ServiceManager, error) {
 }
 
 func NewServiceManagerWithExecutable(socketPath, exePath string) (ServiceManager, error) {
-	stateDir, err := telemetry.DefaultStateDir()
+	stateDir, err := config.DefaultStateDir()
 	if err != nil {
 		return ServiceManager{}, err
 	}
@@ -266,7 +266,6 @@ func ServiceStatus(ctx context.Context, socketPath string, details bool) error {
 	} else {
 		fmt.Printf("  Daemon version: %s\n", strings.TrimSpace(health.DaemonVersion))
 		fmt.Printf("  API version: %s (compatible: %s)\n", strings.TrimSpace(health.APIVersion), yesNo(HealthAPICompatible(health)))
-		fmt.Printf("  Integration version: %s\n", strings.TrimSpace(health.IntegrationVersion))
 		fmt.Printf("  Provider registry: %s (compatible: %s)\n", strings.TrimSpace(health.ProviderRegistry), yesNo(HealthProviderRegistryCompatible(health)))
 		fmt.Printf("  Overall compatibility: %s\n", yesNo(HealthCurrent(health)))
 		if details {
