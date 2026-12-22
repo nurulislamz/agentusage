@@ -152,6 +152,7 @@ func TestFetch_UsageAPI(t *testing.T) {
 	writeJSON(t, filepath.Join(tmpDir, "google_accounts.json"), accounts)
 
 	ctx := context.Background()
+	stubOAuthClient(t)
 
 	accessToken, err := refreshAccessTokenWithEndpoint(ctx, creds.RefreshToken, server.URL+"/token", nil)
 	if err != nil {

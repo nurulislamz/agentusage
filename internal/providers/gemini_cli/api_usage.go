@@ -79,12 +79,16 @@ func refreshAccessToken(ctx context.Context, refreshToken string, client *http.C
 }
 
 func refreshAccessTokenWithEndpoint(ctx context.Context, refreshToken, endpoint string, client *http.Client) (string, error) {
+	oauth, err := loadOAuthClient()
+	if err != nil {
+		return "", err
+	}
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
 	data := url.Values{
-		"client_id":     {oauthClientID},
-		"client_secret": {oauthClientSecret},
+		"client_id":     {oauth.id},
+		"client_secret": {oauth.secret},
 		"refresh_token": {refreshToken},
 		"grant_type":    {"refresh_token"},
 	}
