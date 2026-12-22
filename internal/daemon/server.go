@@ -18,7 +18,6 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/observability"
 	"github.com/nurulislamz/agentusage/internal/providers"
 )
 
@@ -79,7 +78,6 @@ func RunServer(cfg Config) error {
 
 	<-ctx.Done()
 	svc.infof("daemon_stop", "reason=signal")
-	_ = observability.Flush(context.Background())
 	return nil
 }
 
@@ -148,10 +146,6 @@ func startService(ctx context.Context, cfg Config) (*Service, error) {
 }
 
 func (s *Service) Close() error {
-	if s == nil {
-		return nil
-	}
-	_ = observability.Flush(context.Background())
 	return nil
 }
 

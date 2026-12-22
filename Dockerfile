@@ -2,17 +2,13 @@
 #
 # Dockerfile — multi-stage image for the unified agentusage binary.
 #
-# Scope: bundles the unified `agentusage` CLI binary. Can be run in headless
-# hub mode (`agentusage hub --headless`), web dashboard mode (`agentusage serve`),
-# telemetry daemon mode (`agentusage telemetry daemon run`), or export modes in a container.
+# Scope: bundles the unified `agentusage` CLI binary. The default container
+# command serves the web dashboard.
 #
-# CGO is enabled for mattn/go-sqlite3 (used by telemetry storage & Cursor provider).
-
 # ── builder ──────────────────────────────────────────────────────────────────
 FROM golang:1.25-alpine3.21 AS builder
 
-# CGO is required for mattn/go-sqlite3.
-RUN apk add --no-cache gcc musl-dev git
+RUN apk add --no-cache git
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -24,12 +20,12 @@ ARG VERSION=dev
 ARG COMMIT_HASH=unknown
 ARG BUILD_DATE=unknown
 
-RUN CGO_ENABLED=1 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=linux go build \
     -ldflags "-s -w \
       -X 'github.com/nurulislamz/agentusage/internal/version.Version=${VERSION}' \
       -X 'github.com/nurulislamz/agentusage/internal/version.CommitHash=${COMMIT_HASH}' \
       -X 'github.com/nurulislamz/agentusage/internal/version.BuildDate=${BUILD_DATE}'" \
-    -o /agentusage ./cmd/agentusage
+    -o /agentusage .
 
 # ── runtime ───────────────────────────────────────────────────────────────────
 FROM alpine:3.21
@@ -67,12 +63,11 @@ ENV HOME=/home/agentusage
 USER 1000:1000
 WORKDIR /home/agentusage
 
-# 9190 for hub server, 8080 for web serve dashboard
-EXPOSE 9190 8080
+# 8080 for the web serve dashboard
+EXPOSE 8080
 
-# HEALTHCHECK verifies either the hub health endpoint (:9190/healthz) or the web dashboard health endpoint (:8080/healthz)
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --quiet --tries=1 --spider http://127.0.0.1:9190/healthz || wget --quiet --tries=1 --spider http://127.0.0.1:8080/healthz || exit 1
+    CMD wget --quiet --tries=1 --spider http://127.0.0.1:8080/healthz || exit 1
 
 ENTRYPOINT ["agentusage"]
-CMD ["hub", "--headless"]
+CMD ["serve", "--listen", ":8080", "--no-open"]

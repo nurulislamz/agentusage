@@ -5,9 +5,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
 )
+
+// LocalAuthInfo is leftover metadata from a Cursor login. Live plan fetches
+// fill email and membership from the dashboard API when this is empty.
+type LocalAuthInfo struct {
+	AccessToken    string
+	Email          string
+	MembershipType string
+	ExpiresAt      time.Time
+}
 
 type authJSONFile struct {
 	AccessToken  string `json:"accessToken"`
@@ -28,20 +38,6 @@ func resolveCursorAccessToken(acct core.AccountConfig) (string, LocalAuthInfo) {
 			}
 		}
 	}
-	if token != "" {
-		return token, auth
-	}
-
-	dbPath := strings.TrimSpace(acct.Path("state_db", ""))
-	if dbPath == "" && acct.Path("auth_file", "") == "" && acct.Path("config_dir", "") == "" {
-		dbPath = DefaultStateDBPath()
-	}
-	if dbPath != "" && fileExists(dbPath) {
-		if info, err := ExtractLocalAuth(dbPath); err == nil {
-			auth = info
-			token = strings.TrimSpace(info.AccessToken)
-		}
-	}
 	return token, auth
 }
 
@@ -53,6 +49,11 @@ func authFileCandidates(acct core.AccountConfig) []string {
 	configDir := strings.TrimSpace(acct.Path("config_dir", ""))
 	if configDir != "" {
 		out = append(out, filepath.Join(filepath.Dir(configDir), ".config", "cursor", "auth.json"))
+	}
+	if len(out) == 0 {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			out = append(out, filepath.Join(home, ".config", "cursor", "auth.json"))
+		}
 	}
 	return out
 }

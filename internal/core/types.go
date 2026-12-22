@@ -3,8 +3,6 @@ package core
 import (
 	"maps"
 	"time"
-
-	"github.com/samber/lo"
 )
 
 type Status string
@@ -78,9 +76,20 @@ func NewAuthSnapshot(providerID, accountID, message string) UsageSnapshot {
 }
 
 func MergeAccounts(manual, autoDetected []AccountConfig) []AccountConfig {
-	return lo.UniqBy(append(manual, autoDetected...), func(acct AccountConfig) string {
-		return acct.ID
-	})
+	combined := append(manual, autoDetected...)
+	if len(combined) == 0 {
+		return combined
+	}
+	seen := make(map[string]struct{}, len(combined))
+	out := make([]AccountConfig, 0, len(combined))
+	for _, acct := range combined {
+		if _, ok := seen[acct.ID]; ok {
+			continue
+		}
+		seen[acct.ID] = struct{}{}
+		out = append(out, acct)
+	}
+	return out
 }
 
 func (s *UsageSnapshot) EnsureMaps() {

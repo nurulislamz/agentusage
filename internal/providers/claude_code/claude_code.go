@@ -188,8 +188,7 @@ func needsAgentLogin(reason string) bool {
 // usageAuthSource is one way of authenticating against the usage API.
 // prepare resolves credentials and, on success, returns the URL to call and
 // a closure that applies auth headers to the request; it errs without
-// making a request if the credential it needs (cookies, an OAuth token)
-// isn't available.
+// making a request if the OAuth token isn't available.
 type usageAuthSource struct {
 	name    string
 	prepare func() (url string, setAuth func(*http.Request), err error)
@@ -200,9 +199,8 @@ type usageAuthSource struct {
 
 // usageAuthSources lists the auth sources in priority order: agentusage's own
 // Claude sign-in first (it renews itself), then the Claude Code CLI's OAuth
-// token, then cookie/org as fallback when OAuth credentials are unavailable or
-// rejected.
-func (p *Provider) usageAuthSources(ctx context.Context, orgUUID string) []usageAuthSource {
+// token.
+func (p *Provider) usageAuthSources(ctx context.Context) []usageAuthSource {
 	return []usageAuthSource{
 		{
 			name: "agent-oauth",
@@ -244,34 +242,6 @@ func (p *Provider) usageAuthSources(ctx context.Context, orgUUID string) []usage
 				return nil, errors.New("no claude CLI refresh helper")
 			},
 		},
-		{
-			name: "cookie",
-			prepare: func() (string, func(*http.Request), error) {
-				cookies, err := getClaudeSessionCookies()
-				if err != nil {
-					return "", nil, err
-				}
-				url := fmt.Sprintf("https://claude.ai/api/organizations/%s/usage", orgUUID)
-				return url, cookieAuthHeaders(cookies), nil
-			},
-		},
-	}
-}
-
-// cookieAuthHeaders builds the auth closure for the cookie/org usage source:
-// the desktop app's session cookies plus the browser-shaped headers the
-// claude.ai endpoint expects. Kept separate from getClaudeSessionCookies so
-// the header scheme can be tested without macOS keychain/cookie access.
-func cookieAuthHeaders(cookies map[string]string) func(*http.Request) {
-	return func(req *http.Request) {
-		var cookieParts []string
-		for name, value := range cookies {
-			cookieParts = append(cookieParts, fmt.Sprintf("%s=%s", name, value))
-		}
-		req.Header.Set("Cookie", strings.Join(cookieParts, "; "))
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-		req.Header.Set("Referer", "https://claude.ai/settings/usage")
-		req.Header.Set("anthropic-client-platform", "web_claude_ai")
 	}
 }
 
@@ -287,7 +257,7 @@ func oauthAuthHeaders(token string) func(*http.Request) {
 }
 
 // isFatalOAuthError returns true if the OAuth failure is a network error or
-// rate limit (429), in which case probing fallback cookie auth is disallowed.
+// rate limit (429), in which case trying another auth source is skipped.
 func isFatalOAuthError(err error) bool {
 	if err == nil {
 		return false
@@ -306,7 +276,7 @@ func isFatalOAuthError(err error) bool {
 // pinned source stops working, the pin is cleared so the next call re-scans
 // all sources from scratch.
 func (p *Provider) readUsageAPI(ctx context.Context, orgUUID string, snap *core.UsageSnapshot) error {
-	sources := p.usageAuthSources(ctx, orgUUID)
+	sources := p.usageAuthSources(ctx)
 
 	if pinned := p.getLastUsageAuthSource(); pinned != "" {
 		reason := fmt.Sprintf("%s auth source (previously successful) failed", pinned)
@@ -333,7 +303,6 @@ func (p *Provider) readUsageAPI(ctx context.Context, orgUUID string, snap *core.
 			return nil
 		}
 		errs = append(errs, fmt.Sprintf("%s: %v", src.name, err))
-		// If OAuth fails with a rate limit (429) or network failure, do not fallback to cookies
 		if (src.name == "oauth" || src.name == "agent-oauth") && isFatalOAuthError(err) {
 			break
 		}

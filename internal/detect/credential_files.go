@@ -6,8 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-
-	"gopkg.in/yaml.v3"
+	"strings"
 
 	"github.com/nurulislamz/agentusage/internal/core"
 )
@@ -91,21 +90,52 @@ func probeGHHostsFile(result *Result) {
 	}
 	// hosts.yml is keyed by hostname; we only care about github.com having
 	// an oauth_token. Top-level structure is `<host>: { oauth_token: ..., user: ... }`.
-	var hosts map[string]struct {
-		OAuthToken string `yaml:"oauth_token"`
-	}
-	if err := yaml.Unmarshal(data, &hosts); err != nil {
-		log.Printf("[detect] gh hosts.yml parse error: %v", err)
-		return
-	}
-	github, ok := hosts["github.com"]
-	if !ok || github.OAuthToken == "" {
+	token := githubOAuthTokenFromHostsYML(data)
+	if token == "" {
 		return
 	}
 
 	source := "file:" + path
 	annotateOrCreateAccount(result, "copilot", "copilot", "cli", source, "")
-	log.Printf("[detect] gh hosts.yml github.com oauth_token present (%s)", MaskKey(github.OAuthToken))
+	log.Printf("[detect] gh hosts.yml github.com oauth_token present (%s)", MaskKey(token))
+}
+
+func githubOAuthTokenFromHostsYML(data []byte) string {
+	inGitHub := false
+	for _, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimRight(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indented := line[0] == ' ' || line[0] == '\t'
+		if !indented {
+			host, _, ok := strings.Cut(trimmed, ":")
+			inGitHub = ok && strings.EqualFold(strings.TrimSpace(host), "github.com")
+			continue
+		}
+		if !inGitHub {
+			continue
+		}
+		key, value, ok := strings.Cut(trimmed, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "oauth_token") {
+			continue
+		}
+		return unquoteYAMLScalar(strings.TrimSpace(value))
+	}
+	return ""
+}
+
+func unquoteYAMLScalar(value string) string {
+	if len(value) >= 2 {
+		if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
+			return value[1 : len(value)-1]
+		}
+	}
+	if i := strings.Index(value, " #"); i >= 0 {
+		return strings.TrimSpace(value[:i])
+	}
+	return value
 }
 
 // probeGcloudADCFile surfaces presence of Application Default Credentials

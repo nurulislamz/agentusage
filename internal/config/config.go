@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/samber/lo"
 )
 
 type UIConfig struct {
@@ -79,14 +78,6 @@ type ServeConfig struct {
 	AuthToken string `json:"-"`
 }
 
-type ObservabilityConfig struct {
-	Enabled     bool              `json:"enabled"`
-	Endpoint    string            `json:"endpoint,omitempty"`
-	Insecure    bool              `json:"insecure,omitempty"`
-	ServiceName string            `json:"service_name,omitempty"`
-	Headers     map[string]string `json:"headers,omitempty"`
-}
-
 type Config struct {
 	UI                   UIConfig             `json:"ui"`
 	Theme                string               `json:"theme"`
@@ -95,7 +86,6 @@ type Config struct {
 	Accounts             []core.AccountConfig `json:"accounts"`
 	AutoDetectedAccounts []core.AccountConfig `json:"auto_detected_accounts"`
 	Serve                ServeConfig          `json:"serve,omitempty"`
-	Observability        ObservabilityConfig  `json:"observability,omitempty"`
 }
 
 func DefaultConfig() Config {
@@ -180,7 +170,6 @@ func loadFrom(path string) (Config, bool, error) {
 	cfg.AutoDetectedAccounts = normalizeAccounts(cfg.AutoDetectedAccounts)
 	cfg.Dashboard.Providers = normalizeDashboardProviders(cfg.Dashboard.Providers)
 	cfg.Dashboard.UsageMode = normalizeDashboardUsageMode(cfg.Dashboard.UsageMode)
-	cfg.Observability = normalizeObservabilityConfig(cfg.Observability)
 
 	return cfg, salvaged, nil
 }
@@ -270,8 +259,13 @@ func normalizeAccounts(in []core.AccountConfig) []core.AccountConfig {
 	if len(in) == 0 {
 		return nil
 	}
-	normalized := lo.Map(in, func(acct core.AccountConfig, _ int) core.AccountConfig {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]core.AccountConfig, 0, len(in))
+	for _, acct := range in {
 		acct.ID = normalizeAccountID(acct.ID)
+		if acct.ID == "" {
+			continue
+		}
 		if len(acct.ProviderPaths) == 0 && len(acct.Paths) > 0 {
 			acct.ProviderPaths = make(map[string]string, len(acct.Paths))
 			for key, value := range acct.Paths {
@@ -284,25 +278,43 @@ func normalizeAccounts(in []core.AccountConfig) []core.AccountConfig {
 			}
 		}
 		acct.Paths = nil
-		return acct
-	})
-	filtered := lo.Filter(normalized, func(acct core.AccountConfig, _ int) bool { return acct.ID != "" })
-	return lo.UniqBy(filtered, func(acct core.AccountConfig) string { return acct.ID })
+		if _, ok := seen[acct.ID]; ok {
+			continue
+		}
+		seen[acct.ID] = struct{}{}
+		out = append(out, acct)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func normalizeDashboardProviders(in []DashboardProviderConfig) []DashboardProviderConfig {
 	if len(in) == 0 {
 		return nil
 	}
-	normalized := lo.Map(in, func(entry DashboardProviderConfig, _ int) DashboardProviderConfig {
-		return DashboardProviderConfig{
-			AccountID: normalizeAccountID(entry.AccountID),
+	seen := make(map[string]struct{}, len(in))
+	out := make([]DashboardProviderConfig, 0, len(in))
+	for _, entry := range in {
+		accountID := normalizeAccountID(entry.AccountID)
+		if accountID == "" {
+			continue
+		}
+		if _, ok := seen[accountID]; ok {
+			continue
+		}
+		seen[accountID] = struct{}{}
+		out = append(out, DashboardProviderConfig{
+			AccountID: accountID,
 			Enabled:   entry.Enabled,
 			HideCosts: entry.HideCosts,
-		}
-	})
-	filtered := lo.Filter(normalized, func(entry DashboardProviderConfig, _ int) bool { return entry.AccountID != "" })
-	return lo.UniqBy(filtered, func(entry DashboardProviderConfig) string { return entry.AccountID })
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func normalizeDashboardUsageMode(mode string) string {
@@ -521,35 +533,4 @@ func SaveAccountTo(path string, acct core.AccountConfig) error {
 			})
 		}
 	})
-}
-
-func normalizeObservabilityConfig(in ObservabilityConfig) ObservabilityConfig {
-	if v := os.Getenv("AGENTUSAGE_OTEL_ENABLED"); v != "" {
-		in.Enabled = parseBoolEnv(v)
-	}
-	if ep := os.Getenv("AGENTUSAGE_OTEL_ENDPOINT"); ep != "" {
-		in.Endpoint = ep
-	} else if in.Endpoint == "" {
-		if ep := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"); ep != "" {
-			in.Endpoint = ep
-		}
-	}
-	if v := os.Getenv("AGENTUSAGE_OTEL_INSECURE"); v != "" {
-		in.Insecure = parseBoolEnv(v)
-	} else if v := os.Getenv("OTEL_EXPORTER_OTLP_INSECURE"); v != "" && os.Getenv("AGENTUSAGE_OTEL_INSECURE") == "" {
-		in.Insecure = parseBoolEnv(v)
-	}
-	if sn := os.Getenv("AGENTUSAGE_OTEL_SERVICE_NAME"); sn != "" {
-		in.ServiceName = sn
-	} else if in.ServiceName == "" {
-		if sn := os.Getenv("OTEL_SERVICE_NAME"); sn != "" {
-			in.ServiceName = sn
-		}
-	}
-	return in
-}
-
-func parseBoolEnv(val string) bool {
-	v := strings.ToLower(strings.TrimSpace(val))
-	return v == "1" || v == "true" || v == "yes" || v == "on"
 }

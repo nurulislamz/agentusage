@@ -200,6 +200,7 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	}
 
 	projectSnapshot(&snap, payload)
+	applyWeeklyResetMemory(&snap, weeklyResetCachePath(acct.ID), time.Now().UTC())
 	snap.Raw["quota_api"] = fmt.Sprintf("ok (%d buckets)", len(payload.Quota))
 	snap.Raw["quota_source"] = "retrieveUserQuotaSummary"
 	if len(gemini) > 0 {

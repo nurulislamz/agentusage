@@ -176,45 +176,8 @@ func TestFetchUsageAPIWithAuth_NonOKStatus(t *testing.T) {
 	}
 }
 
-// TestCookieAuthHeaders verifies the cookie/org source's scheme: session
-// cookies plus browser-shaped headers, and specifically that it never sets
-// the OAuth scheme's Authorization header — the two auth schemes must stay
-// distinct since fetchUsageAPIWithAuth applies exactly one of them per call.
-func TestCookieAuthHeaders(t *testing.T) {
-	cookies := map[string]string{
-		"sessionKey":    "sess-abc",
-		"lastActiveOrg": "org-123",
-	}
-	req := httptest.NewRequest(http.MethodGet, "https://claude.ai/api/organizations/org-123/usage", nil)
-	cookieAuthHeaders(cookies)(req)
-
-	cookieHeader := req.Header.Get("Cookie")
-	for name, value := range cookies {
-		want := name + "=" + value
-		if !strings.Contains(cookieHeader, want) {
-			t.Errorf("Cookie header %q missing %q", cookieHeader, want)
-		}
-	}
-	if got := req.Header.Get("Referer"); got != "https://claude.ai/settings/usage" {
-		t.Errorf("Referer = %q, want %q", got, "https://claude.ai/settings/usage")
-	}
-	if got := req.Header.Get("anthropic-client-platform"); got != "web_claude_ai" {
-		t.Errorf("anthropic-client-platform = %q, want %q", got, "web_claude_ai")
-	}
-	if req.Header.Get("User-Agent") == "" {
-		t.Error("User-Agent not set")
-	}
-	if got := req.Header.Get("Authorization"); got != "" {
-		t.Errorf("Authorization header should not be set on the cookie scheme, got %q", got)
-	}
-	if got := req.Header.Get("anthropic-beta"); got != "" {
-		t.Errorf("anthropic-beta header should not be set on the cookie scheme, got %q", got)
-	}
-}
-
 // TestOAuthAuthHeaders verifies the OAuth source's scheme: a bearer token
-// plus the oauth-beta header, and that it never sets the cookie scheme's
-// Cookie/Referer/platform headers.
+// plus the oauth-beta header.
 func TestOAuthAuthHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "https://api.anthropic.com/api/oauth/usage", nil)
 	oauthAuthHeaders("tok-xyz")(req)
@@ -238,11 +201,11 @@ func TestOAuthAuthHeaders(t *testing.T) {
 
 // TestUsageAuthSources_NamesAndOrder pins down the fixture list itself:
 // agentusage's own sign-in is tried first, then the Claude Code CLI's oauth
-// token, then cookie, matching the OAuth-first priority.
+// token.
 func TestUsageAuthSources_NamesAndOrder(t *testing.T) {
 	p := &Provider{}
-	sources := p.usageAuthSources(context.Background(), "org-uuid")
-	want := []string{"agent-oauth", "oauth", "cookie"}
+	sources := p.usageAuthSources(context.Background())
+	want := []string{"agent-oauth", "oauth"}
 	if len(sources) != len(want) {
 		t.Fatalf("len(sources) = %d, want %d", len(sources), len(want))
 	}
@@ -261,7 +224,7 @@ func TestUsageAuthSources_OAuthPrepare_UsesOAuthSchemeAndURL(t *testing.T) {
 	writeCredentials(t, `{"claudeAiOauth":{"accessToken":"tok-fixture","expiresAt":`+futureMs+`}}`)
 
 	p := &Provider{}
-	sources := p.usageAuthSources(context.Background(), "org-uuid")
+	sources := p.usageAuthSources(context.Background())
 	src, ok := findUsageAuthSource(sources, "oauth")
 	if !ok {
 		t.Fatal(`findUsageAuthSource(sources, "oauth") = false`)
@@ -289,13 +252,10 @@ func TestUsageAuthSources_OAuthPrepare_UsesOAuthSchemeAndURL(t *testing.T) {
 // to resume the previously successful source.
 func TestFindUsageAuthSource(t *testing.T) {
 	p := &Provider{}
-	sources := p.usageAuthSources(context.Background(), "org-uuid")
+	sources := p.usageAuthSources(context.Background())
 
 	if _, ok := findUsageAuthSource(sources, "oauth"); !ok {
 		t.Error(`findUsageAuthSource(sources, "oauth") = false, want true`)
-	}
-	if _, ok := findUsageAuthSource(sources, "cookie"); !ok {
-		t.Error(`findUsageAuthSource(sources, "cookie") = false, want true`)
 	}
 	if _, ok := findUsageAuthSource(sources, "does-not-exist"); ok {
 		t.Error(`findUsageAuthSource(sources, "does-not-exist") = true, want false`)
@@ -307,9 +267,8 @@ func TestFindUsageAuthSource(t *testing.T) {
 // to it; when the pinned source stops working, the pin clears and the call
 // falls back to the last cached usage rather than erroring.
 //
-// Cookie extraction always fails on this (non-macOS) test runner, so oauth
-// is the only source that can succeed here; that's enough to exercise pin
-// set/reuse/clear without needing to fake a working cookie source too.
+// oauth is the source that can succeed here; that's enough to exercise pin
+// set/reuse/clear.
 func TestReadUsageAPI_PinsSuccessfulAuthSource(t *testing.T) {
 	var oauthCalls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -382,9 +341,8 @@ func TestReadUsageAPI_FallbackOnMissingOAuth(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when both sources fail")
 	}
-	// Missing OAuth should allow probing cookie source, so error mentions both oauth and cookie
-	if !strings.Contains(err.Error(), "oauth:") || !strings.Contains(err.Error(), "cookie:") {
-		t.Fatalf("expected both oauth and cookie in error, got %v", err)
+	if !strings.Contains(err.Error(), "oauth:") {
+		t.Fatalf("expected oauth in error, got %v", err)
 	}
 }
 
@@ -406,15 +364,14 @@ func TestReadUsageAPI_FallbackOnRejectedOAuth(t *testing.T) {
 	snap := core.NewUsageSnapshot("claude_code", "acct")
 	err := p.readUsageAPI(context.Background(), "org-uuid", &snap)
 	if err == nil {
-		t.Fatal("expected error when rejected OAuth and failed cookie")
+		t.Fatal("expected error when rejected OAuth")
 	}
-	// 401 rejected OAuth should allow probing cookie source
-	if !strings.Contains(err.Error(), "oauth: API returned 401") || !strings.Contains(err.Error(), "cookie:") {
-		t.Fatalf("expected both 401 oauth and cookie attempt in error, got %v", err)
+	if !strings.Contains(err.Error(), "oauth: API returned 401") {
+		t.Fatalf("expected 401 oauth in error, got %v", err)
 	}
 }
 
-func TestReadUsageAPI_NoCookieFallbackOn429(t *testing.T) {
+func TestReadUsageAPI_StopsOn429(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":"rate_limited"}`))
@@ -434,16 +391,12 @@ func TestReadUsageAPI_NoCookieFallbackOn429(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on 429")
 	}
-	// Rate limit 429 MUST NOT fallback to cookie source
 	if !strings.Contains(err.Error(), "oauth: API returned 429") {
 		t.Fatalf("expected 429 in error, got %v", err)
 	}
-	if strings.Contains(err.Error(), "cookie:") {
-		t.Fatalf("did not expect cookie fallback on 429 rate limit, got %v", err)
-	}
 }
 
-func TestReadUsageAPI_NoCookieFallbackOnNetworkError(t *testing.T) {
+func TestReadUsageAPI_StopsOnNetworkError(t *testing.T) {
 	// Point oauthUsageURL at closed server to trigger connection error
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
 	srv.Close()
@@ -461,8 +414,7 @@ func TestReadUsageAPI_NoCookieFallbackOnNetworkError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on network failure")
 	}
-	// Network error MUST NOT fallback to cookie source
-	if strings.Contains(err.Error(), "cookie:") {
-		t.Fatalf("did not expect cookie fallback on network error, got %v", err)
+	if err.Error() == "" {
+		t.Fatal("expected a network error")
 	}
 }

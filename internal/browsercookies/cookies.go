@@ -245,10 +245,6 @@ func (r *kookyReader) ReadCookie(ctx context.Context, domain, name, browser stri
 		}
 	}
 
-	if wslCookie, err := r.readCookieWSL(ctx, domain, name, browser); err == nil && wslCookie.Value != "" {
-		return wslCookie, nil
-	}
-
 	return Cookie{}, ErrNoCookieFound
 }
 

@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/mod/semver"
-
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/version"
 )
@@ -192,14 +190,7 @@ func HealthProviderRegistryCompatible(health HealthResponse) bool {
 }
 
 func IsReleaseSemver(value string) bool {
-	v := strings.TrimSpace(value)
-	if !semver.IsValid(v) {
-		return false
-	}
-	if semver.Prerelease(v) != "" || semver.Build(v) != "" {
-		return false
-	}
-	return v == semver.Canonical(v)
+	return version.IsRelease(value)
 }
 
 func WaitForHealth(ctx context.Context, client *Client, timeout time.Duration) error {

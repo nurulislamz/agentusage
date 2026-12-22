@@ -14,7 +14,6 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/samber/lo"
 )
 
 type DetectedTool struct {
@@ -29,7 +28,7 @@ type Result struct {
 	Accounts []core.AccountConfig
 
 	// accountIDs is an internal index used by addAccount to avoid the
-	// quadratic lo.ContainsBy scan over Accounts. Always in sync with the
+	// quadratic scan over Accounts. Always in sync with the
 	// IDs in Accounts. Not exported; not part of the wire format.
 	accountIDs map[string]struct{} `json:"-"`
 }
@@ -38,7 +37,7 @@ func AutoDetect() Result {
 	var result Result
 
 	// Phase 1: tool-binding detectors. These may populate Token directly
-	// from local stores (Cursor state.vscdb, Codex auth.json, Z.AI YAML)
+	// from local stores (Cursor auth.json, Codex auth.json, Z.AI YAML)
 	// and register a per-tool account ID that subsequent detectors won't
 	// duplicate.
 	detectCursor(&result)
@@ -131,7 +130,23 @@ func candidateBinaryDirs() []string {
 
 		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin")
 	}
-	return lo.Uniq(dirs)
+	return uniqStrings(dirs)
+}
+
+func uniqStrings(values []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
 }
 
 func isExecutableFile(path string) bool {

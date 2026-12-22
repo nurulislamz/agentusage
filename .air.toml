@@ -5,9 +5,9 @@ tmp_dir = "tmp"
 [build]
   args_bin = []
   bin = "./tmp/agentusage"
-  cmd = "go build -o ./tmp/agentusage ./cmd/agentusage"
+  cmd = "go build -o ./tmp/agentusage ."
   delay = 500
-  exclude_dir = ["bin", "tmp", "vendor", ".git", ".venv-font"]
+  exclude_dir = ["bin", "tmp", "vendor", ".git"]
   exclude_file = []
   exclude_regex = ["_test\\.go$"]
   exclude_unchanged = false

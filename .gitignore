@@ -31,7 +31,6 @@ Thumbs.db
 *.har
 *.prof
 .aider/
-.venv-font/
 .claude/worktrees/
 .claude/scheduled_tasks.lock
 .tmp/
@@ -39,7 +38,6 @@ tmp/
 build-errors.log
 .continuerules
 .windsurfrules
-/cursor-probe
 /demo
 /tmp_*
 .playwright-mcp/
@@ -55,7 +53,6 @@ pplx-cookies.txt
 drafts/
 scratch/
 
-# Python bytecode (font scripts)
-scripts/__pycache__/
+# Python bytecode
 __pycache__/
 .commandcode/

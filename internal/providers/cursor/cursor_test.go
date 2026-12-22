@@ -295,7 +295,6 @@ func TestFetchLivePlanFillsAutoAndAPI(t *testing.T) {
 		BaseURL:  ts.URL,
 		ProviderPaths: map[string]string{
 			"status_file": path,
-			"state_db":    filepath.Join(t.TempDir(), "missing.vscdb"),
 		},
 	})
 	if err != nil {
@@ -341,7 +340,6 @@ func TestFetchLivePlan_ReadsNestedPlanInfo(t *testing.T) {
 		BaseURL:  ts.URL,
 		ProviderPaths: map[string]string{
 			"status_file": filepath.Join(t.TempDir(), "missing.json"),
-			"state_db":    filepath.Join(t.TempDir(), "missing.vscdb"),
 		},
 	})
 	if err != nil {
@@ -355,7 +353,7 @@ func TestFetchLivePlan_ReadsNestedPlanInfo(t *testing.T) {
 	}
 }
 
-func TestFetchLivePlan_UsesBoxAuthJSONNotHostStateDB(t *testing.T) {
+func TestFetchLivePlan_UsesBoxAuthJSON(t *testing.T) {
 	var gotAuth string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -399,7 +397,6 @@ func TestFetchLivePlan_UsesBoxAuthJSONNotHostStateDB(t *testing.T) {
 		ProviderPaths: map[string]string{
 			"config_dir":  configDir,
 			"status_file": filepath.Join(home, "cursor-physics-status.json"),
-			"state_db":    filepath.Join(home, "missing.vscdb"),
 		},
 	})
 	if err != nil {
@@ -455,7 +452,6 @@ func TestFetchLivePlan_MonthlyHitWhenAutoOrAPIIs100(t *testing.T) {
 		BaseURL: ts.URL,
 		ProviderPaths: map[string]string{
 			"status_file": path,
-			"state_db":    filepath.Join(t.TempDir(), "missing.vscdb"),
 		},
 	})
 	if err != nil {

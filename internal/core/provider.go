@@ -36,7 +36,7 @@ type AccountConfig struct {
 
 	// ProviderPaths holds named provider-specific paths/URLs that are not part
 	// of the shared account contract. Keys are provider-defined (for example
-	// "tracking_db", "state_db", "stats_cache", "account_config").
+	// "tracking_db", "stats_cache", "account_config").
 	ProviderPaths map[string]string `json:"provider_paths,omitempty"`
 
 	// Paths is a legacy persisted alias for provider-specific paths. New code

@@ -16,8 +16,7 @@ builds:
     goarch:
       - amd64
     env:
-      - CGO_ENABLED=1
-      - CC=gcc
+      - CGO_ENABLED=0
     ldflags:
       - -s -w
       - -X 'github.com/nurulislamz/agentusage/internal/version.Version={{.Version}}'
@@ -33,8 +32,7 @@ builds:
     goarch:
       - arm64
     env:
-      - CGO_ENABLED=1
-      - CC=aarch64-linux-gnu-gcc
+      - CGO_ENABLED=0
     ldflags:
       - -s -w
       - -X 'github.com/nurulislamz/agentusage/internal/version.Version={{.Version}}'
@@ -50,8 +48,7 @@ builds:
     goarch:
       - amd64
     env:
-      - CGO_ENABLED=1
-      - CC=x86_64-w64-mingw32-gcc
+      - CGO_ENABLED=0
     ldflags:
       - -s -w
       - -X 'github.com/nurulislamz/agentusage/internal/version.Version={{.Version}}'
@@ -59,10 +56,7 @@ builds:
       - -X 'github.com/nurulislamz/agentusage/internal/version.BuildDate={{.Date}}'
 
   # --- macOS (built natively on macOS runner for both archs) ---
-  # Note: macOS builds are handled separately in the release-macos job
-  # because CGO cross-compilation to macOS from Linux is not straightforward.
-  # If you only need Linux/Windows, this config is sufficient.
-  # For macOS, see the separate release-macos job in release.yaml.
+  # macOS builds are handled separately in the release-macos job.
 
 archives:
   - id: default

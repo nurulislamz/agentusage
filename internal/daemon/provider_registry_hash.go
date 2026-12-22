@@ -7,7 +7,6 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers"
-	"github.com/samber/lo"
 )
 
 // ProviderRegistryHash returns a stable fingerprint for the set of registered providers.
@@ -17,13 +16,15 @@ func ProviderRegistryHash() string {
 		return ""
 	}
 
-	ids := core.SortedCompactStrings(lo.Map(all, func(provider core.UsageProvider, _ int) string {
+	rawIDs := make([]string, 0, len(all))
+	for _, provider := range all {
 		id := strings.TrimSpace(provider.ID())
 		if id == "" {
 			id = strings.TrimSpace(provider.Spec().ID)
 		}
-		return id
-	}))
+		rawIDs = append(rawIDs, id)
+	}
+	ids := core.SortedCompactStrings(rawIDs)
 	if len(ids) == 0 {
 		return ""
 	}

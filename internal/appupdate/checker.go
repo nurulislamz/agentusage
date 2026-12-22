@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/mod/semver"
+	"github.com/nurulislamz/agentusage/internal/version"
 )
 
 const (
@@ -71,7 +71,7 @@ func Check(ctx context.Context, opts CheckOptions) (Result, error) {
 	}
 
 	result.LatestVersion = latestVersion
-	result.UpdateAvailable = semver.Compare(latestVersion, currentVersion) > 0
+	result.UpdateAvailable = version.CompareRelease(latestVersion, currentVersion) > 0
 	return result, nil
 }
 
@@ -227,7 +227,7 @@ func upgradeHint(method InstallMethod) string {
 	case InstallMethodHomebrew:
 		return "brew upgrade nurulislamz/tap/agentusage"
 	case InstallMethodGoInstall:
-		return "go install github.com/nurulislamz/agentusage/cmd/agentusage@latest"
+		return "go install github.com/nurulislamz/agentusage@latest"
 	case InstallMethodInstallScript:
 		return "curl -fsSL " + defaultInstallScriptURL + " | bash"
 	case InstallMethodScoop:
@@ -247,13 +247,10 @@ func normalizeReleaseVersion(value string) string {
 	if !strings.HasPrefix(v, "v") {
 		v = "v" + v
 	}
-	if !semver.IsValid(v) {
+	if !version.IsRelease(v) {
 		return ""
 	}
-	if semver.Prerelease(v) != "" || semver.Build(v) != "" {
-		return ""
-	}
-	return semver.Canonical(v)
+	return v
 }
 
 func shouldAttachGitHubToken(rawURL string) bool {

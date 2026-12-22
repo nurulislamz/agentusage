@@ -3,31 +3,40 @@ package core
 import (
 	"sort"
 	"strings"
-
-	"github.com/samber/lo"
 )
 
 func SortedCompactStrings(values []string) []string {
 	if len(values) == 0 {
 		return nil
 	}
-	compact := lo.FilterMap(values, func(value string, _ int) (string, bool) {
+	seen := make(map[string]struct{}, len(values))
+	compact := make([]string, 0, len(values))
+	for _, value := range values {
 		trimmed := strings.TrimSpace(value)
-		return trimmed, trimmed != ""
-	})
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		compact = append(compact, trimmed)
+	}
 	if len(compact) == 0 {
 		return nil
 	}
-	result := lo.Uniq(compact)
-	sort.Strings(result)
-	return result
+	sort.Strings(compact)
+	return compact
 }
 
 func SortedStringKeys[V any](values map[string]V) []string {
 	if len(values) == 0 {
 		return nil
 	}
-	keys := lo.Keys(values)
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
 	sort.Strings(keys)
 	return keys
 }

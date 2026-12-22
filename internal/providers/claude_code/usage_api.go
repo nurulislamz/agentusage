@@ -2,10 +2,6 @@ package claude_code
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/sha1"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,13 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"time"
-
-	_ "github.com/mattn/go-sqlite3" // already in go.mod for cursor provider
-
-	"golang.org/x/crypto/pbkdf2"
 )
 
 type usageResponse struct {
@@ -37,163 +27,8 @@ type usageBucket struct {
 	ResetsAt    string  `json:"resets_at"`
 }
 
-func getClaudeSessionCookies() (map[string]string, error) {
-	if runtime.GOOS != "darwin" {
-		return nil, fmt.Errorf("cookie extraction only supported on macOS")
-	}
-
-	encKey, err := getChromiumEncryptionKey()
-	if err != nil {
-		return nil, fmt.Errorf("getting encryption key: %w", err)
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("resolving home directory: %w", err)
-	}
-	cookiesPath := filepath.Join(home, "Library", "Application Support", "Claude", "Cookies")
-	if _, err := os.Stat(cookiesPath); os.IsNotExist(err) {
-		return nil, fmt.Errorf("Claude desktop Cookies DB not found: %s", cookiesPath)
-	}
-
-	tmpFile, err := os.CreateTemp("", "claude-cookies-*.db")
-	if err != nil {
-		return nil, fmt.Errorf("creating temp file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	tmpFile.Close()
-	defer os.Remove(tmpPath)
-
-	srcData, err := os.ReadFile(cookiesPath)
-	if err != nil {
-		return nil, fmt.Errorf("reading cookies DB: %w", err)
-	}
-	if err := os.WriteFile(tmpPath, srcData, 0600); err != nil {
-		return nil, fmt.Errorf("writing temp cookies DB: %w", err)
-	}
-
-	db, err := sql.Open("sqlite3", tmpPath+"?mode=ro")
-	if err != nil {
-		return nil, fmt.Errorf("opening cookies DB: %w", err)
-	}
-	defer db.Close()
-
-	wantCookies := []string{"sessionKey", "cf_clearance", "anthropic-device-id", "lastActiveOrg", "__cf_bm"}
-	placeholders := make([]string, len(wantCookies))
-	args := make([]interface{}, len(wantCookies))
-	for i, name := range wantCookies {
-		placeholders[i] = "?"
-		args[i] = name
-	}
-
-	query := fmt.Sprintf(
-		"SELECT name, encrypted_value FROM cookies WHERE host_key LIKE '%%claude.ai%%' AND name IN (%s)",
-		strings.Join(placeholders, ","),
-	)
-
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("querying cookies: %w", err)
-	}
-	defer rows.Close()
-
-	cookies := make(map[string]string)
-	for rows.Next() {
-		var name string
-		var encValue []byte
-		if err := rows.Scan(&name, &encValue); err != nil {
-			return nil, fmt.Errorf("scan cookie row: %w", err)
-		}
-		decrypted, err := decryptChromiumCookie(encValue, encKey)
-		if err != nil {
-			continue // skip cookies we can't decrypt
-		}
-		cookies[name] = decrypted
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate cookie rows: %w", err)
-	}
-
-	if _, ok := cookies["sessionKey"]; !ok {
-		return nil, fmt.Errorf("sessionKey cookie not found (Claude desktop app may not be logged in)")
-	}
-
-	return cookies, nil
-}
-
-// claudeSafeStorageAccounts are the Keychain "account" values Claude
-// Desktop has stored its Chromium Safe Storage password under across
-// releases. Older builds used "Claude"; current builds use "Claude Key".
-// Try each in order so we work across versions.
-var claudeSafeStorageAccounts = []string{"Claude Key", "Claude"}
-
-func getChromiumEncryptionKey() ([]byte, error) {
-	var lastErr error
-	for _, account := range claudeSafeStorageAccounts {
-		cmd := exec.Command("security", "find-generic-password", "-w", "-s", "Claude Safe Storage", "-a", account)
-		out, err := cmd.Output()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		password := strings.TrimSpace(string(out))
-		key := pbkdf2.Key([]byte(password), []byte("saltysalt"), 1003, 16, sha1.New)
-		return key, nil
-	}
-	return nil, fmt.Errorf("keychain lookup failed (is Claude desktop installed and signed in?): %w", lastErr)
-}
-
-func decryptChromiumCookie(encrypted []byte, key []byte) (string, error) {
-	if len(encrypted) < 3 {
-		return "", fmt.Errorf("encrypted value too short")
-	}
-
-	prefix := string(encrypted[:3])
-	if prefix != "v10" {
-		return "", fmt.Errorf("unexpected cookie encryption version: %q", prefix)
-	}
-	ciphertext := encrypted[3:]
-
-	if len(ciphertext) == 0 {
-		return "", fmt.Errorf("empty ciphertext after prefix")
-	}
-
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", fmt.Errorf("creating AES cipher: %w", err)
-	}
-
-	iv := []byte("                ") // 16 spaces
-
-	if len(ciphertext)%aes.BlockSize != 0 {
-		return "", fmt.Errorf("ciphertext not aligned to block size")
-	}
-
-	mode := cipher.NewCBCDecrypter(block, iv)
-	plaintext := make([]byte, len(ciphertext))
-	mode.CryptBlocks(plaintext, ciphertext)
-
-	if len(plaintext) == 0 {
-		return "", fmt.Errorf("empty plaintext")
-	}
-	padLen := int(plaintext[len(plaintext)-1])
-	if padLen > aes.BlockSize || padLen > len(plaintext) || padLen == 0 {
-		return "", fmt.Errorf("invalid PKCS7 padding")
-	}
-	plaintext = plaintext[:len(plaintext)-padLen]
-
-	const chromiumPrefixLen = 32
-	if len(plaintext) <= chromiumPrefixLen {
-		return "", fmt.Errorf("decrypted value too short after padding removal (len=%d)", len(plaintext))
-	}
-	plaintext = plaintext[chromiumPrefixLen:]
-
-	return string(plaintext), nil
-}
-
 // fetchUsageAPIWithAuth performs the GET/parse round trip shared by every
-// usage-API source (cookie-authenticated org endpoint, OAuth-authenticated
-// account endpoint): only how the request is authenticated differs between
+// usage-API source: only how the request is authenticated differs between
 // them, so callers supply that as a closure over an already-resolved
 // credential rather than duplicating the request/response plumbing.
 func fetchUsageAPIWithAuth(ctx context.Context, url string, setAuth func(*http.Request)) (*usageResponse, error) {

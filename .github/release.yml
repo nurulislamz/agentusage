@@ -1,8 +1,5 @@
 # Configures GitHub's auto-generated release notes.
-# release-please uses this when "changelog-type": "github" is set in
-# release-please-config.json: it calls the GitHub generate-notes API, which
-# credits each PR's author ("... by @user in #123") and adds a
-# "New Contributors" section. Categorization here is by PR *label*.
+# Categorization is by PR label.
 # Docs: https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes
 changelog:
   exclude:

@@ -2,12 +2,9 @@ package browsercookies
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -413,55 +410,5 @@ func TestKookyReader_LiveMethods(t *testing.T) {
 	_, err = r.ReadCookie(ctx, "nonexistent-domain-test.local", "auth_token", "")
 	if !errors.Is(err, ErrNoCookieFound) && err != context.DeadlineExceeded {
 		t.Logf("ReadCookie (auto) returned unexpected error: %v", err)
-	}
-}
-
-func TestReadCookieWSL_KeyValidation(t *testing.T) {
-	// Create a temp directory to simulate home dir with agentusage config
-	tempDir := t.TempDir()
-	origHome := os.Getenv("HOME")
-	t.Setenv("HOME", tempDir)
-	defer os.Setenv("HOME", origHome)
-
-	configDir := filepath.Join(tempDir, ".config", "agentusage")
-	if err := os.MkdirAll(configDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-
-	r := &kookyReader{}
-	ctx := context.Background()
-
-	// 1. Invalid base64 in key file -> ErrNoCookieFound
-	keyFile := filepath.Join(configDir, "chrome_key")
-	if err := os.WriteFile(keyFile, []byte("invalid-base64!@#$"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := r.readCookieWSL(ctx, "example.com", "token", "chrome")
-	if !errors.Is(err, ErrNoCookieFound) {
-		t.Errorf("readCookieWSL with invalid base64 got %v, want ErrNoCookieFound", err)
-	}
-
-	// 2. Base64 with wrong key length (!= 32 bytes) -> ErrNoCookieFound
-	shortKey := base64.StdEncoding.EncodeToString([]byte("too-short"))
-	if err := os.WriteFile(keyFile, []byte(shortKey), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = r.readCookieWSL(ctx, "example.com", "token", "chrome")
-	if !errors.Is(err, ErrNoCookieFound) {
-		t.Errorf("readCookieWSL with short key got %v, want ErrNoCookieFound", err)
-	}
-
-	// 3. Valid 32-byte key base64 -> attempts WSL scan and returns ErrNoCookieFound (unless /mnt/c/Users exists with matching cookie)
-	valid32ByteKey := make([]byte, 32)
-	for i := range valid32ByteKey {
-		valid32ByteKey[i] = byte(i + 1)
-	}
-	validKeyB64 := base64.StdEncoding.EncodeToString(valid32ByteKey)
-	if err := os.WriteFile(keyFile, []byte(validKeyB64), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = r.readCookieWSL(ctx, "nonexistent-domain-test.local", "token", "chrome")
-	if !errors.Is(err, ErrNoCookieFound) {
-		t.Logf("readCookieWSL with valid key format returned: %v", err)
 	}
 }

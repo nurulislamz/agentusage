@@ -8,7 +8,7 @@ Supported: Claude Code, Codex, Cursor, Copilot, Gemini CLI, Antigravity, OpenCod
 
 ## Install
 
-Needs Go 1.25+ and a C compiler (SQLite uses CGO).
+Needs Go 1.25+.
 
 ```bash
 git clone https://github.com/nurulislamz/agentusage.git
@@ -105,7 +105,6 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 | `AGENTUSAGE_DEBUG=1` | Debug logging |
 | `AGENTUSAGE_SERVE_TOKEN` | Token for the web dashboard |
 | `AGENTUSAGE_SERVE_BASE_PATH` | Same as `--base-path` |
-| `AGENTUSAGE_OTEL_ENABLED`, `AGENTUSAGE_OTEL_ENDPOINT` | OpenTelemetry export |
 
 ## Development
 
@@ -123,7 +122,7 @@ provider.Fetch → daemon → snapshots.json → view.Build → terminal UI / we
 
 | Package | Job |
 | --- | --- |
-| `cmd/agentusage` | Commands |
+| `cmd` | Commands (tests in `cmd/test`; entry point is `main.go`) |
 | `internal/core` | Shared types (`UsageSnapshot`, `UsageProvider`) |
 | `internal/providers` | One package per provider, listed in `registry.go` |
 | `internal/detect` | Finds installed tools and keys |
