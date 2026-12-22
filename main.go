@@ -1,7 +1,24 @@
 package main
 
-import "github.com/nurulislamz/agentusage/cmd"
+import (
+	"io"
+	"log"
+	"os"
+
+	"github.com/nurulislamz/agentusage/cmd"
+	"github.com/nurulislamz/agentusage/internal/core"
+)
 
 func main() {
-	cmd.Execute()
+	core.EnsureUserLocalBinOnPATH()
+
+	if core.DebugEnabled() {
+		log.SetOutput(os.Stderr)
+	} else {
+		log.SetOutput(io.Discard)
+	}
+
+	if err := cmd.NewRootCommand().Execute(); err != nil {
+		os.Exit(1)
+	}
 }

@@ -2,32 +2,12 @@ package cmd
 
 import (
 	"fmt"
-	"io"
-	"log"
 	"os"
 
 	"github.com/nurulislamz/agentusage/internal/config"
-	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/version"
 	"github.com/spf13/cobra"
 )
-
-// Execute runs the agentusage CLI and exits non-zero on failure.
-func Execute() {
-	core.EnsureUserLocalBinOnPATH()
-
-	if core.DebugEnabled() {
-		log.SetOutput(os.Stderr)
-	} else {
-		log.SetOutput(io.Discard)
-	}
-
-	root := NewRootCommand()
-
-	if err := root.Execute(); err != nil {
-		os.Exit(1)
-	}
-}
 
 func NewRootCommand() *cobra.Command {
 	root := &cobra.Command{
@@ -36,7 +16,7 @@ func NewRootCommand() *cobra.Command {
 		Short:   "agentUsage is a terminal dashboard for monitoring AI coding tool quotas.",
 		Version: version.Version,
 		Run: func(_ *cobra.Command, _ []string) {
-			// Loaded here rather than in Execute so an unreadable config only fails
+			// Loaded here rather than in main so an unreadable config only fails
 			// the dashboard. Subcommands load their own config, and the ones that
 			// do not need it (help) keep
 			// working — including the ones you reach for to dig yourself out.
