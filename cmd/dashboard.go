@@ -35,13 +35,7 @@ func runDashboard(cfg config.Config) {
 
 	model := tui.NewModel(cfg)
 
-	socketPath := daemon.ResolveSocketPath()
-
-	viewRuntime := daemon.NewViewRuntime(
-		nil,
-		socketPath,
-		verbose,
-	)
+	viewRuntime := daemon.NewViewRuntime(daemon.ResolveSocketPath(), verbose)
 
 	var program *tea.Program
 	dispatcher := &SnapshotDispatcher{}
@@ -73,12 +67,8 @@ func runDashboard(cfg config.Config) {
 		ctx,
 		viewRuntime,
 		interval,
-		func(frame daemon.SnapshotFrame) {
-			dispatcher.Dispatch(frame)
-		},
-		func(state daemon.DaemonState) {
-			program.Send(mapDaemonState(state))
-		},
+		dispatcher.Dispatch,
+		func(state daemon.DaemonState) { program.Send(state) },
 	)
 
 	sigCh := make(chan os.Signal, 1)
@@ -132,27 +122,6 @@ func RunStartupUpdateCheck(
 	})
 }
 
-func mapDaemonState(s daemon.DaemonState) tui.DaemonStatusMsg {
-	statusMap := map[daemon.DaemonStatus]tui.DaemonStatus{
-		daemon.DaemonStatusUnknown:      tui.DaemonConnecting,
-		daemon.DaemonStatusConnecting:   tui.DaemonConnecting,
-		daemon.DaemonStatusNotInstalled: tui.DaemonNotInstalled,
-		daemon.DaemonStatusStarting:     tui.DaemonStarting,
-		daemon.DaemonStatusRunning:      tui.DaemonRunning,
-		daemon.DaemonStatusOutdated:     tui.DaemonOutdated,
-		daemon.DaemonStatusError:        tui.DaemonError,
-	}
-	tuiStatus, ok := statusMap[s.Status]
-	if !ok {
-		tuiStatus = tui.DaemonError
-	}
-	return tui.DaemonStatusMsg{
-		Status:      tuiStatus,
-		Message:     s.Message,
-		InstallHint: s.InstallHint,
-	}
-}
-
 type SnapshotDispatcher struct {
 	program *tea.Program
 	nextID  atomic.Uint64
@@ -174,13 +143,7 @@ func (d *SnapshotDispatcher) Dispatch(frame daemon.SnapshotFrame) {
 func (d *SnapshotDispatcher) Refresh(ctx context.Context, rt *daemon.ViewRuntime, req tui.RefreshRequest) uint64 {
 	requestID := d.nextID.Add(1)
 	go func() {
-		var frame daemon.SnapshotFrame
-		if req.AccountID != "" {
-			frame = rt.RefreshAccount(ctx, req.AccountID)
-		} else {
-			frame = rt.Refresh(ctx)
-		}
-		d.send(frame, requestID)
+		d.send(rt.Refresh(ctx, req.AccountID), requestID)
 	}()
 	return requestID
 }

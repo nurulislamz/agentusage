@@ -56,10 +56,7 @@ func runClaudeLogin(ctx context.Context, in io.Reader, out io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	login, err := claude_code.NewClaudeLogin()
-	if err != nil {
-		return err
-	}
+	login := claude_code.NewClaudeLogin()
 
 	fmt.Fprintln(out, "Open this link in a browser and approve access:")
 	fmt.Fprintln(out)

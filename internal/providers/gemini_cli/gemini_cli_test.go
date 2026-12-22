@@ -23,9 +23,7 @@ func TestFetch_ReadsLocalData(t *testing.T) {
 	}
 	writeJSON(t, filepath.Join(tmpDir, "oauth_creds.json"), creds)
 
-	accounts := googleAccounts{
-		Active: "test@example.com",
-	}
+	accounts := map[string]string{"active": "test@example.com"}
 	writeJSON(t, filepath.Join(tmpDir, "google_accounts.json"), accounts)
 
 	settings := map[string]interface{}{
@@ -143,13 +141,13 @@ func TestFetch_UsageAPI(t *testing.T) {
 	}
 	writeJSON(t, filepath.Join(tmpDir, "oauth_creds.json"), creds)
 
-	accounts := googleAccounts{Active: "test@example.com"}
+	accounts := map[string]string{"active": "test@example.com"}
 	writeJSON(t, filepath.Join(tmpDir, "google_accounts.json"), accounts)
 
 	ctx := context.Background()
 	stubOAuthClient(t)
 
-	accessToken, err := refreshAccessTokenWithEndpoint(ctx, creds.RefreshToken, server.URL+"/token", nil)
+	accessToken, err := refreshAccessToken(ctx, creds.RefreshToken, server.URL+"/token", nil)
 	if err != nil {
 		t.Fatalf("refreshAccessToken() error: %v", err)
 	}
@@ -160,7 +158,7 @@ func TestFetch_UsageAPI(t *testing.T) {
 		t.Error("token endpoint was not called")
 	}
 
-	resp, err := loadCodeAssistDetailsWithEndpoint(ctx, accessToken, "", server.URL, nil)
+	resp, err := loadCodeAssistDetails(ctx, accessToken, "", server.URL, nil)
 	if err != nil {
 		t.Fatalf("loadCodeAssist() error: %v", err)
 	}
@@ -172,12 +170,9 @@ func TestFetch_UsageAPI(t *testing.T) {
 		t.Error("loadCodeAssist endpoint was not called")
 	}
 
-	quota, method, err := retrieveUserQuotaWithEndpoint(ctx, accessToken, projectID, server.URL, nil)
+	quota, err := retrieveUserQuota(ctx, accessToken, projectID, server.URL, nil)
 	if err != nil {
 		t.Fatalf("retrieveUserQuota() error: %v", err)
-	}
-	if method != "retrieveUserQuota" {
-		t.Fatalf("method = %q, want retrieveUserQuota", method)
 	}
 	if len(quota.Buckets) != 2 {
 		t.Fatalf("got %d buckets, want 2", len(quota.Buckets))
@@ -217,8 +212,8 @@ func TestFetch_UsageAPI_DoesNotFallbackToLegacyMethod(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if _, _, err := retrieveUserQuotaWithEndpoint(context.Background(), "test-token", "test-project", server.URL, nil); err == nil {
-		t.Fatalf("retrieveUserQuotaWithEndpoint() error = nil, want not found error")
+	if _, err := retrieveUserQuota(context.Background(), "test-token", "test-project", server.URL, nil); err == nil {
+		t.Fatalf("retrieveUserQuota() error = nil, want not found error")
 	}
 }
 
@@ -229,7 +224,7 @@ func TestFetch_QuotaLimitMessageFallback(t *testing.T) {
 		ExpiryDate: 4102444800000,
 		// No refresh token to force local-only mode.
 	})
-	writeJSON(t, filepath.Join(tmpDir, "google_accounts.json"), googleAccounts{Active: "test@example.com"})
+	writeJSON(t, filepath.Join(tmpDir, "google_accounts.json"), map[string]string{"active": "test@example.com"})
 
 	chatDir := filepath.Join(tmpDir, "tmp", "proj-hash", "chats")
 	if err := os.MkdirAll(chatDir, 0o755); err != nil {
@@ -265,17 +260,17 @@ func TestApplyQuotaBuckets(t *testing.T) {
 		Raw:     make(map[string]string),
 	}
 
-	result := applyQuotaBuckets(&snap, []bucketInfo{
+	models, worst := applyQuotaBuckets(&snap, []bucketInfo{
 		{ModelID: "gemini-3-pro-preview", TokenType: "REQUESTS", RemainingFraction: float64Ptr(0.02), ResetTime: "2099-01-01T00:00:00Z"},
 		{ModelID: "gemini-3-pro-preview_vertex", TokenType: "REQUESTS", RemainingFraction: float64Ptr(0.04), ResetTime: "2099-01-01T00:00:00Z"},
 		{ModelID: "gemini-3-flash-preview", TokenType: "REQUESTS", RemainingFraction: float64Ptr(0.95), ResetTime: "2099-01-01T00:00:00Z"},
 	})
 
-	if result.modelCount != 2 {
-		t.Fatalf("modelCount = %d, want 2", result.modelCount)
+	if models != 2 {
+		t.Fatalf("modelCount = %d, want 2", models)
 	}
-	if result.worstFraction != 0.02 {
-		t.Fatalf("worstFraction = %.2f, want 0.02", result.worstFraction)
+	if worst != 0.02 {
+		t.Fatalf("worstFraction = %.2f, want 0.02", worst)
 	}
 
 	quota, ok := snap.Metrics["quota"]
@@ -305,16 +300,16 @@ func TestApplyQuotaBuckets_IgnoresExpiredBuckets(t *testing.T) {
 		Raw:     make(map[string]string),
 	}
 
-	result := applyQuotaBuckets(&snap, []bucketInfo{
+	models, worst := applyQuotaBuckets(&snap, []bucketInfo{
 		{ModelID: "gemini-3-pro-preview", TokenType: "REQUESTS", RemainingFraction: float64Ptr(0), ResetTime: now.Add(-1 * time.Hour).Format(time.RFC3339)},
 		{ModelID: "gemini-3-flash-preview", TokenType: "REQUESTS", RemainingFraction: float64Ptr(0.98), ResetTime: now.Add(2 * time.Hour).Format(time.RFC3339)},
 	})
 
-	if result.modelCount != 1 {
-		t.Fatalf("modelCount = %d, want 1 active model", result.modelCount)
+	if models != 1 {
+		t.Fatalf("modelCount = %d, want 1 active model", models)
 	}
-	if result.worstFraction != 0.98 {
-		t.Fatalf("worstFraction = %.2f, want 0.98", result.worstFraction)
+	if worst != 0.98 {
+		t.Fatalf("worstFraction = %.2f, want 0.98", worst)
 	}
 
 	quota, ok := snap.Metrics["quota"]

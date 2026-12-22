@@ -15,7 +15,7 @@ import (
 )
 
 // AGENTUSAGE_THEME_DIR can point to one or more additional theme directories
-// (path-list separated, e.g. ":" on unix, ";" on Windows).
+// (colon-separated).
 const themeDirEnvVar = "AGENTUSAGE_THEME_DIR"
 
 //go:embed bundled_themes/*.json

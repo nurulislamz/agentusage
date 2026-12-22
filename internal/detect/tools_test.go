@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -41,55 +40,6 @@ func makeFakeIDToken(t *testing.T, claims map[string]interface{}) string {
 		t.Fatalf("marshal claims: %v", err)
 	}
 	return "eyJhbGciOiJIUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
-}
-
-func TestDetectCodex_ExtractsOpenAIAPIKey(t *testing.T) {
-	body := `{
-		"OPENAI_API_KEY": "sk-codex-stored-key-1234567890",
-		"tokens": {"id_token": "", "access_token": "", "refresh_token": ""},
-		"account_id": "acc_abc"
-	}`
-	withFakeCodexAuth(t, body)
-
-	var result Result
-	detectCodex(&result)
-
-	var openai, codex bool
-	for _, a := range result.Accounts {
-		if a.Provider == "openai" && a.ID == "openai" {
-			openai = true
-			if a.Token != "sk-codex-stored-key-1234567890" {
-				t.Errorf("openai Token = %q, want sk-codex-stored-key-1234567890", a.Token)
-			}
-			if a.Hint("credential_source", "") != "codex_auth_json" {
-				t.Errorf("openai credential_source = %q, want codex_auth_json", a.Hint("credential_source", ""))
-			}
-		}
-		if a.Provider == "codex" && a.ID == "codex-cli" {
-			codex = true
-		}
-	}
-	if !openai {
-		t.Errorf("expected openai account from codex auth.json, got accounts: %+v", result.Accounts)
-	}
-	if !codex {
-		t.Errorf("expected codex-cli account, got accounts: %+v", result.Accounts)
-	}
-}
-
-func TestDetectCodex_EnvVarBeatsAuthJSON(t *testing.T) {
-	body := `{"OPENAI_API_KEY": "sk-from-file", "tokens": {}, "account_id": "x"}`
-	withFakeCodexAuth(t, body)
-	t.Setenv("OPENAI_API_KEY", "sk-from-env-1234567890")
-
-	var result Result
-	detectCodex(&result)
-
-	for _, a := range result.Accounts {
-		if a.Provider == "openai" {
-			t.Errorf("expected detectCodex to skip openai when OPENAI_API_KEY env is set; got %+v", a)
-		}
-	}
 }
 
 func TestDetectCodex_NoAPIKey_StillEmitsCodexAccount(t *testing.T) {
@@ -130,9 +80,6 @@ func TestDetectCodex_MalformedAuthJSONIsSafe(t *testing.T) {
 	for _, a := range result.Accounts {
 		if a.ID == "codex-cli" {
 			found = true
-		}
-		if a.Provider == "openai" {
-			t.Errorf("malformed auth.json should not produce openai account: %+v", a)
 		}
 	}
 	if !found {
@@ -233,7 +180,7 @@ func withFakeOpenCodeAuth(t *testing.T, body string) string {
 
 func TestDetectOpenCodeAuth_AdoptsAPIKeyEntries(t *testing.T) {
 	withFakeOpenCodeAuth(t, `{
-		"moonshotai": {"type": "api", "key": "sk-moonshot-1234567890abcdef"},
+		"opencode": {"type": "api", "key": "sk-zen-1234567890abcdef"},
 		"openrouter": {"type": "api", "key": "sk-or-v1-aaaaaaaaaaaa"},
 		"zai":        {"type": "api", "key": "zai-aaaa.bbbb"},
 		"anthropic":  {"type": "oauth", "refresh": "r", "access": "a", "expires": 1},
@@ -244,9 +191,8 @@ func TestDetectOpenCodeAuth_AdoptsAPIKeyEntries(t *testing.T) {
 	detectOpenCodeAuth(&result)
 
 	want := map[string]string{
-		"moonshot-ai": "moonshot",
-		"openrouter":  "openrouter",
-		"zai":         "zai",
+		"opencode":   "opencode",
+		"openrouter": "openrouter",
 	}
 	got := map[string]string{}
 	for _, a := range result.Accounts {
@@ -265,8 +211,8 @@ func TestDetectOpenCodeAuth_AdoptsAPIKeyEntries(t *testing.T) {
 	}
 	// Tokens must land on the account so Fetch() can use them at runtime.
 	for _, a := range result.Accounts {
-		if a.ID == "moonshot-ai" && a.Token != "sk-moonshot-1234567890abcdef" {
-			t.Errorf("moonshot Token = %q, want the api key from auth.json", a.Token)
+		if a.ID == "opencode" && a.Token != "sk-zen-1234567890abcdef" {
+			t.Errorf("opencode Token = %q, want the api key from auth.json", a.Token)
 		}
 	}
 	// Provenance hint should be set so we can debug where the key came from.
@@ -280,23 +226,23 @@ func TestDetectOpenCodeAuth_AdoptsAPIKeyEntries(t *testing.T) {
 func TestDetectOpenCodeAuth_EnvVarWins(t *testing.T) {
 	// Existing env-var-derived account must NOT be overwritten by opencode auth.
 	withFakeOpenCodeAuth(t, `{
-		"moonshotai": {"type": "api", "key": "from-opencode"}
+		"opencode": {"type": "api", "key": "from-opencode"}
 	}`)
 
 	var result Result
 	// Simulate detectEnvKeys having already populated the slot.
 	addAccount(&result, core.AccountConfig{
-		ID:        "moonshot-ai",
-		Provider:  "moonshot",
+		ID:        "opencode",
+		Provider:  "opencode",
 		Auth:      "api_key",
-		APIKeyEnv: "MOONSHOT_API_KEY",
+		APIKeyEnv: "OPENCODE_API_KEY",
 	})
 
 	detectOpenCodeAuth(&result)
 
 	for _, a := range result.Accounts {
-		if a.ID == "moonshot-ai" {
-			if a.APIKeyEnv != "MOONSHOT_API_KEY" {
+		if a.ID == "opencode" {
+			if a.APIKeyEnv != "OPENCODE_API_KEY" {
 				t.Errorf("env-var account got overwritten: %+v", a)
 			}
 			if a.Token == "from-opencode" {
@@ -364,9 +310,6 @@ func TestDetectOpenCodeAuth_AdoptsOpenCodeGoKey(t *testing.T) {
 // TestDetectOpenCodeAuth_HonoursXDGDataHome verifies XDG_DATA_HOME wins over
 // the default ~/.local/share location, matching upstream xdg-basedir semantics.
 func TestDetectOpenCodeAuth_HonoursXDGDataHome(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("XDG_DATA_HOME path test is unix-shaped")
-	}
 	tmp := t.TempDir()
 	xdg := filepath.Join(tmp, "custom-xdg")
 	authDir := filepath.Join(xdg, "opencode")
@@ -401,95 +344,11 @@ func TestDetectOpenCodeAuth_HonoursXDGDataHome(t *testing.T) {
 	}
 }
 
-// TestDetectOpenCodeAuth_DarwinAppSupportFallback verifies macOS users who put
-// auth.json under ~/Library/Application Support/opencode/ (the Apple-native
-// location) still get auto-detected even though OpenCode's default lives at
-// the XDG path.
-func TestDetectOpenCodeAuth_DarwinAppSupportFallback(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("Apple-native path fallback is darwin-only")
-	}
-	tmp := t.TempDir()
-	authDir := filepath.Join(tmp, "Library", "Application Support", "opencode")
-	if err := os.MkdirAll(authDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	body := `{"opencode-go": {"type": "api", "key": "sk-from-appsupport-1234"}}`
-	if err := os.WriteFile(filepath.Join(authDir, "auth.json"), []byte(body), 0o600); err != nil {
-		t.Fatalf("write auth.json: %v", err)
-	}
-	setHome(t, tmp)
-	t.Setenv("XDG_DATA_HOME", "")
-
-	var result Result
-	detectOpenCodeAuth(&result)
-
-	var found *core.AccountConfig
-	for i := range result.Accounts {
-		if result.Accounts[i].ID == "opencode" {
-			found = &result.Accounts[i]
-			break
-		}
-	}
-	if found == nil {
-		t.Fatalf("expected opencode account via Library/Application Support fallback, got %+v", result.Accounts)
-	}
-	if found.Token != "sk-from-appsupport-1234" {
-		t.Errorf("Token = %q, want sk-from-appsupport-1234", found.Token)
-	}
-}
-
-// TestDetectOpenCodeAuth_WindowsXDGDefault reproduces github issue #149
-// ("Nothing detected on Windows"). OpenCode resolves its data directory through
-// the `xdg-basedir` JS package, which has no Windows special-case and therefore
-// writes auth.json to %USERPROFILE%\.local\share\opencode\auth.json on Windows
-// (see anomalyco/opencode#8235), NOT to %APPDATA%. Before the fix, Windows only
-// probed %APPDATA%\opencode\auth.json, so the reporter's credential at
-// C:\Users\Roman\.local\share\opencode\auth.json was never adopted.
-func TestDetectOpenCodeAuth_WindowsXDGDefault(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("windows xdg-default path is windows-only")
-	}
-	tmp := t.TempDir()
-	authDir := filepath.Join(tmp, ".local", "share", "opencode")
-	if err := os.MkdirAll(authDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	body := `{"opencode": {"type": "api", "key": "sk-from-windows-xdg-1234"}}`
-	if err := os.WriteFile(filepath.Join(authDir, "auth.json"), []byte(body), 0o600); err != nil {
-		t.Fatalf("write auth.json: %v", err)
-	}
-	// homeDir() resolves via os.UserHomeDir(), which reads %USERPROFILE% on
-	// Windows. Point it at the temp dir and clear the other roots so the only
-	// auth.json we can find is the XDG-default one.
-	t.Setenv("USERPROFILE", tmp)
-	t.Setenv("XDG_DATA_HOME", "")
-	t.Setenv("APPDATA", filepath.Join(tmp, "AppData", "Roaming"))
-	t.Setenv("LOCALAPPDATA", filepath.Join(tmp, "AppData", "Local"))
-
-	var result Result
-	detectOpenCodeAuth(&result)
-
-	var found *core.AccountConfig
-	for i := range result.Accounts {
-		if result.Accounts[i].ID == "opencode" {
-			found = &result.Accounts[i]
-			break
-		}
-	}
-	if found == nil {
-		t.Fatalf("expected opencode account from %%USERPROFILE%%\\.local\\share, got %+v", result.Accounts)
-	}
-	if found.Token != "sk-from-windows-xdg-1234" {
-		t.Errorf("Token = %q, want sk-from-windows-xdg-1234", found.Token)
-	}
-}
-
 func TestMaskKey(t *testing.T) {
-	if got := maskKey("sk-moonshot-1234567890abcdef"); got != "sk-m...cdef" {
-		t.Errorf("maskKey long = %q, want sk-m...cdef", got)
+	if got := MaskKey("sk-moonshot-1234567890abcdef"); got != "sk-m...cdef" {
+		t.Errorf("MaskKey long = %q, want sk-m...cdef", got)
 	}
-	if got := maskKey("short"); got != "****" {
-		t.Errorf("maskKey short = %q, want ****", got)
+	if got := MaskKey("short"); got != "****" {
+		t.Errorf("MaskKey short = %q, want ****", got)
 	}
 }

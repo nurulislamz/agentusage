@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -150,7 +149,7 @@ func TestCopilotInternalUserParsing_UsageSnapshots(t *testing.T) {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
 
-	if cu.UsageSnapshots == nil || cu.UsageSnapshots.Chat == nil {
+	if cu.UsageSnapshots.Chat == nil {
 		t.Fatal("expected chat quota snapshot")
 	}
 	if cu.UsageSnapshots.Chat.Entitlement == nil || *cu.UsageSnapshots.Chat.Entitlement != 500 {
@@ -162,12 +161,11 @@ func TestCopilotInternalUserParsing_UsageSnapshots(t *testing.T) {
 }
 
 func TestApplyCopilotInternalUser_UsageSnapshotMetrics(t *testing.T) {
-	p := New()
 	cu := &copilotInternalUser{
 		AccessTypeSKU:     "free_limited_copilot",
 		CopilotPlan:       "individual",
 		UsageResetDateUTC: "2026-03-17T00:00:00Z",
-		UsageSnapshots: &copilotUsageSnapshots{
+		UsageSnapshots: copilotUsageSnapshots{
 			Chat: &copilotUsageSnapshot{
 				Entitlement:    float64Ptr(500),
 				UsageRemaining: float64Ptr(470),
@@ -193,7 +191,7 @@ func TestApplyCopilotInternalUser_UsageSnapshotMetrics(t *testing.T) {
 		Resets:  make(map[string]time.Time),
 		Raw:     make(map[string]string),
 	}
-	p.applyCopilotInternalUser(cu, snap)
+	applyCopilotInternalUser(cu, snap)
 
 	if m, ok := snap.Metrics["chat_quota"]; !ok || m.Used == nil || *m.Used != 30 {
 		t.Fatalf("chat_quota used = %v, want 30", m.Used)
@@ -382,37 +380,7 @@ func testCopilotAccount(binary, configDir, copilotBinary string) core.AccountCon
 	return acct
 }
 
-func TestAssistantUsageDataParsing(t *testing.T) {
-	body := `{
-		"quotaSnapshots": {
-			"premium_interactions": {
-				"entitlementRequests": 300,
-				"usedRequests": 158,
-				"remainingPercentage": 47.3,
-				"resetDate": "2026-03-01T00:00:00Z"
-			}
-		}
-	}`
-
-	var usage assistantUsageData
-	if err := unmarshalJSON(body, &usage); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
-	}
-
-	if len(usage.QuotaSnapshots) != 1 {
-		t.Fatalf("expected 1 quota snapshot, got %d", len(usage.QuotaSnapshots))
-	}
-	premium := usage.QuotaSnapshots["premium_interactions"]
-	if premium.EntitlementRequests != 300 {
-		t.Errorf("EntitlementRequests = %d, want 300", premium.EntitlementRequests)
-	}
-	if premium.UsedRequests != 158 {
-		t.Errorf("UsedRequests = %d, want 158", premium.UsedRequests)
-	}
-}
-
 func TestReadLocalQuotaFallback_SetsWhenMissing(t *testing.T) {
-	p := New()
 	copilotDir := filepath.Join(t.TempDir(), ".copilot")
 	sessDir := filepath.Join(copilotDir, "session-state", "s1")
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
@@ -430,7 +398,7 @@ func TestReadLocalQuotaFallback_SetsWhenMissing(t *testing.T) {
 		Metrics: make(map[string]core.Metric),
 		Raw:     make(map[string]string),
 	}
-	p.readLocalQuotaFallback(copilotDir, snap)
+	readLocalQuotaFallback(copilotDir, snap)
 
 	m, ok := snap.Metrics["premium_interactions_quota"]
 	if !ok {
@@ -442,7 +410,6 @@ func TestReadLocalQuotaFallback_SetsWhenMissing(t *testing.T) {
 }
 
 func TestReadLocalQuotaFallback_DoesNotOverrideAPI(t *testing.T) {
-	p := New()
 	copilotDir := filepath.Join(t.TempDir(), ".copilot")
 	sessDir := filepath.Join(copilotDir, "session-state", "s1")
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
@@ -465,7 +432,7 @@ func TestReadLocalQuotaFallback_DoesNotOverrideAPI(t *testing.T) {
 		},
 		Raw: make(map[string]string),
 	}
-	p.readLocalQuotaFallback(copilotDir, snap)
+	readLocalQuotaFallback(copilotDir, snap)
 
 	m := snap.Metrics["premium_interactions_quota"]
 	if m.Limit == nil || *m.Limit != 50 || m.Used == nil || *m.Used != 5 {
@@ -474,10 +441,6 @@ func TestReadLocalQuotaFallback_DoesNotOverrideAPI(t *testing.T) {
 }
 
 func TestDetectCopilotVersion_FallbackToStandalone(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	ghBin := writeTestExe(t, tmp, "gh", `
 if [ "$1" = "copilot" ] && [ "$2" = "--version" ]; then
@@ -494,23 +457,16 @@ fi
 exit 1
 `)
 
-	version, source, err := detectCopilotVersion(context.Background(), ghBin, copilotBin)
+	got, err := New().detectVersion(context.Background(), ghBin, copilotBin)
 	if err != nil {
-		t.Fatalf("detectCopilotVersion() error: %v", err)
+		t.Fatalf("detectVersion() error: %v", err)
 	}
-	if version != "copilot 1.2.3" {
-		t.Fatalf("version = %q, want %q", version, "copilot 1.2.3")
-	}
-	if source != "copilot" {
-		t.Fatalf("source = %q, want %q", source, "copilot")
+	if got != (versionInfo{"copilot 1.2.3", "copilot"}) {
+		t.Fatalf("version = %+v", got)
 	}
 }
 
 func TestFetch_FallsBackToStandaloneCopilotWhenGHCopilotUnavailable(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	configDir := filepath.Join(t.TempDir(), ".copilot")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
@@ -579,10 +535,6 @@ exit 1
 }
 
 func TestFetch_StandaloneCopilotWithoutGH(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	configDir := filepath.Join(t.TempDir(), ".copilot")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {

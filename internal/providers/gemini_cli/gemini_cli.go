@@ -1,6 +1,7 @@
 package gemini_cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,8 +22,7 @@ const (
 	codeAssistEndpoint   = "https://cloudcode-pa.googleapis.com"
 	codeAssistAPIVersion = "v1internal"
 
-	maxBreakdownRaw        = 6
-	quotaNearLimitFraction = 0.15
+	maxBreakdownRaw = 6
 )
 
 type Provider struct {
@@ -65,10 +65,6 @@ type oauthCreds struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
-type googleAccounts struct {
-	Active string `json:"active"`
-}
-
 type geminiSettings struct {
 	Security struct {
 		Auth struct {
@@ -81,22 +77,6 @@ type geminiSettings struct {
 	Experimental struct {
 		Plan bool `json:"plan"`
 	} `json:"experimental"`
-}
-
-type tokenRefreshResponse struct {
-	AccessToken string `json:"access_token"`
-}
-
-type loadCodeAssistRequest struct {
-	CloudAICompanionProject string         `json:"cloudaicompanionProject,omitempty"`
-	Metadata                clientMetadata `json:"metadata"`
-}
-
-type clientMetadata struct {
-	IDEType    string `json:"ideType"`
-	Platform   string `json:"platform"`
-	PluginType string `json:"pluginType"`
-	Project    string `json:"duetProject,omitempty"`
 }
 
 type loadCodeAssistResponse struct {
@@ -122,10 +102,6 @@ type geminiIneligibleTier struct {
 	ReasonMessage string `json:"reasonMessage,omitempty"`
 }
 
-type retrieveUserQuotaRequest struct {
-	Project string `json:"project"`
-}
-
 type retrieveUserQuotaResponse struct {
 	Buckets []bucketInfo `json:"buckets,omitempty"`
 }
@@ -138,179 +114,99 @@ type bucketInfo struct {
 	ModelID           string   `json:"modelId,omitempty"`
 }
 
-type geminiChatFile struct {
-	SessionID   string              `json:"sessionId"`
-	StartTime   string              `json:"startTime"`
-	LastUpdated string              `json:"lastUpdated"`
-	ProjectHash string              `json:"projectHash"`
-	Messages    []geminiChatMessage `json:"messages"`
-}
-
 type geminiChatMessage struct {
-	ID      string          `json:"id,omitempty"`
-	Content json.RawMessage `json:"content,omitempty"`
+	Type    string          `json:"type"`
+	Content json.RawMessage `json:"content"`
 }
 
 // HasChanged reports whether Gemini CLI's local data files have been modified since the given time.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
-	configDir := acct.Hint("config_dir", "")
-	if configDir == "" {
-		if home, _ := os.UserHomeDir(); home != "" {
-			configDir = filepath.Join(home, ".gemini")
-		}
-	}
-	if configDir == "" {
-		return true, nil
-	}
-	return shared.AnyPathModifiedAfter([]string{
-		filepath.Join(configDir, "settings.json"),
-		filepath.Join(configDir, "oauth_creds.json"),
-		filepath.Join(configDir, "tmp"),
+	dir := shared.ConfigDir(acct, ".gemini")
+	return dir == "" || shared.AnyPathModifiedAfter([]string{
+		filepath.Join(dir, "settings.json"),
+		filepath.Join(dir, "oauth_creds.json"),
+		filepath.Join(dir, "tmp"),
 	}, since), nil
 }
 
 func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
-	snap := core.UsageSnapshot{
-		ProviderID: p.ID(),
-		AccountID:  acct.ID,
-		Timestamp:  time.Now(),
-		Status:     core.StatusOK,
-		Metrics:    make(map[string]core.Metric),
-		Resets:     make(map[string]time.Time),
-		Raw:        make(map[string]string),
-	}
-
-	configDir := acct.Hint("config_dir", "")
-	if configDir == "" {
-		home, _ := os.UserHomeDir()
-		if home != "" {
-			configDir = filepath.Join(home, ".gemini")
-		}
-	}
+	snap := core.NewUsageSnapshot(p.ID(), acct.ID)
+	snap.Status = core.StatusOK
+	configDir := shared.ConfigDir(acct, ".gemini")
 	if configDir == "" {
 		snap.Status = core.StatusError
 		snap.Message = "Cannot determine Gemini CLI config directory"
 		return snap, nil
 	}
 
-	var hasData bool
 	var creds oauthCreds
-
-	oauthFile := filepath.Join(configDir, "oauth_creds.json")
-	if data, err := os.ReadFile(oauthFile); err == nil {
-		if json.Unmarshal(data, &creds) == nil {
-			hasData = true
-
-			if creds.ExpiryDate > 0 {
-				expiry := time.Unix(creds.ExpiryDate/1000, 0)
-				if time.Now().Before(expiry) {
-					snap.Raw["oauth_status"] = "valid"
-					snap.Raw["oauth_expires"] = expiry.Format(time.RFC3339)
-				} else if creds.RefreshToken != "" {
-					snap.Raw["oauth_status"] = "expired (will refresh)"
-				} else {
-					snap.Raw["oauth_status"] = "expired"
-					snap.Raw["oauth_expired_at"] = expiry.Format(time.RFC3339)
-					snap.Status = core.StatusAuth
-					snap.Message = "OAuth token expired — run `gemini` to re-authenticate"
-				}
-			}
-
-			if creds.Scope != "" {
-				snap.Raw["oauth_scope"] = creds.Scope
-			}
+	hasData := shared.ReadJSON(filepath.Join(configDir, "oauth_creds.json"), &creds)
+	if creds.ExpiryDate > 0 {
+		expiry := time.UnixMilli(creds.ExpiryDate)
+		switch {
+		case time.Now().Before(expiry):
+			snap.Raw["oauth_status"] = "valid"
+			snap.Raw["oauth_expires"] = expiry.Format(time.RFC3339)
+		case creds.RefreshToken != "":
+			snap.Raw["oauth_status"] = "expired (will refresh)"
+		default:
+			snap.Raw["oauth_status"] = "expired"
+			snap.Raw["oauth_expired_at"] = expiry.Format(time.RFC3339)
+			snap.Status = core.StatusAuth
+			snap.Message = "OAuth token expired — run `gemini` to re-authenticate"
 		}
 	}
 
-	accountsFile := filepath.Join(configDir, "google_accounts.json")
-	if data, err := os.ReadFile(accountsFile); err == nil {
-		var accounts googleAccounts
-		if json.Unmarshal(data, &accounts) == nil {
-			hasData = true
-			if accounts.Active != "" {
-				snap.Raw["account_email"] = accounts.Active
-			}
-		}
+	var accounts struct {
+		Active string `json:"active"`
 	}
-
-	settingsFile := filepath.Join(configDir, "settings.json")
-	if data, err := os.ReadFile(settingsFile); err == nil {
-		var settings geminiSettings
-		if json.Unmarshal(data, &settings) == nil {
-			hasData = true
-			if settings.Security.Auth.SelectedType != "" {
-				snap.Raw["auth_type"] = settings.Security.Auth.SelectedType
-			}
-			if settings.Experimental.Plan {
-				snap.Raw["plan_mode"] = "enabled"
-			}
-			if settings.General.PreviewFeatures {
-				snap.Raw["preview_features"] = "enabled"
-			}
-		}
+	hasData = shared.ReadJSON(filepath.Join(configDir, "google_accounts.json"), &accounts) || hasData
+	var settings geminiSettings
+	hasData = shared.ReadJSON(filepath.Join(configDir, "settings.json"), &settings) || hasData
+	if settings.Experimental.Plan {
+		snap.Raw["plan_mode"] = "enabled"
 	}
-
-	idFile := filepath.Join(configDir, "installation_id")
-	if data, err := os.ReadFile(idFile); err == nil {
-		id := strings.TrimSpace(string(data))
-		if id != "" {
-			snap.Raw["installation_id"] = id
-		}
+	if settings.General.PreviewFeatures {
+		snap.Raw["preview_features"] = "enabled"
 	}
+	installID, _ := os.ReadFile(filepath.Join(configDir, "installation_id"))
+	shared.SetNonEmpty(snap.Raw, map[string]string{
+		"oauth_scope":     creds.Scope,
+		"account_email":   cmp.Or(accounts.Active, acct.Hint("email", "")),
+		"auth_type":       settings.Security.Auth.SelectedType,
+		"installation_id": strings.TrimSpace(string(installID)),
+	})
 
-	sessionCount, err := p.readLocalQuotaLimitFallback(filepath.Join(configDir, "tmp"), &snap)
+	sessions, err := p.readLocalQuotaLimitFallback(filepath.Join(configDir, "tmp"), &snap)
 	if err != nil {
 		snap.Raw["session_usage_error"] = err.Error()
 	}
-	if sessionCount > 0 {
-		hasData = true
-	}
+	hasData = hasData || sessions > 0
 
-	binary := acct.Binary
-	if binary == "" {
-		binary = "gemini"
-	}
-	if binPath, err := exec.LookPath(binary); err == nil {
-		snap.Raw["binary"] = binPath
-		var vOut strings.Builder
-		vCmd := exec.CommandContext(ctx, binary, "--version")
-		vCmd.Stdout = &vOut
-		if vCmd.Run() == nil {
-			version := strings.TrimSpace(vOut.String())
-			if version != "" {
-				snap.Raw["cli_version"] = version
-			}
+	binary := cmp.Or(acct.Binary, "gemini")
+	if path, err := exec.LookPath(binary); err == nil {
+		snap.Raw["binary"] = path
+		if out, err := exec.CommandContext(ctx, binary, "--version").Output(); err == nil {
+			shared.SetNonEmpty(snap.Raw, map[string]string{"cli_version": strings.TrimSpace(string(out))})
 		}
 	}
 
-	if acct.RuntimeHints != nil {
-		if email := acct.RuntimeHints["email"]; email != "" && snap.Raw["account_email"] == "" {
-			snap.Raw["account_email"] = email
-		}
-	}
-
-	if creds.RefreshToken != "" {
-		if err := p.fetchUsageFromAPI(ctx, &snap, creds, acct); err != nil {
-			log.Printf("[gemini_cli] quota API error: %v", err)
-			snap.Raw["quota_api_error"] = err.Error()
-		}
-	} else {
+	if creds.RefreshToken == "" {
 		snap.Raw["quota_api"] = "skipped (no refresh token)"
+	} else if err := p.fetchUsageFromAPI(ctx, &snap, creds, acct); err != nil {
+		log.Printf("[gemini_cli] quota API error: %v", err)
+		snap.Raw["quota_api_error"] = err.Error()
 	}
 
-	if !hasData {
+	switch email := snap.Raw["account_email"]; {
+	case !hasData:
 		snap.Status = core.StatusError
 		snap.Message = "No Gemini CLI data found"
-		return snap, nil
+	case snap.Message != "":
+	case email != "":
+		snap.Message = fmt.Sprintf("Gemini CLI (%s)", email)
+	default:
+		snap.Message = "Gemini CLI local data"
 	}
-
-	if snap.Message == "" {
-		if email := snap.Raw["account_email"]; email != "" {
-			snap.Message = fmt.Sprintf("Gemini CLI (%s)", email)
-		} else {
-			snap.Message = "Gemini CLI local data"
-		}
-	}
-
 	return snap, nil
 }

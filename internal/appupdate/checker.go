@@ -26,11 +26,8 @@ type InstallMethod string
 
 const (
 	InstallMethodUnknown       InstallMethod = "unknown"
-	InstallMethodHomebrew      InstallMethod = "homebrew"
 	InstallMethodGoInstall     InstallMethod = "go_install"
 	InstallMethodInstallScript InstallMethod = "install_script"
-	InstallMethodScoop         InstallMethod = "scoop"
-	InstallMethodChocolatey    InstallMethod = "chocolatey"
 )
 
 type CheckOptions struct {
@@ -159,12 +156,6 @@ func detectInstallMethod(executablePath string) InstallMethod {
 	}
 
 	switch {
-	case strings.Contains(path, "/cellar/agentusage/"), strings.Contains(path, "/homebrew/cellar/agentusage/"), path == "/opt/homebrew/bin/agentusage":
-		return InstallMethodHomebrew
-	case strings.Contains(path, "/scoop/apps/agentusage/"):
-		return InstallMethodScoop
-	case strings.Contains(path, "/chocolatey/lib/agentusage/"), strings.Contains(path, "/chocolatey/bin/agentusage"):
-		return InstallMethodChocolatey
 	case looksLikeGoInstallPath(path):
 		return InstallMethodGoInstall
 	case looksLikeInstallScriptPath(path):
@@ -175,12 +166,12 @@ func detectInstallMethod(executablePath string) InstallMethod {
 }
 
 func looksLikeGoInstallPath(path string) bool {
-	if strings.HasSuffix(path, "/go/bin/agentusage") || strings.HasSuffix(path, "/go/bin/agentusage.exe") {
+	if strings.HasSuffix(path, "/go/bin/agentusage") {
 		return true
 	}
 
 	if gobin := normalizePathForMatch(os.Getenv("GOBIN")); gobin != "" {
-		if path == gobin+"/agentusage" || path == gobin+"/agentusage.exe" {
+		if path == gobin+"/agentusage" {
 			return true
 		}
 	}
@@ -190,7 +181,7 @@ func looksLikeGoInstallPath(path string) bool {
 		if gopath == "" {
 			continue
 		}
-		if path == gopath+"/bin/agentusage" || path == gopath+"/bin/agentusage.exe" {
+		if path == gopath+"/bin/agentusage" {
 			return true
 		}
 	}
@@ -198,7 +189,7 @@ func looksLikeGoInstallPath(path string) bool {
 	if home, err := os.UserHomeDir(); err == nil {
 		homePath := normalizePathForMatch(home)
 		if homePath != "" {
-			if path == homePath+"/go/bin/agentusage" || path == homePath+"/go/bin/agentusage.exe" {
+			if path == homePath+"/go/bin/agentusage" {
 				return true
 			}
 		}
@@ -215,7 +206,7 @@ func looksLikeInstallScriptPath(path string) bool {
 	if home, err := os.UserHomeDir(); err == nil {
 		homePath := normalizePathForMatch(home)
 		if homePath != "" {
-			if path == homePath+"/.local/bin/agentusage" || path == homePath+"/bin/agentusage" || path == homePath+"/bin/agentusage.exe" {
+			if path == homePath+"/.local/bin/agentusage" || path == homePath+"/bin/agentusage" {
 				return true
 			}
 		}
@@ -226,16 +217,8 @@ func looksLikeInstallScriptPath(path string) bool {
 
 func upgradeHint(method InstallMethod) string {
 	switch method {
-	case InstallMethodHomebrew:
-		return "brew upgrade nurulislamz/tap/agentusage"
 	case InstallMethodGoInstall:
 		return "go install github.com/nurulislamz/agentusage@latest"
-	case InstallMethodInstallScript:
-		return "curl -fsSL " + defaultInstallScriptURL + " | bash"
-	case InstallMethodScoop:
-		return "scoop update agentusage"
-	case InstallMethodChocolatey:
-		return "choco upgrade agentusage -y"
 	default:
 		return "curl -fsSL " + defaultInstallScriptURL + " | bash"
 	}

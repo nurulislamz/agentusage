@@ -66,7 +66,7 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		snap.Raw["balance_error"] = err.Error()
 	}
 
-	if err := p.fetchRateLimits(ctx, baseURL+modelsPath, apiKey, &snap); err != nil {
+	if err := shared.ProbeRateLimits(ctx, baseURL+modelsPath, apiKey, &snap, p.Client()); err != nil {
 		if snap.Status == core.StatusOK {
 			return snap, nil
 		}
@@ -99,18 +99,16 @@ func (p *Provider) fetchBalance(ctx context.Context, url, apiKey string, snap *c
 		currency = "CNY"
 	}
 
-	total, _ := strconv.ParseFloat(info.TotalBalance, 64)
-	granted, _ := strconv.ParseFloat(info.GrantedBalance, 64)
-	toppedUp, _ := strconv.ParseFloat(info.ToppedUpBalance, 64)
-
-	snap.Metrics["total_balance"] = core.Metric{Remaining: &total, Unit: currency, Window: "current"}
-	snap.Metrics["granted_balance"] = core.Metric{Remaining: &granted, Unit: currency, Window: "current"}
-	snap.Metrics["topped_up_balance"] = core.Metric{Remaining: &toppedUp, Unit: currency, Window: "current"}
-
 	snap.Raw["currency"] = currency
-	snap.Raw["total_balance"] = info.TotalBalance
-	snap.Raw["granted_balance"] = info.GrantedBalance
-	snap.Raw["topped_up_balance"] = info.ToppedUpBalance
+	for key, raw := range map[string]string{
+		"total_balance":     info.TotalBalance,
+		"granted_balance":   info.GrantedBalance,
+		"topped_up_balance": info.ToppedUpBalance,
+	} {
+		v, _ := strconv.ParseFloat(raw, 64)
+		snap.Metrics[key] = core.Metric{Remaining: &v, Unit: currency, Window: "current"}
+		snap.Raw[key] = raw
+	}
 
 	if snap.Status == "" || snap.Status == core.StatusOK {
 		snap.Status = core.StatusOK
@@ -118,8 +116,4 @@ func (p *Provider) fetchBalance(ctx context.Context, url, apiKey string, snap *c
 	}
 
 	return nil
-}
-
-func (p *Provider) fetchRateLimits(ctx context.Context, url, apiKey string, snap *core.UsageSnapshot) error {
-	return shared.ProbeRateLimits(ctx, url, apiKey, snap, p.Client())
 }

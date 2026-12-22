@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -14,10 +13,6 @@ import (
 )
 
 func TestFetchCache_ReturnsCachedSnapshotWithinTTL(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	configDir := filepath.Join(t.TempDir(), ".copilot")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
@@ -82,10 +77,6 @@ exit 1
 }
 
 func TestFetchCache_DoesNotCacheErrorStatus(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	configDir := filepath.Join(t.TempDir(), ".copilot")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
@@ -129,10 +120,6 @@ exit 1
 }
 
 func TestFetchCache_ExpiredSnapshotRefetches(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	configDir := filepath.Join(t.TempDir(), ".copilot")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
@@ -181,9 +168,7 @@ exit 1
 	}
 
 	// Manually expire the snapshot cache.
-	p.cacheMu.Lock()
-	p.apiCache.lastSnapAt = time.Now().Add(-3 * time.Minute)
-	p.cacheMu.Unlock()
+	p.snap.at = time.Now().Add(-3 * time.Minute)
 
 	snap2, err := p.Fetch(context.Background(), acct)
 	if err != nil {
@@ -197,50 +182,7 @@ exit 1
 	}
 }
 
-func TestFetchCache_BinaryResolutionCached(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
-	tmp := t.TempDir()
-	copilotBin := writeTestExe(t, tmp, "copilot", `
-if [ "$1" = "--version" ]; then
-  echo "copilot 1.2.3"
-  exit 0
-fi
-exit 1
-`)
-
-	configDir := filepath.Join(t.TempDir(), ".copilot")
-	if err := os.MkdirAll(configDir, 0o755); err != nil {
-		t.Fatalf("mkdir config dir: %v", err)
-	}
-
-	p := New()
-	acct := testCopilotAccount(copilotBin, configDir, "")
-
-	// First resolution.
-	gh1, cp1 := p.resolveAndCacheBinaries(acct)
-
-	// Second call should hit cache.
-	gh2, cp2 := p.resolveAndCacheBinaries(acct)
-	if gh1 != gh2 || cp1 != cp2 {
-		t.Fatalf("binary resolution mismatch: (%q,%q) vs (%q,%q)", gh1, cp1, gh2, cp2)
-	}
-
-	// Verify cache was populated.
-	p.cacheMu.Lock()
-	if p.apiCache == nil || p.apiCache.binaryResolvedAt.IsZero() {
-		t.Fatal("expected binaryResolvedAt to be set")
-	}
-	p.cacheMu.Unlock()
-}
-
 func TestFetchCache_VersionDetectionCached(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	copilotBin := writeTestExe(t, tmp, "copilot", `
 if [ "$1" = "--version" ]; then
@@ -254,36 +196,26 @@ exit 1
 	ctx := context.Background()
 
 	// First detection spawns subprocess.
-	v1, s1, err := p.detectAndCacheVersion(ctx, "", copilotBin)
+	v1, err := p.detectVersion(ctx, "", copilotBin)
 	if err != nil {
-		t.Fatalf("detectAndCacheVersion() #1 error: %v", err)
+		t.Fatalf("detectVersion() #1 error: %v", err)
 	}
-	if v1 != "copilot 1.2.3" || s1 != "copilot" {
-		t.Fatalf("version = (%q, %q), want (%q, %q)", v1, s1, "copilot 1.2.3", "copilot")
+	if v1 != (versionInfo{"copilot 1.2.3", "copilot"}) {
+		t.Fatalf("version = %+v", v1)
 	}
 
 	// Second call should return from cache.
-	v2, s2, err := p.detectAndCacheVersion(ctx, "", copilotBin)
+	v2, err := p.detectVersion(ctx, "", copilotBin)
 	if err != nil {
-		t.Fatalf("detectAndCacheVersion() #2 error: %v", err)
+		t.Fatalf("detectVersion() #2 error: %v", err)
 	}
-	if v1 != v2 || s1 != s2 {
-		t.Fatalf("version mismatch: (%q,%q) vs (%q,%q)", v1, s1, v2, s2)
+	if v1 != v2 {
+		t.Fatalf("version mismatch: %+v vs %+v", v1, v2)
 	}
 
-	// Verify cache timestamps.
-	p.cacheMu.Lock()
-	if p.apiCache == nil || p.apiCache.versionFetchedAt.IsZero() {
-		t.Fatal("expected versionFetchedAt to be set")
-	}
-	p.cacheMu.Unlock()
 }
 
 func TestFetchCache_AuthStatusCached(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	ghBin := writeTestExe(t, tmp, "gh", `
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
@@ -296,39 +228,33 @@ exit 1
 	p := New()
 	ctx := context.Background()
 
-	out1, ok1 := p.checkAndCacheAuth(ctx, ghBin)
-	if !ok1 {
-		t.Fatal("checkAndCacheAuth() #1 expected ok=true")
+	out1 := p.checkAuth(ctx, ghBin)
+	if !out1.ok {
+		t.Fatal("checkAuth() #1 expected ok=true")
 	}
-	if !strings.Contains(out1, "Logged in") {
-		t.Fatalf("auth output = %q, want Logged in", out1)
+	if !strings.Contains(out1.output, "Logged in") {
+		t.Fatalf("auth output = %q, want Logged in", out1.output)
 	}
 
 	// Second call returns from cache.
-	out2, ok2 := p.checkAndCacheAuth(ctx, ghBin)
-	if !ok2 || out1 != out2 {
-		t.Fatalf("auth cache mismatch: (%q,%v) vs (%q,%v)", out1, ok1, out2, ok2)
+	out2 := p.checkAuth(ctx, ghBin)
+	if !out2.ok || out1 != out2 {
+		t.Fatalf("auth cache mismatch: %+v vs %+v", out1, out2)
 	}
 
 	// Expire and re-check.
-	p.cacheMu.Lock()
-	p.apiCache.authFetchedAt = time.Now().Add(-10 * time.Minute)
-	p.cacheMu.Unlock()
+	p.auth.at = time.Now().Add(-10 * time.Minute)
 
-	out3, ok3 := p.checkAndCacheAuth(ctx, ghBin)
-	if !ok3 {
-		t.Fatal("checkAndCacheAuth() #3 expected ok=true after expiry")
+	out3 := p.checkAuth(ctx, ghBin)
+	if !out3.ok {
+		t.Fatal("checkAuth() #3 expected ok=true after expiry")
 	}
-	if !strings.Contains(out3, "Logged in") {
-		t.Fatalf("auth output after expiry = %q", out3)
+	if !strings.Contains(out3.output, "Logged in") {
+		t.Fatalf("auth output after expiry = %q", out3.output)
 	}
 }
 
 func TestFetchCache_ConcurrentAccess(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	configDir := filepath.Join(t.TempDir(), ".copilot")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {

@@ -108,7 +108,11 @@ func newDaemonInstallCommand() *cobra.Command {
 		Short: "Install the daemon as a system service",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			socketPath, _ := cmd.Flags().GetString("socket-path")
-			if err := daemon.InstallService(strings.TrimSpace(socketPath)); err != nil {
+			manager, err := daemon.NewServiceManager(socketPath)
+			if err == nil {
+				err = manager.Install()
+			}
+			if err != nil {
 				return err
 			}
 			fmt.Println("daemon service installed")
@@ -123,7 +127,11 @@ func newDaemonUninstallCommand() *cobra.Command {
 		Short: "Uninstall the daemon system service",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			socketPath, _ := cmd.Flags().GetString("socket-path")
-			if err := daemon.UninstallService(strings.TrimSpace(socketPath)); err != nil {
+			manager, err := daemon.NewServiceManager(socketPath)
+			if err == nil {
+				err = manager.Uninstall()
+			}
+			if err != nil {
 				return err
 			}
 			fmt.Println("daemon service uninstalled")

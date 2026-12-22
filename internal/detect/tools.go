@@ -1,690 +1,251 @@
 package detect
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
+	"regexp"
 	"strings"
 
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
+func addTool(result *Result, name, binary string) {
+	log.Printf("[detect] Found %s at %q", name, binary)
+	result.Tools = append(result.Tools, DetectedTool{Name: name, BinaryPath: binary, Type: "cli"})
+}
+
+// addBoxes registers an account for every container profile, which are the
+// subdirectories of ~/<containers>. It reports whether there were any.
+func addBoxes(result *Result, containers, provider string, box func(name, dir string) core.AccountConfig) bool {
+	root := filepath.Join(homeDir(), containers)
+	entries, _ := os.ReadDir(root)
+	found := false
+	for _, entry := range entries {
+		if entry.IsDir() {
+			acct := box(entry.Name(), filepath.Join(root, entry.Name()))
+			acct.ID, acct.Provider = provider+"-"+entry.Name(), provider
+			addAccount(result, acct)
+			found = true
+		}
+	}
+	return found
+}
+
 func detectClaudeCode(result *Result) {
-	bin := findBinary("claude")
+	bin := FindBinary("claude")
 	if bin == "" {
 		return
 	}
-
-	home := homeDir()
-	configDir := filepath.Join(home, ".claude")
-	statsFile := filepath.Join(configDir, "stats-cache.json")
-	accountFile := filepath.Join(home, ".claude.json")
-
-	tool := DetectedTool{
-		Name:       "Claude Code CLI",
-		BinaryPath: bin,
-		ConfigDir:  configDir,
-		Type:       "cli",
-	}
-	result.Tools = append(result.Tools, tool)
-
-	log.Printf("[detect] Found Claude Code CLI at %s", bin)
-
-	hasStats := fileExists(statsFile)
-	hasAccount := fileExists(accountFile)
-
-	if hasStats || hasAccount {
-		log.Printf("[detect] Claude Code data found (stats=%v, account=%v)", hasStats, hasAccount)
-
-		acct := core.AccountConfig{
-			ID:       "claude-code",
-			Provider: "claude_code",
-			Auth:     "local",
-		}
-		if hasStats {
-			acct.SetPath("stats_cache", statsFile)
-		}
-		if hasAccount {
-			acct.SetPath("account_config", accountFile)
-		}
+	addTool(result, "Claude Code CLI", bin)
+	if path := filepath.Join(homeDir(), ".claude.json"); fileExists(path) {
+		acct := core.AccountConfig{ID: "claude-code", Provider: "claude_code", Auth: "local"}
+		acct.SetPath("account_config", path)
 		addAccount(result, acct)
-	} else {
-		log.Printf("[detect] Claude Code found but no stats data at expected locations")
 	}
 }
 
-// codexOpenAIAccountID is the account ID we use when adopting an OPENAI_API_KEY
-// stored in ~/.codex/auth.json. It matches the canonical id used by
-// detectEnvKeys so addAccount() de-dupes consistently with the env-var path.
-const codexOpenAIAccountID = "openai"
-
 func detectCodex(result *Result) {
-	home := homeDir()
-	bin := findBinary("codex")
-
-	// 1. Auto-detect all active codex-box container profiles in ~/.codex-containers
-	containersDir := filepath.Join(home, ".codex-containers")
-	hasBoxes := false
-	if dirExists(containersDir) {
-		entries, err := os.ReadDir(containersDir)
-		if err == nil {
-			for _, entry := range entries {
-				if !entry.IsDir() {
-					continue
-				}
-				boxName := entry.Name()
-				boxProfileDir := filepath.Join(containersDir, boxName)
-				boxConfigDir := filepath.Join(boxProfileDir, ".codex")
-				if !dirExists(boxConfigDir) {
-					if dirExists(filepath.Join(boxProfileDir, "sessions")) || fileExists(filepath.Join(boxProfileDir, "auth.json")) {
-						boxConfigDir = boxProfileDir
-					}
-				}
-
-				boxSessionsDir := filepath.Join(boxConfigDir, "sessions")
-				boxAuthFile := filepath.Join(boxConfigDir, "auth.json")
-				hasBoxSessions := dirExists(boxSessionsDir)
-				hasBoxAuth := fileExists(boxAuthFile)
-
-				acct := core.AccountConfig{
-					ID:           fmt.Sprintf("codex-%s", boxName),
-					Provider:     "codex",
-					Auth:         "local",
-					Binary:       bin,
-					RuntimeHints: make(map[string]string),
-				}
-				acct.SetHint("config_dir", boxConfigDir)
-				acct.SetHint("box_name", boxName)
-				if hasBoxSessions {
-					acct.SetHint("sessions_dir", boxSessionsDir)
-				}
-				if hasBoxAuth {
-					acct.SetHint("auth_file", boxAuthFile)
-					email, accountID, planType, _ := extractCodexAuth(boxAuthFile)
-					if email != "" {
-						acct.RuntimeHints["email"] = email
-					}
-					if accountID != "" {
-						acct.RuntimeHints["account_id"] = accountID
-					}
-					if planType != "" {
-						acct.RuntimeHints["plan_type"] = planType
-					}
-				}
-				addAccount(result, acct)
-				hasBoxes = true
-			}
+	bin := FindBinary("codex")
+	addBoxes(result, ".codex-containers", "codex", func(name, dir string) core.AccountConfig {
+		configDir := filepath.Join(dir, ".codex")
+		if !dirExists(configDir) && (dirExists(filepath.Join(dir, "sessions")) || fileExists(filepath.Join(dir, "auth.json"))) {
+			configDir = dir
 		}
-	}
-
-	// 2. Default single-profile Codex config dir
-	configDir := strings.TrimSpace(os.Getenv("CODEX_CONFIG_DIR"))
-	if configDir == "" {
-		configDir = filepath.Join(home, ".codex")
-	}
-
-	if !dirExists(configDir) && bin == "" && !hasBoxes {
-		return
-	}
+		acct := codexAccount(bin, configDir)
+		acct.SetHint("box_name", name)
+		return acct
+	})
 
 	if bin != "" {
-		tool := DetectedTool{
-			Name:       "Codex",
-			BinaryPath: bin,
-			ConfigDir:  configDir,
-			Type:       "cli",
-		}
-		result.Tools = append(result.Tools, tool)
-		log.Printf("[detect] Found Codex CLI at %s", bin)
+		addTool(result, "Codex", bin)
 	}
+	configDir := cmp.Or(strings.TrimSpace(os.Getenv("CODEX_CONFIG_DIR")), filepath.Join(homeDir(), ".codex"))
+	if dirExists(filepath.Join(configDir, "sessions")) || fileExists(filepath.Join(configDir, "auth.json")) {
+		acct := codexAccount(bin, configDir)
+		acct.ID, acct.Provider = "codex-cli", "codex"
+		addAccount(result, acct)
+	}
+}
 
-	sessionsDir := filepath.Join(configDir, "sessions")
+func codexAccount(bin, configDir string) core.AccountConfig {
+	acct := core.AccountConfig{Auth: "local", Binary: bin}
+	acct.SetHint("config_dir", configDir)
 	authFile := filepath.Join(configDir, "auth.json")
+	if !fileExists(authFile) {
+		return acct
+	}
+	acct.SetHint("auth_file", authFile)
+	var auth struct {
+		AccountID string `json:"account_id"`
+		Tokens    struct {
+			IDToken string `json:"id_token"`
+		} `json:"tokens"`
+	}
+	readJSON(authFile, &auth)
+	var claims struct {
+		Email string `json:"email"`
+		Auth  struct {
+			PlanType string `json:"chatgpt_plan_type"`
+		} `json:"https://api.openai.com/auth"`
+	}
+	if parts := strings.Split(auth.Tokens.IDToken, "."); len(parts) > 1 {
+		payload, _ := base64.RawURLEncoding.DecodeString(parts[1])
+		_ = json.Unmarshal(payload, &claims)
+	}
+	acct.SetHint("email", claims.Email)
+	acct.SetHint("plan_type", claims.Auth.PlanType)
+	acct.SetHint("account_id", auth.AccountID)
+	return acct
+}
 
-	hasSessions := dirExists(sessionsDir)
-	hasAuth := fileExists(authFile)
-
-	if !hasSessions && !hasAuth {
+// detectGHCopilot prefers the gh extension over the standalone copilot CLI.
+func detectGHCopilot(result *Result) {
+	acct := core.AccountConfig{ID: "copilot", Provider: "copilot", Auth: "cli", Binary: FindBinary("gh")}
+	if acct.Binary != "" && runQuietly(acct.Binary, "copilot", "--version") == nil {
+		addTool(result, "GitHub Copilot (gh CLI)", acct.Binary)
+		addAccount(result, acct)
 		return
 	}
-
-	log.Printf("[detect] Codex CLI data found (sessions=%v, auth=%v)", hasSessions, hasAuth)
-
-	acct := core.AccountConfig{
-		ID:           "codex-cli",
-		Provider:     "codex",
-		Auth:         "local",
-		Binary:       bin,
-		RuntimeHints: make(map[string]string),
+	// ~/.copilot shows that the standalone CLI has been used.
+	bin, dir := FindBinary("copilot"), filepath.Join(homeDir(), ".copilot")
+	if bin == "" || !dirExists(dir) {
+		return
 	}
-
-	acct.SetHint("config_dir", configDir)
-	acct.RuntimeHints["config_dir"] = configDir
-
-	if hasSessions {
-		acct.SetHint("sessions_dir", sessionsDir)
-		acct.RuntimeHints["sessions_dir"] = sessionsDir
-	}
-
-	if hasAuth {
-		acct.SetHint("auth_file", authFile)
-		acct.RuntimeHints["auth_file"] = authFile
-		email, accountID, planType, openaiAPIKey := extractCodexAuth(authFile)
-		if email != "" {
-			acct.RuntimeHints["email"] = email
-			log.Printf("[detect] Codex account: %s", email)
-		}
-		if accountID != "" {
-			acct.RuntimeHints["account_id"] = accountID
-		}
-		if planType != "" {
-			acct.RuntimeHints["plan_type"] = planType
-			log.Printf("[detect] Codex plan: %s", planType)
-		}
-		// When the user logged in via API key, codex stores the raw
-		// OPENAI_API_KEY at the top level of auth.json (Rust struct field
-		// `#[serde(rename = "OPENAI_API_KEY")] api_key`). Adopt it as a
-		// standard openai account so the openai provider can use it.
-		// Skip if the env var is already set — env wins over file.
-		if openaiAPIKey != "" && os.Getenv("OPENAI_API_KEY") == "" {
-			openai := core.AccountConfig{
-				ID:       codexOpenAIAccountID,
-				Provider: "openai",
-				Auth:     "api_key",
-				Token:    openaiAPIKey,
-			}
-			openai.SetHint("credential_source", "codex_auth_json")
-			before := len(result.Accounts)
-			addAccount(result, openai)
-			if len(result.Accounts) > before {
-				log.Printf("[detect] Adopted OPENAI_API_KEY from %s (key=%s)",
-					authFile, maskKey(openaiAPIKey))
-			}
-		}
-	}
-
+	addTool(result, "GitHub Copilot CLI", bin)
+	acct.Binary = cmp.Or(acct.Binary, bin) // the provider queries quotas through gh
+	acct.SetHint("copilot_binary", bin)
+	acct.SetHint("config_dir", dir)
 	addAccount(result, acct)
 }
 
-type codexAuthFile struct {
-	Tokens       codexTokens `json:"tokens"`
-	AccountID    string      `json:"account_id"`
-	OpenAIAPIKey string      `json:"OPENAI_API_KEY"`
-}
-
-type codexTokens struct {
-	IDToken string `json:"id_token"`
-}
-
-func extractCodexAuth(authFile string) (email, accountID, planType, openaiAPIKey string) {
-	data, err := os.ReadFile(authFile)
-	if err != nil {
-		log.Printf("[detect] Cannot read Codex auth.json: %v", err)
-		return "", "", "", ""
-	}
-
-	var auth codexAuthFile
-	if err := json.Unmarshal(data, &auth); err != nil {
-		log.Printf("[detect] Cannot parse Codex auth.json: %v", err)
-		return "", "", "", ""
-	}
-
-	accountID = auth.AccountID
-	openaiAPIKey = strings.TrimSpace(auth.OpenAIAPIKey)
-
-	if auth.Tokens.IDToken != "" {
-		claims := decodeJWTPayload(auth.Tokens.IDToken)
-		if claims != nil {
-			if e, ok := claims["email"].(string); ok {
-				email = e
-			}
-			if authData, ok := claims["https://api.openai.com/auth"].(map[string]interface{}); ok {
-				if pt, ok := authData["chatgpt_plan_type"].(string); ok {
-					planType = pt
-				}
-			}
-		}
-	}
-
-	return email, accountID, planType, openaiAPIKey
-}
-
-func decodeJWTPayload(token string) map[string]interface{} {
-	parts := strings.SplitN(token, ".", 3)
-	if len(parts) < 2 {
-		return nil
-	}
-
-	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil
-	}
-
-	var claims map[string]interface{}
-	if err := json.Unmarshal(decoded, &claims); err != nil {
-		return nil
-	}
-	return claims
-}
-
-func detectCommandCode(result *Result) {
-	home := homeDir()
-	cmdcConfigDir := ""
-	if home != "" {
-		cDir := filepath.Join(home, ".commandcode")
-		if info, err := os.Stat(cDir); err == nil && info.IsDir() {
-			cmdcConfigDir = cDir
-		}
-	}
-
-	binPath := findCommandCodeBinary()
-	if binPath == "" && cmdcConfigDir == "" {
+func detectGeminiCLI(result *Result) {
+	bin, dir := FindBinary("gemini"), filepath.Join(homeDir(), ".gemini")
+	if bin == "" || !fileExists(filepath.Join(dir, "oauth_creds.json")) &&
+		!fileExists(filepath.Join(dir, "google_accounts.json")) && !fileExists(filepath.Join(dir, "settings.json")) {
 		return
 	}
+	addTool(result, "Gemini CLI", bin)
+	acct := core.AccountConfig{ID: "gemini-cli", Provider: "gemini_cli", Auth: "oauth", Binary: bin}
+	acct.SetHint("config_dir", dir)
+	addAccount(result, acct)
+}
 
-	result.Tools = append(result.Tools, DetectedTool{
-		Name:       "Command Code CLI",
-		BinaryPath: binPath,
-		ConfigDir:  cmdcConfigDir,
-		Type:       "cli",
+func detectAntigravity(result *Result) {
+	bin := FindBinary("agy")
+	hasBoxes := addBoxes(result, ".agy-containers", "antigravity", func(name, dir string) core.AccountConfig {
+		acct := core.AccountConfig{Auth: "local", Binary: bin}
+		acct.SetHint("config_dir", filepath.Join(dir, ".gemini", "antigravity-cli"))
+		acct.SetHint("box_name", name)
+		return acct
 	})
-
-	apiKey := findCommandCodeKey(home)
-
-	acct := core.AccountConfig{
-		ID:        "command_code",
-		Provider:  "command_code",
-		Auth:      "api_key",
-		APIKeyEnv: "COMMAND_CODE_API_KEY",
-		Token:     apiKey,
+	if bin != "" {
+		addTool(result, "Antigravity CLI", bin)
 	}
-	if apiKey != "" {
-		acct.SetHint("credential_source", "command_code_detected")
+	configDir := cmp.Or(strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONFIG_DIR")), filepath.Join(homeDir(), ".gemini", "antigravity-cli"))
+	if dirExists(configDir) || bin != "" && !hasBoxes {
+		acct := core.AccountConfig{ID: "antigravity", Provider: "antigravity", Auth: "local", Binary: bin}
+		acct.SetHint("config_dir", configDir)
+		addAccount(result, acct)
 	}
-	for _, existing := range result.Accounts {
-		if existing.ID == acct.ID {
-			return
-		}
-	}
-	result.Accounts = append(result.Accounts, acct)
-}
-
-func findCommandCodeBinary() string {
-	for _, name := range []string{"command-code", "cmdc", "commandcode"} {
-		if binPath, err := exec.LookPath(name); err == nil && binPath != "" {
-			return binPath
-		}
-	}
-	return ""
-}
-
-func findCommandCodeKey(home string) string {
-	if envKey := os.Getenv("COMMAND_CODE_API_KEY"); strings.TrimSpace(envKey) != "" {
-		return strings.TrimSpace(envKey)
-	}
-	if home == "" {
-		return ""
-	}
-	if key := readCommandCodeAuthJSON(filepath.Join(home, ".commandcode", "auth.json")); key != "" {
-		return key
-	}
-	return readCommandCodeSecretsEnv(filepath.Join(home, ".secrets", "commandcode.env"))
-}
-
-func readCommandCodeAuthJSON(path string) string {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	var payload map[string]any
-	if json.Unmarshal(raw, &payload) != nil {
-		return ""
-	}
-	if k, ok := payload["apiKey"].(string); ok && strings.TrimSpace(k) != "" {
-		return strings.TrimSpace(k)
-	}
-	if k, ok := payload["key"].(string); ok && strings.TrimSpace(k) != "" {
-		return strings.TrimSpace(k)
-	}
-	return ""
-}
-
-func readCommandCodeSecretsEnv(path string) string {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "COMMAND_CODE_API_KEY=") {
-			k := strings.TrimPrefix(line, "COMMAND_CODE_API_KEY=")
-			k = strings.Trim(k, `"' `)
-			if k != "" {
-				return k
-			}
-		}
-	}
-	return ""
 }
 
 func detectCursor(result *Result) {
-	bin := findBinary("cursor")
-
-	home := homeDir()
-	if home == "" {
-		return
-	}
-
-	// 1. Auto-detect all active cursor-box container profiles in ~/.agent-containers and ~/.cursor-containers
-	hasBoxes := false
-	for _, containersDirName := range []string{".agent-containers", ".cursor-containers"} {
-		containersDir := filepath.Join(home, containersDirName)
-		if !dirExists(containersDir) {
-			continue
-		}
-		entries, err := os.ReadDir(containersDir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			boxName := entry.Name()
-			boxConfigDir := filepath.Join(containersDir, boxName, ".cursor")
-
-			acct := core.AccountConfig{
-				ID:           fmt.Sprintf("cursor-%s", boxName),
-				Provider:     "cursor",
-				Auth:         "local",
-				Binary:       bin,
-				RuntimeHints: make(map[string]string),
-			}
-			acct.SetHint("config_dir", boxConfigDir)
-			acct.SetHint("auth_file", filepath.Join(containersDir, boxName, ".config", "cursor", "auth.json"))
-			addAccount(result, acct)
-			hasBoxes = true
-		}
-	}
-
-	// 2. Default single-profile Cursor config dir
-	configDir := strings.TrimSpace(os.Getenv("CURSOR_CONFIG_DIR"))
-	if configDir == "" {
-		configDir = filepath.Join(home, ".cursor")
-	}
-
-	if !dirExists(configDir) && bin == "" {
-		return
-	}
-
-	if bin != "" {
-		log.Printf("[detect] Found Cursor at %s", bin)
-		result.Tools = append(result.Tools, DetectedTool{
-			Name:       "Cursor CLI",
-			BinaryPath: bin,
-			ConfigDir:  configDir,
-			Type:       "cli",
-		})
-	}
-
-	if !hasBoxes {
-		acct := core.AccountConfig{
-			ID:           "cursor",
-			Provider:     "cursor",
-			Auth:         "local",
-			Binary:       bin,
-			RuntimeHints: make(map[string]string),
-		}
+	bin := FindBinary("cursor")
+	account := func(home, configDir string) core.AccountConfig {
+		acct := core.AccountConfig{ID: "cursor", Provider: "cursor", Auth: "local", Binary: bin}
 		acct.SetHint("config_dir", configDir)
 		acct.SetHint("auth_file", filepath.Join(home, ".config", "cursor", "auth.json"))
-		addAccount(result, acct)
+		return acct
+	}
+	hasBoxes := false
+	for _, containers := range []string{".agent-containers", ".cursor-containers"} {
+		hasBoxes = addBoxes(result, containers, "cursor", func(_, dir string) core.AccountConfig {
+			return account(dir, filepath.Join(dir, ".cursor"))
+		}) || hasBoxes
+	}
+	if bin != "" {
+		addTool(result, "Cursor CLI", bin)
+	}
+	configDir := cmp.Or(strings.TrimSpace(os.Getenv("CURSOR_CONFIG_DIR")), filepath.Join(homeDir(), ".cursor"))
+	if !hasBoxes && (bin != "" || dirExists(configDir)) {
+		addAccount(result, account(homeDir(), configDir))
 	}
 }
 
-// opencodeAuthEntry mirrors one provider's slot inside OpenCode's auth.json.
-// OpenCode stores either OAuth credentials (refresh + access + expires) or a
-// raw API key under the same dict key. We only care about API-key entries
-// here; OAuth handling for openai/anthropic/google would require token-
-// exchange against opencode.ai's auth server and is a separate piece of work.
-type opencodeAuthEntry struct {
-	Type string `json:"type"`
-	Key  string `json:"key"`
-}
+var commandCodeKeyRE = regexp.MustCompile(`(?m)^\s*COMMAND_CODE_API_KEY=["' ]*([^"'\s]+)`)
 
-// opencodeAuthMapping maps an OpenCode auth.json provider key to the matching
-// agentusage provider id and the canonical account id we want the credential
-// to land on. The account id is intentionally aligned with what
-// detectEnvKeys produces — addAccount() de-dupes by id, so when the user
-// has both an env var and an OpenCode-stored key the env-var path wins
-// (it runs first in AutoDetect).
-//
-// Both "opencode" (the Zen catalog) and "opencode-go" (the lower-cost Go
-// subscription) land on the same agentusage account id because they share the
-// OPENCODE_API_KEY env var upstream and there's no operational benefit to
-// representing them as two separate tiles — they hit the same Zen models
-// endpoint with the same key (see github.com/anomalyco/opencode dialog-
-// provider.tsx and our provider.go).
-var opencodeAuthMapping = map[string]struct {
-	Provider  string
-	AccountID string
-}{
-	"moonshotai":   {"moonshot", "moonshot-ai"},
-	"openrouter":   {"openrouter", "openrouter"},
-	"zai":          {"zai", "zai"},
-	"opencode":     {"opencode", "opencode"},
-	"opencode-go":  {"opencode", "opencode"},
-	"ollama-cloud": {"ollama", "ollama-cloud"},
-}
-
-// opencodeAuthPaths returns every platform-appropriate candidate path for
-// OpenCode's auth.json, in priority order. Detection short-circuits on the
-// first one that exists.
-//
-// XDG_DATA_HOME, if set, wins on every platform; opencodeAuthPlatformPaths
-// supplies the per-OS rest. OpenCode resolves its data dir through the
-// `xdg-basedir` JS package, which has no Windows special-case and therefore
-// writes to ~/.local/share/opencode/auth.json even on Windows (see
-// anomalyco/opencode#8235) — hence the XDG-style default is probed first there.
-func opencodeAuthPaths() []string {
+func detectCommandCode(result *Result) {
 	home := homeDir()
-	if home == "" {
-		return nil
+	bin := cmp.Or(FindBinary("command-code"), FindBinary("cmdc"), FindBinary("commandcode"))
+	if bin == "" && !dirExists(filepath.Join(home, ".commandcode")) {
+		return
 	}
+	addTool(result, "Command Code CLI", bin)
 
-	var paths []string
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
-		paths = append(paths, filepath.Join(xdg, "opencode", "auth.json"))
+	acct := core.AccountConfig{
+		ID: "command_code", Provider: "command_code", Auth: "api_key",
+		APIKeyEnv: "COMMAND_CODE_API_KEY", Token: strings.TrimSpace(os.Getenv("COMMAND_CODE_API_KEY")),
 	}
-	paths = append(paths, opencodeAuthPlatformPaths(home)...)
-
-	// Deduplicate while preserving order (XDG_DATA_HOME may resolve to the
-	// same path as the default).
-	seen := make(map[string]struct{}, len(paths))
-	out := paths[:0]
-	for _, p := range paths {
-		if _, dup := seen[p]; dup {
-			continue
-		}
-		seen[p] = struct{}{}
-		out = append(out, p)
+	if acct.Token == "" {
+		var auth struct{ APIKey, Key string }
+		readJSON(filepath.Join(home, ".commandcode", "auth.json"), &auth)
+		acct.Token = core.FirstNonEmpty(auth.APIKey, auth.Key)
 	}
-	return out
-}
-
-// opencodeAuthPath returns the first existing candidate from
-// opencodeAuthPaths(). Kept for backward compatibility with call sites and
-// tests that wanted a single "the path" string; callers wanting fallback
-// behaviour should iterate opencodeAuthPaths() directly.
-func opencodeAuthPath() string {
-	for _, p := range opencodeAuthPaths() {
-		if fileExists(p) {
-			return p
+	if acct.Token == "" {
+		secrets, _ := os.ReadFile(filepath.Join(home, ".secrets", "commandcode.env"))
+		if m := commandCodeKeyRE.FindSubmatch(secrets); m != nil {
+			acct.Token = string(m[1])
 		}
 	}
-	// Nothing on disk — return the first candidate so callers that surface
-	// "expected here" diagnostics have something to show.
-	if paths := opencodeAuthPaths(); len(paths) > 0 {
-		return paths[0]
+	if acct.Token != "" {
+		acct.SetHint("credential_source", "command_code_detected")
 	}
-	return ""
+	addAccount(result, acct)
 }
 
-// detectOpenCodeAuth reads OpenCode's auth.json and registers an account for
-// every provider whose entry is an API key (type=="api"). OAuth entries are
-// skipped: agentusage's anthropic/openai/google providers expect API keys for
-// their poll-time probes; using OpenCode's chat-scoped OAuth tokens against
-// /v1/usage / rate-limit endpoints would mostly 401.
+// opencodeAuth is OpenCode's auth.json. OAuth entries carry no key; they are
+// scoped to chat and of no use against the usage endpoints.
+type opencodeAuth map[string]struct {
+	Key string `json:"key"`
+}
+
+// openCodeKey is the Go subscription's key or else the Zen catalog's; both
+// work against the same endpoints.
+func (a opencodeAuth) openCodeKey() string { return cmp.Or(a["opencode-go"].Key, a["opencode"].Key) }
+
 func detectOpenCodeAuth(result *Result) {
-	path := opencodeAuthPath()
-	if path == "" {
-		return
+	home := homeDir()
+	dirs := []string{filepath.Join(home, ".local", "share")}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		dirs = append([]string{xdg}, dirs...)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			log.Printf("[detect] OpenCode auth.json read error: %v", err)
-		}
-		return
+	if configDir, err := os.UserConfigDir(); err == nil {
+		dirs = append(dirs, configDir)
 	}
-
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		log.Printf("[detect] OpenCode auth.json parse error: %v", err)
-		return
-	}
-
-	matched := 0
-	skipped := 0
-	for opencodeKey, target := range opencodeAuthMapping {
-		slot, ok := raw[opencodeKey]
-		if !ok {
-			continue
-		}
-		var entry opencodeAuthEntry
-		if err := json.Unmarshal(slot, &entry); err != nil {
-			log.Printf("[detect] OpenCode auth.json[%s] parse error: %v", opencodeKey, err)
-			continue
-		}
-		if entry.Type != "api" {
-			// OAuth or unrecognised; surface counts but don't try to use it.
-			skipped++
-			continue
-		}
-		if entry.Key == "" {
-			continue
-		}
-
-		// Token is a runtime-only field (json:"-"); it lives in the account
-		// in-memory and is re-populated on each AutoDetect run.
-		acct := core.AccountConfig{
-			ID:       target.AccountID,
-			Provider: target.Provider,
-			Auth:     "api_key",
-			Token:    entry.Key,
-		}
-		acct.SetHint("credential_source", "opencode_auth_json")
-
-		// addAccount de-dupes by ID, so if env-var detection already put
-		// something on the same slot, this is a no-op — env var wins.
-		before := len(result.Accounts)
-		addAccount(result, acct)
-		if len(result.Accounts) > before {
-			matched++
-			masked := maskKey(entry.Key)
-			log.Printf("[detect] OpenCode auth.json: %s → %s/%s (key=%s)",
-				opencodeKey, target.Provider, target.AccountID, masked)
+	for _, dir := range dirs {
+		if path := filepath.Join(dir, "opencode", "auth.json"); dir != "" && fileExists(path) {
+			var auth opencodeAuth
+			readJSON(path, &auth)
+			for provider, key := range map[string]string{"opencode": auth.openCodeKey(), "openrouter": auth["openrouter"].Key} {
+				if key != "" {
+					adoptKey(result, provider, "", key, "opencode_auth_json")
+				}
+			}
+			break
 		}
 	}
-	if matched > 0 || skipped > 0 {
-		log.Printf("[detect] OpenCode auth.json: %d api-key accounts adopted, %d oauth/other entries skipped", matched, skipped)
-	}
 
-	// Auto-detect all active opencode-box container profiles in ~/.opencode-containers
-	containersDir := filepath.Join(homeDir(), ".opencode-containers")
-	detectOpenCodeBoxes(result, containersDir)
-}
-
-func detectOpenCodeBoxes(result *Result, containersDir string) {
-	if !dirExists(containersDir) {
-		return
-	}
-	entries, err := os.ReadDir(containersDir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		boxName := entry.Name()
-		boxAuthFile := filepath.Join(containersDir, boxName, "share", "auth.json")
-		boxDBFile := filepath.Join(containersDir, boxName, "share", "opencode.db")
-
-		acct := core.AccountConfig{
-			ID:           fmt.Sprintf("opencode-%s", boxName),
-			Provider:     "opencode",
-			Auth:         "api_key",
-			RuntimeHints: make(map[string]string),
-		}
-		acct.SetHint("db_path", boxDBFile)
-		acct.SetHint("auth_path", boxAuthFile)
-		acct.SetHint("container", boxName)
-
-		if token := extractBoxToken(boxAuthFile); token != "" {
-			acct.Token = token
+	addBoxes(result, ".opencode-containers", "opencode", func(_, dir string) core.AccountConfig {
+		var auth opencodeAuth
+		readJSON(filepath.Join(dir, "share", "auth.json"), &auth)
+		acct := core.AccountConfig{Auth: "api_key", Token: auth.openCodeKey()}
+		if acct.Token != "" {
 			acct.SetHint("credential_source", "opencode_box_auth_json")
 		}
-		addAccount(result, acct)
-	}
-}
-
-func extractBoxToken(boxAuthFile string) string {
-	if !fileExists(boxAuthFile) {
-		return ""
-	}
-	authData, err := os.ReadFile(boxAuthFile)
-	if err != nil {
-		return ""
-	}
-	var boxRaw map[string]json.RawMessage
-	if err := json.Unmarshal(authData, &boxRaw); err != nil {
-		return ""
-	}
-	for _, keyName := range []string{"opencode-go", "opencode"} {
-		slot, ok := boxRaw[keyName]
-		if !ok {
-			continue
-		}
-		var boxEntry opencodeAuthEntry
-		if err := json.Unmarshal(slot, &boxEntry); err == nil && boxEntry.Key != "" {
-			return boxEntry.Key
-		}
-	}
-	return ""
-}
-
-// opencodeAuthPlatformPaths returns the non-XDG_DATA_HOME candidates: the XDG
-// default everywhere, plus Application Support on macOS (for users who pinned
-// it there) and %LOCALAPPDATA% / %APPDATA% forward-compat fallbacks on Windows.
-func opencodeAuthPlatformPaths(home string) []string {
-	paths := []string{filepath.Join(home, ".local", "share", "opencode", "auth.json")}
-	switch runtime.GOOS {
-	case "darwin":
-		paths = append(paths, filepath.Join(home, "Library", "Application Support", "opencode", "auth.json"))
-	case "windows":
-		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
-			paths = append(paths, filepath.Join(localAppData, "opencode", "auth.json"))
-		}
-		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
-			paths = append(paths, filepath.Join(appData, "opencode", "auth.json"))
-		} else {
-			paths = append(paths, filepath.Join(home, "AppData", "Roaming", "opencode", "auth.json"))
-		}
-	}
-	return paths
+		return acct
+	})
 }

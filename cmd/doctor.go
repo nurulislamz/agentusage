@@ -141,7 +141,7 @@ func checkDoctorConfig(d *DoctorChecker) {
 	credPath := config.CredentialsPath()
 	if fi, err := os.Stat(credPath); err == nil {
 		mode := fi.Mode().Perm()
-		if runtime.GOOS != "windows" && mode != 0o600 && mode != 0o400 {
+		if mode != 0o600 && mode != 0o400 {
 			d.Warn("Credentials permissions: %s has mode %#o (recommended: 0600)", credPath, mode)
 		}
 		creds, credErr := config.LoadCredentials()
@@ -170,15 +170,11 @@ func checkDoctorConfig(d *DoctorChecker) {
 
 func checkDoctorDaemon(d *DoctorChecker, _ bool) {
 	socketPath := daemon.ResolveSocketPath()
-	if strings.TrimSpace(socketPath) == "" {
-		defaultSock, _ := config.DefaultSocketPath()
-		socketPath = defaultSock
-	}
 
 	manager, err := daemon.NewServiceManager(socketPath)
-	if err == nil && manager.IsSupported() {
+	if err == nil {
 		if manager.IsInstalled() {
-			d.OK("Daemon Service: installed (%s)", manager.Kind)
+			d.OK("Daemon Service: installed (systemd)")
 		} else {
 			d.Info("Daemon Service: not installed (run 'agentusage daemon install')")
 		}
@@ -193,7 +189,7 @@ func checkDoctorDaemon(d *DoctorChecker, _ bool) {
 		ver := daemon.HealthVersion(health)
 		d.OK("Daemon Runtime: active & healthy (version: %s, socket: %s)", ver, socketPath)
 	} else {
-		if manager.IsSupported() && manager.IsInstalled() {
+		if manager.IsInstalled() {
 			d.Warn("Daemon Runtime: service installed but not responding (%v)", healthErr)
 		} else {
 			d.Info("Daemon Runtime: not running (direct poll mode active)")
@@ -203,8 +199,7 @@ func checkDoctorDaemon(d *DoctorChecker, _ bool) {
 	snapsPath, err := config.DefaultSnapshotsPath()
 	if err == nil {
 		if fi, statErr := os.Stat(snapsPath); statErr == nil {
-			store := daemon.NewSnapshotStore(snapsPath)
-			snaps, loadErr := store.Load()
+			snaps, loadErr := daemon.LoadSnapshots(snapsPath)
 			if loadErr != nil {
 				d.Warn("Snapshots File: %s (unparseable: %v)", snapsPath, loadErr)
 			} else {

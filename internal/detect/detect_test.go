@@ -3,7 +3,6 @@ package detect
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -62,16 +61,12 @@ func TestAutoDetect_PrecedenceShellRCWinsWhenEnvUnset(t *testing.T) {
 }
 
 // TestAutoDetect_PrecedenceEnvVarBeatsAllFiles asserts an env var set in the
-// process beats a different value in a shell rc / aider config.
+// process beats a different value in a shell rc.
 func TestAutoDetect_PrecedenceEnvVarBeatsAllFiles(t *testing.T) {
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, ".zshrc"),
 		[]byte("export OPENCODE_API_KEY=sk-from-zshrc\n"), 0o600); err != nil {
 		t.Fatalf("write zshrc: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".aider.conf.yml"),
-		[]byte("openai-api-key: sk-from-aider\n"), 0o600); err != nil {
-		t.Fatalf("write aider: %v", err)
 	}
 	setHome(t, home)
 	t.Setenv("PATH", "")
@@ -171,26 +166,6 @@ func TestAddAccount_NoDuplicates(t *testing.T) {
 	}
 }
 
-func TestResultSummary(t *testing.T) {
-	result := Result{
-		Tools: []DetectedTool{
-			{Name: "Test IDE", Type: "ide", BinaryPath: "/usr/bin/test"},
-		},
-	}
-	summary := result.Summary()
-	if summary == "" {
-		t.Error("Expected non-empty summary")
-	}
-}
-
-func TestResultSummary_Empty(t *testing.T) {
-	result := Result{}
-	summary := result.Summary()
-	if summary == "" {
-		t.Error("Expected non-empty summary even when nothing detected")
-	}
-}
-
 func TestFindBinary_UsesExtraDetectBinDirs(t *testing.T) {
 	tmp := t.TempDir()
 	name := "agentusage-testbin"
@@ -199,17 +174,13 @@ func TestFindBinary_UsesExtraDetectBinDirs(t *testing.T) {
 	t.Setenv("PATH", "")
 	t.Setenv("AGENTUSAGE_DETECT_BIN_DIRS", tmp)
 
-	got := findBinary(name)
+	got := FindBinary(name)
 	if got != path {
-		t.Fatalf("findBinary() = %q, want %q", got, path)
+		t.Fatalf("FindBinary() = %q, want %q", got, path)
 	}
 }
 
 func TestFindBinary_SkipsNonExecutableFiles(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix execute bit semantics do not apply on windows")
-	}
-
 	tmp := t.TempDir()
 	name := "agentusage-testbin-noexec"
 	path := filepath.Join(tmp, name)
@@ -220,30 +191,21 @@ func TestFindBinary_SkipsNonExecutableFiles(t *testing.T) {
 	t.Setenv("PATH", "")
 	t.Setenv("AGENTUSAGE_DETECT_BIN_DIRS", tmp)
 
-	if got := findBinary(name); got != "" {
-		t.Fatalf("findBinary() = %q, want empty for non-executable", got)
+	if got := FindBinary(name); got != "" {
+		t.Fatalf("FindBinary() = %q, want empty for non-executable", got)
 	}
 }
 
-// setHome redirects the home directory for the test. On Windows, homeDir()
-// resolves via os.UserHomeDir() which reads %USERPROFILE%, not $HOME, so we
-// must set both for tests to be portable.
+// setHome redirects the home directory for the test.
 func setHome(t *testing.T, dir string) {
 	t.Helper()
 	t.Setenv("HOME", dir)
-	if runtime.GOOS == "windows" {
-		t.Setenv("USERPROFILE", dir)
-	}
 }
 
-// writeFakeBinary writes a fake executable that findBinary can discover. On
-// Windows findBinary appends ".exe", so the fixture must too. Returns the
-// path actually written (with ".exe" on Windows).
+// writeFakeBinary writes a fake executable that FindBinary can discover and
+// returns its path.
 func writeFakeBinary(t *testing.T, dir, name string) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
 	p := filepath.Join(dir, name)
 	if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatalf("write fake bin %s: %v", name, err)
@@ -262,10 +224,6 @@ func writeExe(t *testing.T, dir, name, body string) string {
 }
 
 func TestDetectGHCopilot_StandaloneBinaryDetected(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	home := t.TempDir()
 
@@ -278,8 +236,8 @@ func TestDetectGHCopilot_StandaloneBinaryDetected(t *testing.T) {
 		t.Fatalf("mkdir %s: %v", copilotDir, err)
 	}
 
-	// Restrict PATH to only the temp dir. Note: findBinary also searches
-	// hardcoded system dirs (e.g. /opt/homebrew/bin), so gh may still be
+	// Restrict PATH to only the temp dir. Note: FindBinary also searches
+	// hardcoded system dirs (e.g. /usr/local/bin), so gh may still be
 	// found on machines where it is installed. The key assertion is that the
 	// standalone copilot path ends up in RuntimeHints regardless.
 	t.Setenv("PATH", tmp)
@@ -322,14 +280,10 @@ func TestDetectGHCopilot_StandaloneBinaryDetected(t *testing.T) {
 }
 
 func TestDetectGHCopilot_StandaloneBinaryNoGH(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	// Check if gh exists in hardcoded system dirs. If it does, we cannot
-	// fully isolate the "no gh" scenario without refactoring findBinary,
+	// fully isolate the "no gh" scenario without refactoring FindBinary,
 	// so skip this test on machines with gh installed.
-	if findBinary("gh") != "" {
+	if FindBinary("gh") != "" {
 		t.Skip("gh binary found on system; cannot test no-gh fallback path")
 	}
 
@@ -362,10 +316,6 @@ func TestDetectGHCopilot_StandaloneBinaryNoGH(t *testing.T) {
 }
 
 func TestDetectGHCopilot_GHCopilotTakesPrecedence(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	home := t.TempDir()
 
@@ -411,10 +361,6 @@ func TestDetectGHCopilot_GHCopilotTakesPrecedence(t *testing.T) {
 }
 
 func TestDetectGHCopilot_StandaloneBinaryWithGH(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	home := t.TempDir()
 
@@ -453,10 +399,6 @@ func TestDetectGHCopilot_StandaloneBinaryWithGH(t *testing.T) {
 }
 
 func TestDetectGHCopilot_SkipsWithoutCopilotDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	home := t.TempDir()
 
@@ -479,10 +421,6 @@ func TestDetectGHCopilot_SkipsWithoutCopilotDir(t *testing.T) {
 }
 
 func TestDetectGHCopilot_SkipsWhenNoBinaries(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses shell scripts")
-	}
-
 	tmp := t.TempDir()
 	home := t.TempDir()
 
@@ -630,13 +568,12 @@ func TestDetectCursor_ConfigDirAndMultipleBoxes_NoStatusFileHint(t *testing.T) {
 	}
 }
 
-// withCleanCredentialEnv resets HOME / APPDATA / known env vars to safe
+// withCleanCredentialEnv resets HOME and known env vars to safe
 // defaults so credential-file probes only see what tests deliberately set up.
 func withCleanCredentialEnv(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	setHome(t, home)
-	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	t.Setenv("PATH", "")
 	t.Setenv("AGENTUSAGE_DETECT_BIN_DIRS", "")
 	for _, m := range envKeyMapping {
@@ -646,22 +583,19 @@ func withCleanCredentialEnv(t *testing.T) string {
 }
 
 func TestProbeClaudeCodeCredentialsFile_AnnotatesExistingAccount(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("macOS uses the keychain probe instead of this file path")
-	}
 	home := withCleanCredentialEnv(t)
 
 	credPath := filepath.Join(home, ".claude", ".credentials.json")
 	if err := os.MkdirAll(filepath.Dir(credPath), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	body := `{"accessToken": "ya29.fake-claude-access-token", "refreshToken": "rt-fake", "expiresAt": 9999999999}`
+	body := `{"claudeAiOauth": {"accessToken": "fake-claude-access-token", "refreshToken": "rt-fake", "expiresAt": 9999999999}}`
 	if err := os.WriteFile(credPath, []byte(body), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
 	var result Result
-	probeClaudeCodeCredentialsFile(&result)
+	detectCredentialFiles(&result, homeDir())
 
 	if len(result.Accounts) != 1 {
 		t.Fatalf("expected 1 account, got %+v", result.Accounts)
@@ -678,34 +612,9 @@ func TestProbeClaudeCodeCredentialsFile_AnnotatesExistingAccount(t *testing.T) {
 	}
 }
 
-func TestProbeClaudeCodeCredentialsFile_DarwinIsNoOp(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("darwin-only assertion")
-	}
-	home := withCleanCredentialEnv(t)
-	credPath := filepath.Join(home, ".claude", ".credentials.json")
-	if err := os.MkdirAll(filepath.Dir(credPath), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(credPath, []byte(`{"accessToken":"x"}`), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	var result Result
-	probeClaudeCodeCredentialsFile(&result)
-	for _, a := range result.Accounts {
-		if a.ID == "claude-code" {
-			t.Errorf("on darwin, file probe should defer to keychain probe; got %+v", a)
-		}
-	}
-}
-
 func TestProbeGHHostsFile_AnnotatesExistingCopilot(t *testing.T) {
 	home := withCleanCredentialEnv(t)
 	hostsDir := filepath.Join(home, ".config", "gh")
-	if runtime.GOOS == "windows" {
-		hostsDir = filepath.Join(home, "AppData", "Roaming", "GitHub CLI")
-	}
 	if err := os.MkdirAll(hostsDir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -719,7 +628,7 @@ func TestProbeGHHostsFile_AnnotatesExistingCopilot(t *testing.T) {
 	}
 
 	var result Result
-	probeGHHostsFile(&result)
+	detectCredentialFiles(&result, homeDir())
 
 	var found bool
 	for _, a := range result.Accounts {
@@ -738,9 +647,6 @@ func TestProbeGHHostsFile_AnnotatesExistingCopilot(t *testing.T) {
 func TestProbeGHHostsFile_NoOAuthTokenIsNoOp(t *testing.T) {
 	home := withCleanCredentialEnv(t)
 	hostsDir := filepath.Join(home, ".config", "gh")
-	if runtime.GOOS == "windows" {
-		hostsDir = filepath.Join(home, "AppData", "Roaming", "GitHub CLI")
-	}
 	if err := os.MkdirAll(hostsDir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -754,138 +660,17 @@ func TestProbeGHHostsFile_NoOAuthTokenIsNoOp(t *testing.T) {
 	}
 
 	var result Result
-	probeGHHostsFile(&result)
+	detectCredentialFiles(&result, homeDir())
 	if len(result.Accounts) != 0 {
 		t.Errorf("expected 0 accounts when oauth_token absent, got %+v", result.Accounts)
-	}
-}
-
-func TestProbeGcloudADCFile_AnnotatesGeminiAccount(t *testing.T) {
-	home := withCleanCredentialEnv(t)
-	adcDir := filepath.Join(home, ".config", "gcloud")
-	if runtime.GOOS == "windows" {
-		adcDir = filepath.Join(home, "AppData", "Roaming", "gcloud")
-	}
-	if err := os.MkdirAll(adcDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	body := `{
-		"type": "authorized_user",
-		"client_id": "fake.apps.googleusercontent.com",
-		"client_secret": "fake-secret",
-		"refresh_token": "1//fake-refresh-token"
-	}`
-	if err := os.WriteFile(filepath.Join(adcDir, "application_default_credentials.json"), []byte(body), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	// Pre-existing gemini_api account that the probe should annotate.
-	result := Result{Accounts: []core.AccountConfig{{
-		ID:       "gemini-api",
-		Provider: "gemini_api",
-		Auth:     "api_key",
-	}}}
-	probeGcloudADCFile(&result)
-
-	if len(result.Accounts) != 1 {
-		t.Fatalf("expected 1 account (annotation, no new), got %d", len(result.Accounts))
-	}
-	if result.Accounts[0].Hint("gcloud_adc", "") == "" {
-		t.Errorf("gcloud_adc hint not set on gemini account")
-	}
-}
-
-func TestProbeGcloudADCFile_ServiceAccountSkipped(t *testing.T) {
-	home := withCleanCredentialEnv(t)
-	adcDir := filepath.Join(home, ".config", "gcloud")
-	if runtime.GOOS == "windows" {
-		adcDir = filepath.Join(home, "AppData", "Roaming", "gcloud")
-	}
-	if err := os.MkdirAll(adcDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	body := `{"type": "service_account", "client_email": "sa@p.iam.gserviceaccount.com"}`
-	if err := os.WriteFile(filepath.Join(adcDir, "application_default_credentials.json"), []byte(body), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	result := Result{Accounts: []core.AccountConfig{{ID: "gemini-api", Provider: "gemini_api"}}}
-	probeGcloudADCFile(&result)
-	if v := result.Accounts[0].Hint("gcloud_adc", ""); v != "" {
-		t.Errorf("service-account JSON should not annotate; got %q", v)
 	}
 }
 
 func TestProbeAllFiles_NoFilesPresent_NoOp(t *testing.T) {
 	withCleanCredentialEnv(t)
 	var result Result
-	detectCredentialFiles(&result) // must not panic
+	detectCredentialFiles(&result, homeDir()) // must not panic
 	if len(result.Accounts) != 0 {
 		t.Errorf("expected 0 accounts, got %+v", result.Accounts)
 	}
-}
-
-// shimSecurityCLI replaces the system `security` binary with a stub that
-// returns the given exit code. We do this by prepending a temp dir to the
-// /usr/bin/security path... but exec.Command uses an absolute path so we
-// can't shim it that way. Instead the production code uses /usr/bin/security
-// directly. We can still test the wiring by exercising the real CLI when
-// available (skipped if not), and by directly testing the shim function
-// on a service name that should never exist.
-func TestKeychainGenericPasswordExists_MissingServiceReturnsFalse(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("darwin only")
-	}
-	// Pick a service name that is overwhelmingly unlikely to exist.
-	ok := keychainGenericPasswordExists("agentusage-fake-service-does-not-exist-9876543210")
-	if ok {
-		t.Errorf("keychainGenericPasswordExists for nonexistent service = true, want false")
-	}
-}
-
-func TestDetectMacOSKeychainCredentials_AnnotatesExistingAccount(t *testing.T) {
-	// Pre-populate a claude-code account; if the keychain entry happens to
-	// exist on this CI machine, we expect annotation. If not, the test still
-	// passes (the detector simply does nothing). The contract we verify:
-	// when keychain entry is present, the existing account gains the hint.
-	if runtime.GOOS != "darwin" {
-		t.Skip("darwin only")
-	}
-
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	result := Result{Accounts: []core.AccountConfig{{
-		ID:       "claude-code",
-		Provider: "claude_code",
-		Auth:     "local",
-	}}}
-	before := result.Accounts[0].Hint("credential_source", "")
-
-	detectMacOSKeychainCredentials(&result)
-
-	// The detector either annotated the account (keychain entry exists) or
-	// did nothing (entry missing). Either way the account count must not grow,
-	// because we already had one.
-	if len(result.Accounts) != 1 {
-		t.Fatalf("expected exactly 1 account, got %d", len(result.Accounts))
-	}
-	after := result.Accounts[0].Hint("credential_source", "")
-	if after != before && after != "keychain:Claude Code-credentials" {
-		t.Errorf("if hint changed, it must be the documented value; got %q", after)
-	}
-}
-
-func TestDetectMacOSKeychainCredentials_AbsentKeychainIsSafe(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("darwin only")
-	}
-	// Empty result; if keychain entry doesn't exist, detector adds nothing.
-	// If it DOES exist (developer machine running tests), detector adds a
-	// minimal claude-code account. Both are valid — the only requirement is
-	// no panic and a valid Result.
-	var result Result
-	detectMacOSKeychainCredentials(&result) // must not panic
 }

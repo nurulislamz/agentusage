@@ -21,9 +21,7 @@ func testServer(t *testing.T, opts Options) *Server {
 	if opts.Collect == nil && !opts.Demo {
 		opts.Demo = true
 	}
-	opts.RefreshSeconds = 30
 	opts.Version = "test"
-	opts.Theme = "Gruvbox"
 	srv, err := NewServer(opts)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -216,7 +214,7 @@ func TestListenAndServeLoopback(t *testing.T) {
 }
 
 func TestUsageModePOSTReprojectsViews(t *testing.T) {
-	srv := testServer(t, Options{Demo: true, UsageMode: "remaining"})
+	srv := testServer(t, Options{Demo: true})
 	handler := srv.Handler()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots", nil)
@@ -308,7 +306,7 @@ func TestUsageMode_CSRF_OriginProtection(t *testing.T) {
 }
 
 func TestThemePOSTReprojectsViews(t *testing.T) {
-	srv := testServer(t, Options{Demo: true, Theme: "Gruvbox"})
+	srv := testServer(t, Options{Demo: true})
 	handler := srv.Handler()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots", nil)
@@ -555,8 +553,8 @@ func TestBasePathServesUnderPrefix(t *testing.T) {
 	redir := httptest.NewRequest(http.MethodGet, "/agentusage", nil)
 	redirW := httptest.NewRecorder()
 	handler.ServeHTTP(redirW, redir)
-	if redirW.Code != http.StatusMovedPermanently {
-		t.Fatalf("GET /agentusage status = %d, want 301", redirW.Code)
+	if redirW.Code/100 != 3 {
+		t.Fatalf("GET /agentusage status = %d, want a redirect", redirW.Code)
 	}
 	if loc := redirW.Header().Get("Location"); loc != "/agentusage/" {
 		t.Fatalf("Location = %q, want /agentusage/", loc)

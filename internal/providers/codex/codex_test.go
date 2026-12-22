@@ -646,7 +646,7 @@ func TestFindLatestSessionFile(t *testing.T) {
 	newerFile := filepath.Join(newerDir, "rollout-newer.jsonl")
 	os.WriteFile(newerFile, []byte("{}"), 0644)
 
-	found, err := findLatestSessionFile(tmpDir)
+	found, _, err := findLatestSessionFile(tmpDir)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -676,7 +676,7 @@ func TestMain(m *testing.M) {
 
 func TestFindLastTokenCountDoesNotScanLargeHistoricalPrefix(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollout-large-prefix.jsonl")
-	largeHistoricalLine := `{"type":"response_item","payload":{"type":"function_call_output","output":"` + strings.Repeat("x", maxScannerBufferSize) + `"}}` + "\n"
+	largeHistoricalLine := `{"type":"response_item","payload":{"type":"function_call_output","output":"` + strings.Repeat("x", 32<<20) + `"}}` + "\n"
 	latest := `{"timestamp":"2026-07-17T10:00:02Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":25,"window_minutes":300}}}}` + "\n"
 	if err := os.WriteFile(path, []byte(largeHistoricalLine+latest), 0o644); err != nil {
 		t.Fatalf("write session: %v", err)
@@ -689,7 +689,7 @@ func TestFindLastTokenCountDoesNotScanLargeHistoricalPrefix(t *testing.T) {
 	if payload == nil || payload.RateLimits == nil || payload.RateLimits.Primary == nil {
 		t.Fatal("findLastTokenCount() returned no rate limits")
 	}
-	if got := payload.RateLimits.Primary.UsedPercent; got != 25 {
+	if got := *payload.RateLimits.Primary.UsedPercent; got != 25 {
 		t.Fatalf("used_percent = %v, want 25", got)
 	}
 }

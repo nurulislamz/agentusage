@@ -3,46 +3,13 @@ package core
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestTracef_And_DebugEnabled(t *testing.T) {
 	_ = DebugEnabled()
 	Tracef("trace message with arg %d", 123)
-}
-
-func TestSystemClock_Now(t *testing.T) {
-	clock := SystemClock{}
-	now := clock.Now()
-	if now.IsZero() {
-		t.Error("SystemClock.Now() returned zero time")
-	}
-}
-
-func TestSortedCompactStrings_Cases(t *testing.T) {
-	// 1. Nil / empty
-	if got := SortedCompactStrings(nil); got != nil {
-		t.Errorf("SortedCompactStrings(nil) = %v, want nil", got)
-	}
-	if got := SortedCompactStrings([]string{"", "  ", "\t"}); got != nil {
-		t.Errorf("SortedCompactStrings(whitespace) = %v, want nil", got)
-	}
-
-	// 2. Deduplication and sorting
-	input := []string{" beta ", "alpha", "beta", "  gamma  ", "alpha"}
-	got := SortedCompactStrings(input)
-	want := []string{"alpha", "beta", "gamma"}
-	if len(got) != len(want) {
-		t.Fatalf("SortedCompactStrings len = %d, want %d", len(got), len(want))
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("got[%d] = %q, want %q", i, got[i], want[i])
-		}
-	}
 }
 
 func TestAccountConfig_PathsAndHints(t *testing.T) {
@@ -185,42 +152,6 @@ func TestFirstNonEmpty(t *testing.T) {
 	}
 }
 
-func TestLogThrottleAllow(t *testing.T) {
-	throttle := NewLogThrottle(4, time.Minute)
-	now := time.Date(2026, 3, 9, 12, 0, 0, 0, time.UTC)
-
-	if !throttle.Allow("read_model", 2*time.Second, now) {
-		t.Fatal("first call should be allowed")
-	}
-	if throttle.Allow("read_model", 2*time.Second, now.Add(time.Second)) {
-		t.Fatal("second call inside interval should be blocked")
-	}
-	if !throttle.Allow("read_model", 2*time.Second, now.Add(3*time.Second)) {
-		t.Fatal("call after interval should be allowed")
-	}
-}
-
-func TestLogThrottlePrunesOldestEntries(t *testing.T) {
-	throttle := NewLogThrottle(2, time.Minute)
-	base := time.Date(2026, 3, 9, 12, 0, 0, 0, time.UTC)
-
-	if !throttle.Allow("a", 0, base) {
-		t.Fatal("expected a")
-	}
-	if !throttle.Allow("b", 0, base.Add(time.Second)) {
-		t.Fatal("expected b")
-	}
-	if !throttle.Allow("c", 0, base.Add(2*time.Second)) {
-		t.Fatal("expected c")
-	}
-	if len(throttle.lastAt) != 2 {
-		t.Fatalf("len(lastAt) = %d, want 2", len(throttle.lastAt))
-	}
-	if _, ok := throttle.lastAt["a"]; ok {
-		t.Fatal("oldest entry should have been pruned")
-	}
-}
-
 func TestUserLocalBinDir(t *testing.T) {
 	home := t.TempDir()
 	setHome(t, home)
@@ -275,9 +206,6 @@ func TestEnsureUserLocalBinOnPATH(t *testing.T) {
 func setHome(t *testing.T, home string) {
 	t.Helper()
 	t.Setenv("HOME", home)
-	if runtime.GOOS == "windows" {
-		t.Setenv("USERPROFILE", home)
-	}
 }
 
 func TestWriteFileAtomic(t *testing.T) {
@@ -292,7 +220,7 @@ func TestWriteFileAtomic(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != "new" {
 		t.Errorf("content = %q, want %q", got, "new")
 	}
-	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {

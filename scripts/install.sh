@@ -33,7 +33,7 @@ Usage:
 
 Options:
   --version      Install a specific version (default: latest release)
-  --install-dir  Installation directory (default: /usr/local/bin if writable, otherwise ~/.local/bin; on Windows: ~/bin)
+  --install-dir  Installation directory (default: /usr/local/bin if writable, otherwise ~/.local/bin)
   -h, --help     Show this help
 
 Environment variables:
@@ -141,8 +141,6 @@ detect_platform() {
 
   case "$os_raw" in
     Linux) os="linux" ;;
-    Darwin) os="darwin" ;;
-    MINGW*|MSYS*|CYGWIN*) os="windows" ;;
     *)
       die "unsupported OS for this script: ${os_raw}"
       ;;
@@ -185,19 +183,8 @@ read -r OS ARCH <<EOF
 $(detect_platform)
 EOF
 
-if [ "$OS" = "windows" ]; then
-  [ "$ARCH" = "amd64" ] || die "Windows arm64 binaries are not published yet"
-  BINARY_NAME="agentusage.exe"
-  ARCHIVE_EXT="zip"
-else
-  BINARY_NAME="agentusage"
-  ARCHIVE_EXT="tar.gz"
-fi
-
 if [ -z "$INSTALL_DIR" ]; then
-  if [ "$OS" = "windows" ]; then
-    INSTALL_DIR="${HOME}/bin"
-  elif [ -d "/usr/local/bin" ] && [ -w "/usr/local/bin" ]; then
+  if [ -d "/usr/local/bin" ] && [ -w "/usr/local/bin" ]; then
     INSTALL_DIR="/usr/local/bin"
   else
     INSTALL_DIR="${HOME}/.local/bin"
@@ -213,7 +200,7 @@ if [ -z "$VERSION_TAG" ]; then
 fi
 
 VERSION_NO_V="${VERSION_TAG#v}"
-ASSET="agentusage_${VERSION_NO_V}_${OS}_${ARCH}.${ARCHIVE_EXT}"
+ASSET="agentusage_${VERSION_NO_V}_${OS}_${ARCH}.tar.gz"
 DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION_TAG}/${ASSET}"
 
 TMP_DIR="$(mktemp -d)"
@@ -228,19 +215,8 @@ download_to "$DOWNLOAD_URL" "$ARCHIVE_PATH" || die "failed to download asset: ${
 verify_checksum_if_available "$ARCHIVE_PATH" "$ASSET" "$VERSION_TAG" "$CHECKSUM_PATH"
 
 log "Extracting archive..."
-case "$ARCHIVE_EXT" in
-  tar.gz)
-    need_cmd tar
-    tar -xzf "$ARCHIVE_PATH" -C "$TMP_DIR"
-    ;;
-  zip)
-    need_cmd unzip
-    unzip -q "$ARCHIVE_PATH" -d "$TMP_DIR"
-    ;;
-  *)
-    die "unsupported archive format: ${ARCHIVE_EXT}"
-    ;;
-esac
+need_cmd tar
+tar -xzf "$ARCHIVE_PATH" -C "$TMP_DIR"
 
 BIN_PATH="$(find "$TMP_DIR" -type f -name "$BINARY_NAME" | head -n 1 || true)"
 [ -n "$BIN_PATH" ] || die "could not find ${BINARY_NAME} in extracted archive"

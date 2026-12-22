@@ -2,282 +2,144 @@ package copilot
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
-func (p *Provider) fetchUserInfo(ctx context.Context, binary string, snap *core.UsageSnapshot) {
-	userJSON, err := runGHAPI(ctx, binary, "/user")
-	if err != nil {
-		return
-	}
+// fetchGitHubData adds what each GitHub endpoint returns; one that fails is
+// skipped.
+func fetchGitHubData(ctx context.Context, binary string, snap *core.UsageSnapshot) {
 	var user ghUser
-	if json.Unmarshal([]byte(userJSON), &user) != nil {
-		return
+	if ghJSON(ctx, binary, "/user", &user) {
+		shared.SetNonEmpty(snap.Raw, map[string]string{
+			"github_login": user.Login,
+			"github_name":  user.Name,
+			"github_plan":  user.Plan.Name,
+		})
 	}
-	if user.Login != "" {
-		snap.Raw["github_login"] = user.Login
+	var copilotUser copilotInternalUser
+	if ghJSON(ctx, binary, "/copilot_internal/user", &copilotUser) {
+		applyCopilotInternalUser(&copilotUser, snap)
 	}
-	if user.Name != "" {
-		snap.Raw["github_name"] = user.Name
+	var limits ghRateLimit
+	if ghJSON(ctx, binary, "/rate_limit", &limits) {
+		applyRateLimits(limits, snap)
 	}
-	if user.Plan.Name != "" {
-		snap.Raw["github_plan"] = user.Plan.Name
+	for _, org := range copilotUser.OrganizationLoginList {
+		var billing orgBilling
+		if ghJSON(ctx, binary, "/orgs/"+org+"/copilot/billing", &billing) {
+			applyOrgBilling(org, billing, snap)
+		}
 	}
 }
 
-func (p *Provider) fetchCopilotInternalUser(ctx context.Context, binary string, snap *core.UsageSnapshot) {
-	body, err := runGHAPI(ctx, binary, "/copilot_internal/user")
-	if err != nil {
-		return
-	}
-	var cu copilotInternalUser
-	if json.Unmarshal([]byte(body), &cu) != nil {
-		return
-	}
-	p.applyCopilotInternalUser(&cu, snap)
-}
-
-func (p *Provider) applyCopilotInternalUser(cu *copilotInternalUser, snap *core.UsageSnapshot) {
-	if cu == nil {
-		return
-	}
-
+func applyCopilotInternalUser(cu *copilotInternalUser, snap *core.UsageSnapshot) {
 	snap.Raw["copilot_plan"] = cu.CopilotPlan
 	snap.Raw["access_type_sku"] = cu.AccessTypeSKU
-	if cu.AssignedDate != "" {
-		snap.Raw["assigned_date"] = cu.AssignedDate
-	}
 	if cu.CodexAgentEnabled {
 		snap.Raw["codex_agent_enabled"] = "true"
 	}
-	if cu.UsageResetDate != "" {
-		snap.Raw["quota_reset_date"] = cu.UsageResetDate
+	var features []string
+	for _, f := range []struct {
+		name    string
+		enabled bool
+	}{{"chat", cu.ChatEnabled}, {"mcp", cu.MCPEnabled}, {"copilotignore", cu.CopilotIgnoreEnabled}} {
+		if f.enabled {
+			features = append(features, f.name)
+		}
 	}
-	if cu.UsageResetDateUTC != "" {
-		snap.Raw["quota_reset_date_utc"] = cu.UsageResetDateUTC
-	}
-
-	features := []string{}
-	if cu.ChatEnabled {
-		features = append(features, "chat")
-	}
-	if cu.MCPEnabled {
-		features = append(features, "mcp")
-	}
-	if cu.CopilotIgnoreEnabled {
-		features = append(features, "copilotignore")
-	}
-	if len(features) > 0 {
-		snap.Raw["features_enabled"] = strings.Join(features, ", ")
-	}
-
-	if api, ok := cu.Endpoints["api"]; ok {
-		snap.Raw["api_endpoint"] = api
-	}
-
-	if len(cu.OrganizationLoginList) > 0 {
-		snap.Raw["copilot_orgs"] = strings.Join(cu.OrganizationLoginList, ", ")
-	}
+	shared.SetNonEmpty(snap.Raw, map[string]string{
+		"assigned_date":        cu.AssignedDate,
+		"quota_reset_date":     cu.UsageResetDate,
+		"quota_reset_date_utc": cu.UsageResetDateUTC,
+		"features_enabled":     strings.Join(features, ", "),
+		"api_endpoint":         cu.Endpoints["api"],
+		"copilot_orgs":         strings.Join(cu.OrganizationLoginList, ", "),
+	})
 	for _, org := range cu.OrganizationList {
-		key := fmt.Sprintf("org_%s_plan", org.Login)
-		snap.Raw[key] = org.CopilotPlan
+		snap.Raw["org_"+org.Login+"_plan"] = org.CopilotPlan
 		if org.IsEnterprise {
-			snap.Raw[fmt.Sprintf("org_%s_enterprise", org.Login)] = "true"
+			snap.Raw["org_"+org.Login+"_enterprise"] = "true"
 		}
 	}
 
-	p.applyUsageSnapshotMetrics(cu.UsageSnapshots, snap)
-
-	for _, candidate := range []string{cu.UsageResetDateUTC, cu.UsageResetDate, cu.LimitedUserResetDate} {
-		if t := parseCopilotTime(candidate); !t.IsZero() {
-			snap.Resets["quota_reset"] = t
-			break
-		}
+	cu.UsageSnapshots.Chat.apply(snap, "chat_quota", "messages")
+	cu.UsageSnapshots.Completions.apply(snap, "completions_quota", "completions")
+	cu.UsageSnapshots.PremiumInteractions.apply(snap, "premium_interactions_quota", "requests")
+	if at := cmp.Or(parseCopilotTime(cu.UsageResetDateUTC), parseCopilotTime(cu.UsageResetDate), parseCopilotTime(cu.LimitedUserResetDate)); !at.IsZero() {
+		snap.Resets["quota_reset"] = at
 	}
 }
 
-func (p *Provider) applyUsageSnapshotMetrics(snapshots *copilotUsageSnapshots, snap *core.UsageSnapshot) bool {
-	if snapshots == nil {
-		return false
+func (q *copilotUsageSnapshot) apply(snap *core.UsageSnapshot, key, unit string) {
+	if q == nil {
+		return
 	}
-
-	applied := false
-	if p.applySingleUsageSnapshot("chat_quota", "messages", snapshots.Chat, snap) {
-		applied = true
+	shared.SetNonEmpty(snap.Raw, map[string]string{key + "_id": q.UsageID})
+	if q.OveragePermitted != nil {
+		snap.Raw[key+"_overage_permitted"] = strconv.FormatBool(*q.OveragePermitted)
 	}
-	if p.applySingleUsageSnapshot("completions_quota", "completions", snapshots.Completions, snap) {
-		applied = true
-	}
-	if p.applySingleUsageSnapshot("premium_interactions_quota", "requests", snapshots.PremiumInteractions, snap) {
-		applied = true
-	}
-	return applied
-}
-
-func (p *Provider) applySingleUsageSnapshot(key, unit string, quota *copilotUsageSnapshot, snap *core.UsageSnapshot) bool {
-	if quota == nil {
-		return false
-	}
-
-	if quota.UsageID != "" {
-		snap.Raw[key+"_id"] = quota.UsageID
-	}
-	if quota.OveragePermitted != nil {
-		snap.Raw[key+"_overage_permitted"] = strconv.FormatBool(*quota.OveragePermitted)
-	}
-	if quota.Unlimited != nil && *quota.Unlimited {
+	if q.Unlimited {
 		snap.Raw[key+"_unlimited"] = "true"
-		return false
+		return
 	}
-	if quota.TimestampUTC != "" {
-		if t := parseCopilotTime(quota.TimestampUTC); !t.IsZero() {
-			snap.Resets[key+"_snapshot"] = t
-		}
+	if t := parseCopilotTime(q.TimestampUTC); !t.IsZero() {
+		snap.Resets[key+"_snapshot"] = t
 	}
-
-	remaining := firstNonNilFloat(quota.UsageRemaining, quota.Remaining)
-	limit := quota.Entitlement
-	pct := clampPercent(firstFloat(quota.PercentRemaining))
-
+	remaining := cmp.Or(q.UsageRemaining, q.Remaining)
 	switch {
-	case limit != nil && remaining != nil:
-		used := *limit - *remaining
-		if used < 0 {
-			used = 0
-		}
-		snap.Metrics[key] = core.Metric{
-			Limit:     core.Float64Ptr(*limit),
-			Remaining: core.Float64Ptr(*remaining),
-			Used:      core.Float64Ptr(used),
-			Unit:      unit,
-			Window:    "month",
-		}
-		return true
-	case pct >= 0:
-		limitPct := 100.0
-		used := 100 - pct
-		snap.Metrics[key] = core.Metric{
-			Limit:     &limitPct,
-			Remaining: core.Float64Ptr(pct),
-			Used:      core.Float64Ptr(used),
-			Unit:      "%",
-			Window:    "month",
-		}
-		return true
+	case q.Entitlement != nil && remaining != nil:
+		used := max(*q.Entitlement-*remaining, 0)
+		snap.Metrics[key] = core.Metric{Limit: q.Entitlement, Remaining: remaining, Used: &used, Unit: unit, Window: "month"}
+	case q.PercentRemaining != nil && *q.PercentRemaining >= 0:
+		snap.Metrics[key] = shared.Percent(min(*q.PercentRemaining, 100), "month")
 	case remaining != nil:
-		snap.Metrics[key] = core.Metric{
-			Used:   core.Float64Ptr(*remaining),
-			Unit:   unit,
-			Window: "month",
-		}
-		return true
-	default:
-		return false
+		snap.Metrics[key] = shared.Used(*remaining, unit, "month")
 	}
 }
 
-func (p *Provider) fetchRateLimits(ctx context.Context, binary string, snap *core.UsageSnapshot) {
-	body, err := runGHAPI(ctx, binary, "/rate_limit")
-	if err != nil {
-		return
-	}
-	var rl ghRateLimit
-	if json.Unmarshal([]byte(body), &rl) != nil {
-		return
-	}
-
+func applyRateLimits(limits ghRateLimit, snap *core.UsageSnapshot) {
 	for _, resource := range []string{"core", "search", "graphql"} {
-		res, ok := rl.Resources[resource]
-		if !ok || res.Limit == 0 {
+		res := limits.Resources[resource]
+		if res.Limit == 0 {
 			continue
 		}
-		limit := float64(res.Limit)
-		remaining := float64(res.Remaining)
-		used := float64(res.Used)
-		if used == 0 && res.Remaining >= 0 && res.Remaining <= res.Limit {
+		limit, remaining, used := float64(res.Limit), float64(res.Remaining), float64(res.Used)
+		if used == 0 && remaining >= 0 && remaining <= limit {
 			used = limit - remaining
 		}
 		key := "gh_" + resource + "_rpm"
-		snap.Metrics[key] = core.Metric{
-			Limit:     &limit,
-			Remaining: &remaining,
-			Used:      &used,
-			Unit:      "requests",
-			Window:    "1h",
-		}
+		snap.Metrics[key] = core.Metric{Limit: &limit, Remaining: &remaining, Used: &used, Unit: "requests", Window: "1h"}
 		if res.Reset > 0 {
 			snap.Resets[key+"_reset"] = time.Unix(res.Reset, 0)
 		}
 	}
 }
 
-func (p *Provider) fetchOrgData(ctx context.Context, binary string, snap *core.UsageSnapshot) {
-	orgs := snap.Raw["copilot_orgs"]
-	if orgs == "" {
-		return
-	}
-
-	for _, org := range strings.Split(orgs, ", ") {
-		org = strings.TrimSpace(org)
-		if org == "" {
-			continue
-		}
-		p.fetchOrgBilling(ctx, binary, org, snap)
-	}
-}
-
-func (p *Provider) fetchOrgBilling(ctx context.Context, binary, org string, snap *core.UsageSnapshot) {
-	body, err := runGHAPI(ctx, binary, fmt.Sprintf("/orgs/%s/copilot/billing", org))
-	if err != nil {
-		return
-	}
-	var billing orgBilling
-	if json.Unmarshal([]byte(body), &billing) != nil {
-		return
-	}
-
-	prefix := fmt.Sprintf("org_%s_", org)
+func applyOrgBilling(org string, billing orgBilling, snap *core.UsageSnapshot) {
+	prefix := "org_" + org + "_"
 	snap.Raw[prefix+"billing_plan"] = billing.PlanType
 	snap.Raw[prefix+"seat_mgmt"] = billing.SeatManagementSetting
 	snap.Raw[prefix+"ide_chat"] = billing.IDEChat
 	snap.Raw[prefix+"platform_chat"] = billing.PlatformChat
 	snap.Raw[prefix+"cli"] = billing.CLI
 	snap.Raw[prefix+"public_code"] = billing.PublicCodeSuggestions
-
 	if billing.SeatBreakdown.Total > 0 {
-		total := float64(billing.SeatBreakdown.Total)
-		active := float64(billing.SeatBreakdown.ActiveThisCycle)
-		snap.Metrics[prefix+"seats"] = core.Metric{
-			Limit:  &total,
-			Used:   &active,
-			Unit:   "seats",
-			Window: "cycle",
-		}
+		snap.Metrics[prefix+"seats"] = shared.Gauge(float64(billing.SeatBreakdown.ActiveThisCycle), float64(billing.SeatBreakdown.Total), "seats", "cycle")
 	}
 }
 
 func parseCopilotTime(value string) time.Time {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return time.Time{}
-	}
-	for _, layout := range []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02T15:04:05.000Z",
-		"2006-01-02T15:04:05Z",
-		"2006-01-02 15:04:05",
-		"2006-01-02",
-	} {
-		if t, err := time.Parse(layout, value); err == nil {
+	for _, layout := range []string{time.RFC3339, time.DateTime, time.DateOnly} {
+		if t, err := time.Parse(layout, strings.TrimSpace(value)); err == nil {
 			return t.UTC()
 		}
 	}
@@ -296,13 +158,7 @@ func runGH(ctx context.Context, binary string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-func runGHAPI(ctx context.Context, binary, endpoint string) (string, error) {
-	return runGH(
-		ctx,
-		binary,
-		"api",
-		"-H", "Cache-Control: no-cache",
-		"-H", "Pragma: no-cache",
-		endpoint,
-	)
+func ghJSON(ctx context.Context, binary, endpoint string, out any) bool {
+	body, err := runGH(ctx, binary, "api", "-H", "Cache-Control: no-cache", "-H", "Pragma: no-cache", endpoint)
+	return err == nil && json.Unmarshal([]byte(body), out) == nil
 }

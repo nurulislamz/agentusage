@@ -2,11 +2,10 @@ package command_code
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"sort"
+	"net/url"
 	"strings"
 	"time"
 
@@ -22,111 +21,36 @@ const (
 	summaryPath      = "/alpha/usage/summary"
 )
 
-var planCredits = map[string]float64{
-	"individual-goat":     70.0,
-	"individual-go":       10.0,
-	"individual-pro":      30.0,
-	"individual-pro-v1":   80.0,
-	"individual-provider": 15.0,
-	"individual-max":      150.0,
-	"individual-ultra":    300.0,
-	"teams-pro":           40.0,
+// plans lists each plan's monthly credit cap and display name.
+var plans = map[string]struct {
+	cap  float64
+	name string
+}{
+	"individual-goat":     {70, "GOAT"},
+	"individual-go":       {10, "Go"},
+	"individual-pro":      {30, "Pro"},
+	"individual-pro-v1":   {80, "Pro"},
+	"individual-provider": {15, "Provider"},
+	"individual-max":      {150, "Max"},
+	"individual-ultra":    {300, "Ultra"},
+	"teams-pro":           {40, "Teams Pro"},
 }
 
-var planDisplayNames = map[string]string{
-	"individual-goat":     "GOAT",
-	"individual-go":       "Go",
-	"individual-pro":      "Pro",
-	"individual-pro-v1":   "Pro",
-	"individual-provider": "Provider",
-	"individual-max":      "Max",
-	"individual-ultra":    "Ultra",
-	"teams-pro":           "Teams Pro",
-}
-
-func getPlanCap(planID string) float64 {
-	p := strings.ToLower(strings.ReplaceAll(planID, "_", "-"))
-	if v, ok := planCredits[p]; ok {
-		return v
-	}
-	type kv struct {
-		k string
-		v float64
-	}
-	keys := make([]kv, 0, len(planCredits))
-	for k, v := range planCredits {
-		keys = append(keys, kv{k, v})
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		return len(keys[i].k) > len(keys[j].k)
-	})
-	for _, item := range keys {
-		if strings.HasPrefix(p, item.k) {
-			return item.v
+// lookupPlan finds a plan by its ID, or by the longest known ID that prefixes
+// it. An unknown plan has no cap and a name derived from its ID.
+func lookupPlan(planID string) (monthlyCap float64, name string) {
+	id := strings.ToLower(strings.ReplaceAll(planID, "_", "-"))
+	best := ""
+	for k := range plans {
+		if strings.HasPrefix(id, k) && len(k) > len(best) {
+			best = k
 		}
 	}
-	return 0
-}
-
-func getPlanDisplayName(planID string) string {
-	p := strings.ToLower(strings.ReplaceAll(planID, "_", "-"))
-	if v, ok := planDisplayNames[p]; ok {
-		return v
+	if best != "" {
+		return plans[best].cap, plans[best].name
 	}
-	type kv struct {
-		k string
-		v string
-	}
-	keys := make([]kv, 0, len(planDisplayNames))
-	for k, v := range planDisplayNames {
-		keys = append(keys, kv{k, v})
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		return len(keys[i].k) > len(keys[j].k)
-	})
-	for _, item := range keys {
-		if strings.HasPrefix(p, item.k) {
-			return item.v
-		}
-	}
-	cleaned := strings.TrimPrefix(planID, "individual-")
-	cleaned = strings.TrimPrefix(cleaned, "teams-")
-	return strings.ToUpper(strings.ReplaceAll(cleaned, "-", " "))
-}
-
-func fetchCommandCodeJSON(ctx context.Context, url, apiKey string, out any, client *http.Client) (int, http.Header, error) {
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, nil, fmt.Errorf("creating request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("User-Agent", "cli")
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, nil, fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, resp.Header, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return resp.StatusCode, resp.Header, fmt.Errorf("reading body: %w", err)
-	}
-
-	if out != nil && len(body) > 0 {
-		if err := json.Unmarshal(body, out); err != nil {
-			return resp.StatusCode, resp.Header, fmt.Errorf("parsing response: %w", err)
-		}
-	}
-	return resp.StatusCode, resp.Header, nil
+	cleaned := strings.TrimPrefix(strings.TrimPrefix(planID, "individual-"), "teams-")
+	return 0, strings.ToUpper(strings.ReplaceAll(cleaned, "-", " "))
 }
 
 type Provider struct {
@@ -158,6 +82,28 @@ func New() *Provider {
 	}
 }
 
+type windowLimit struct {
+	Used     float64 `json:"used"`
+	Cap      float64 `json:"cap"`
+	Exceeded bool    `json:"exceeded"`
+	ResetAt  int64   `json:"resetAt"`
+}
+
+// apply records the window as <name>_usage and reports whether it is used up.
+func (w windowLimit) apply(snap *core.UsageSnapshot, name, window string) bool {
+	if w.Cap <= 0 {
+		return w.Exceeded
+	}
+	key := name + "_usage"
+	snap.Metrics[key] = shared.UsedPercent(w.Used/w.Cap*100, window)
+	snap.SetAttribute(name+"_cap", fmt.Sprintf("$%.2f", w.Cap))
+	snap.SetAttribute(name+"_used", fmt.Sprintf("$%.2f", w.Used))
+	if w.ResetAt > 0 {
+		snap.Resets[key] = time.UnixMilli(w.ResetAt)
+	}
+	return w.Exceeded || w.Used >= w.Cap
+}
+
 type creditsResponse struct {
 	Credits struct {
 		MonthlyCredits   float64 `json:"monthlyCredits"`
@@ -165,19 +111,9 @@ type creditsResponse struct {
 		FreeCredits      float64 `json:"freeCredits"`
 	} `json:"credits"`
 	WindowLimits struct {
-		Exceeded string `json:"exceeded"`
-		FiveHour struct {
-			Used     float64 `json:"used"`
-			Cap      float64 `json:"cap"`
-			Exceeded bool    `json:"exceeded"`
-			ResetAt  int64   `json:"resetAt"`
-		} `json:"fiveHour"`
-		Weekly struct {
-			Used     float64 `json:"used"`
-			Cap      float64 `json:"cap"`
-			Exceeded bool    `json:"exceeded"`
-			ResetAt  int64   `json:"resetAt"`
-		} `json:"weekly"`
+		Exceeded string      `json:"exceeded"`
+		FiveHour windowLimit `json:"fiveHour"`
+		Weekly   windowLimit `json:"weekly"`
 	} `json:"windowLimits"`
 }
 
@@ -218,217 +154,108 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	snap := core.NewUsageSnapshot(p.ID(), acct.ID)
 	snap.SetAttribute("api_base_url", baseURL)
 
-	// 1. Fetch Whoami (User / Org)
+	query := url.Values{}
+	get := func(path string, out any) error {
+		u := baseURL + path
+		if len(query) > 0 {
+			u += "?" + query.Encode()
+		}
+		_, err := shared.Request(ctx, p.Client(), http.MethodGet, u, apiKey,
+			map[string]string{"User-Agent": "cli", "Content-Type": "application/json"}, nil, out)
+		return err
+	}
+
 	var who whoamiResponse
-	orgQuery := ""
-	if _, _, err := fetchCommandCodeJSON(ctx, baseURL+whoamiPath, apiKey, &who, p.Client()); err == nil && who.Success {
-		if who.User.Name != "" {
-			snap.SetAttribute("user_name", who.User.Name)
-		}
-		if who.User.Email != "" {
-			snap.SetAttribute("user_email", who.User.Email)
-		}
-		if who.User.UserName != "" {
-			snap.SetAttribute("user_handle", who.User.UserName)
-		}
+	if get(whoamiPath, &who) == nil && who.Success {
+		snap.SetAttribute("user_name", who.User.Name)
+		snap.SetAttribute("user_email", who.User.Email)
+		snap.SetAttribute("user_handle", who.User.UserName)
 		if who.Org != nil && who.Org.ID != "" {
 			snap.SetAttribute("org_id", who.Org.ID)
-			orgQuery = "?orgId=" + who.Org.ID
+			query.Set("orgId", who.Org.ID)
 		}
 	}
 
-	// 2. Fetch Credits & Window Limits
 	var creds creditsResponse
-	statusCode, _, err := fetchCommandCodeJSON(ctx, baseURL+creditsPath+orgQuery, apiKey, &creds, p.Client())
-	if err != nil {
-		if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
-			snap.Status = core.StatusAuth
-			snap.Message = fmt.Sprintf("HTTP %d – check COMMAND_CODE_API_KEY", statusCode)
+	if err := get(creditsPath, &creds); err != nil {
+		var httpErr *shared.HTTPError
+		if errors.As(err, &httpErr) && httpErr.Unauthorized() {
+			shared.ApplyStatusFromCode(httpErr.StatusCode, &snap, "COMMAND_CODE_API_KEY")
 			return snap, nil
 		}
 		return snap, fmt.Errorf("command code credits: %w", err)
 	}
+	monthly, limits := creds.Credits.MonthlyCredits, creds.WindowLimits
+	balance := monthly + creds.Credits.PurchasedCredits + creds.Credits.FreeCredits
+	snap.Metrics["balance"] = core.Metric{Remaining: &balance, Unit: "USD"}
+	fiveHourExceeded := limits.FiveHour.apply(&snap, "five_hour", "5h") || limits.Exceeded == "fiveHour"
+	weeklyExceeded := limits.Weekly.apply(&snap, "weekly", "7d") || limits.Exceeded == "weekly"
 
-	// Balance = MonthlyCredits + PurchasedCredits + FreeCredits
-	totalBalance := creds.Credits.MonthlyCredits + creds.Credits.PurchasedCredits + creds.Credits.FreeCredits
-	snap.Metrics["balance"] = core.Metric{
-		Remaining: &totalBalance,
-		Unit:      "USD",
-	}
-
-	// 5-Hour Window Limit
-	fiveHourCap := creds.WindowLimits.FiveHour.Cap
-	fiveHourUsedDollars := creds.WindowLimits.FiveHour.Used
-	if fiveHourCap > 0 {
-		fiveHourUsedPct := (fiveHourUsedDollars / fiveHourCap) * 100
-		fiveHourRemPct := 100 - fiveHourUsedPct
-		if fiveHourRemPct < 0 {
-			fiveHourRemPct = 0
-		}
-		snap.Metrics["five_hour_usage"] = core.Metric{
-			Used:      &fiveHourUsedPct,
-			Remaining: &fiveHourRemPct,
-			Unit:      "percent",
-			Window:    "5h",
-		}
-		snap.SetAttribute("five_hour_cap", fmt.Sprintf("$%.2f", fiveHourCap))
-		snap.SetAttribute("five_hour_used", fmt.Sprintf("$%.2f", fiveHourUsedDollars))
-		if creds.WindowLimits.FiveHour.ResetAt > 0 {
-			snap.Resets["five_hour_usage"] = time.UnixMilli(creds.WindowLimits.FiveHour.ResetAt)
-		}
-	}
-
-	// Weekly Window Limit
-	weeklyCap := creds.WindowLimits.Weekly.Cap
-	weeklyUsedDollars := creds.WindowLimits.Weekly.Used
-	if weeklyCap > 0 {
-		weeklyUsedPct := (weeklyUsedDollars / weeklyCap) * 100
-		weeklyRemPct := 100 - weeklyUsedPct
-		if weeklyRemPct < 0 {
-			weeklyRemPct = 0
-		}
-		snap.Metrics["weekly_usage"] = core.Metric{
-			Used:      &weeklyUsedPct,
-			Remaining: &weeklyRemPct,
-			Unit:      "percent",
-			Window:    "7d",
-		}
-		snap.SetAttribute("weekly_cap", fmt.Sprintf("$%.2f", weeklyCap))
-		snap.SetAttribute("weekly_used", fmt.Sprintf("$%.2f", weeklyUsedDollars))
-		if creds.WindowLimits.Weekly.ResetAt > 0 {
-			snap.Resets["weekly_usage"] = time.UnixMilli(creds.WindowLimits.Weekly.ResetAt)
-		}
-	}
-
-	// 3. Fetch Subscription
 	var sub subscriptionResponse
-	if _, _, err := fetchCommandCodeJSON(ctx, baseURL+subscriptionPath+orgQuery, apiKey, &sub, p.Client()); err == nil && sub.Success {
+	if get(subscriptionPath, &sub) == nil && sub.Success {
 		if sub.Data.PlanID != "" {
+			_, name := lookupPlan(sub.Data.PlanID)
 			snap.SetAttribute("plan_id", sub.Data.PlanID)
-			snap.SetAttribute("plan_name", getPlanDisplayName(sub.Data.PlanID))
+			snap.SetAttribute("plan_name", name)
 		}
-		if sub.Data.Status != "" {
-			snap.SetAttribute("subscription_status", sub.Data.Status)
-		}
-		if sub.Data.CurrentPeriodStart != "" {
-			snap.SetAttribute("billing_cycle_start", sub.Data.CurrentPeriodStart)
-		}
-		if sub.Data.CurrentPeriodEnd != "" {
-			snap.SetAttribute("billing_cycle_end", sub.Data.CurrentPeriodEnd)
-			if periodEnd, parseErr := time.Parse(time.RFC3339, sub.Data.CurrentPeriodEnd); parseErr == nil {
-				snap.Resets["billing_period"] = periodEnd
-				snap.Resets["billing_cycle_end"] = periodEnd
-				snap.Resets["monthly_subscription"] = periodEnd
-				snap.Resets["monthly_credits"] = periodEnd
+		snap.SetAttribute("subscription_status", sub.Data.Status)
+		snap.SetAttribute("billing_cycle_start", sub.Data.CurrentPeriodStart)
+		snap.SetAttribute("billing_cycle_end", sub.Data.CurrentPeriodEnd)
+		if end, err := time.Parse(time.RFC3339, sub.Data.CurrentPeriodEnd); err == nil {
+			for _, key := range []string{"billing_period", "billing_cycle_end", "monthly_subscription", "monthly_credits"} {
+				snap.Resets[key] = end
 			}
 		}
 	}
 
-	// 4. Fetch Usage Summary (Spend & Tokens)
-	var sum summaryResponse
-	summaryURL := baseURL + summaryPath + orgQuery
 	if sub.Data.CurrentPeriodStart != "" {
-		sep := "?"
-		if strings.Contains(summaryURL, "?") {
-			sep = "&"
-		}
-		summaryURL += sep + "since=" + sub.Data.CurrentPeriodStart
+		query.Set("since", sub.Data.CurrentPeriodStart)
 	}
-	if _, _, err := fetchCommandCodeJSON(ctx, summaryURL, apiKey, &sum, p.Client()); err == nil {
-		cost := sum.TotalCost
-		snap.Metrics["total_cost"] = core.Metric{
-			Used:   &cost,
-			Unit:   "USD",
-			Window: "billing-period",
-		}
-		toks := float64(sum.TotalTokens)
-		snap.Metrics["total_tokens"] = core.Metric{
-			Used:   &toks,
-			Unit:   "tokens",
-			Window: "billing-period",
-		}
+	var sum summaryResponse
+	if get(summaryPath, &sum) == nil {
+		snap.Metrics["total_cost"] = shared.Used(sum.TotalCost, "USD", "billing-period")
+		snap.Metrics["total_tokens"] = shared.Used(float64(sum.TotalTokens), "tokens", "billing-period")
 	}
 
-	// 5. Compute Monthly Subscription Plan & Credits
-	planCap := getPlanCap(sub.Data.PlanID)
-	if planCap <= 0 && (creds.Credits.MonthlyCredits > 0 || sum.TotalCost > 0) {
-		planCap = creds.Credits.MonthlyCredits + sum.TotalCost
+	planCap, _ := lookupPlan(sub.Data.PlanID)
+	if planCap <= 0 && (monthly > 0 || sum.TotalCost > 0) {
+		planCap = monthly + sum.TotalCost
 	}
-	var monthlyUsed float64
+	monthlyExceeded := limits.Exceeded == "monthly" || (monthly <= 0.20 && balance <= 0.20)
 	if planCap > 0 {
-		monthlyRemaining := creds.Credits.MonthlyCredits
-		monthlyUsed = sum.TotalCost
-		if monthlyUsed <= 0 && planCap >= monthlyRemaining {
-			monthlyUsed = planCap - monthlyRemaining
+		used := sum.TotalCost
+		if used <= 0 && planCap >= monthly {
+			used = planCap - monthly
 		}
-		usedPct := (monthlyUsed / planCap) * 100
-		if usedPct < 0 {
-			usedPct = 0
-		}
-		if usedPct > 100 {
-			usedPct = 100
-		}
-		remPct := 100 - usedPct
-
-		snap.Metrics["monthly_subscription"] = core.Metric{
-			Limit:     core.Float64Ptr(100),
-			Used:      core.Float64Ptr(usedPct),
-			Remaining: core.Float64Ptr(remPct),
-			Unit:      "percent",
-			Window:    "month",
-		}
-		snap.Metrics["monthly_credits"] = core.Metric{
-			Limit:     core.Float64Ptr(planCap),
-			Used:      core.Float64Ptr(monthlyUsed),
-			Remaining: core.Float64Ptr(monthlyRemaining),
-			Unit:      "USD",
-			Window:    "month",
-		}
+		pct := shared.UsedPercent(min(max(used/planCap*100, 0), 100), "month")
+		pct.Limit = core.Float64Ptr(100)
+		snap.Metrics["monthly_subscription"] = pct
+		snap.Metrics["monthly_credits"] = core.Metric{Limit: &planCap, Used: &used, Remaining: &monthly, Unit: "USD", Window: "month"}
 		snap.SetAttribute("monthly_cap", fmt.Sprintf("$%.2f", planCap))
-		snap.SetAttribute("monthly_used", fmt.Sprintf("$%.2f", monthlyUsed))
-		snap.SetAttribute("monthly_remaining", fmt.Sprintf("$%.2f", monthlyRemaining))
+		snap.SetAttribute("monthly_used", fmt.Sprintf("$%.2f", used))
+		snap.SetAttribute("monthly_remaining", fmt.Sprintf("$%.2f", monthly))
+		monthlyExceeded = monthlyExceeded || used >= planCap
 	}
 
-	// Status calculation: mark limited when any concrete window (5h, weekly, monthly) is exhausted.
-	weeklyExceeded := creds.WindowLimits.Exceeded == "weekly" ||
-		creds.WindowLimits.Weekly.Exceeded ||
-		(weeklyCap > 0 && weeklyUsedDollars >= weeklyCap)
-	fiveHourExceeded := creds.WindowLimits.Exceeded == "fiveHour" ||
-		creds.WindowLimits.FiveHour.Exceeded ||
-		(fiveHourCap > 0 && fiveHourUsedDollars >= fiveHourCap)
-	monthlyExceeded := creds.WindowLimits.Exceeded == "monthly" ||
-		(planCap > 0 && monthlyUsed >= planCap) ||
-		(creds.Credits.MonthlyCredits <= 0.20 && totalBalance <= 0.20)
-	if weeklyExceeded || fiveHourExceeded || monthlyExceeded {
-		snap.Status = core.StatusLimited
-	} else {
+	label := "Command Code"
+	if name := snap.Attributes["plan_name"]; name != "" {
+		label += " (" + name + ")"
+	}
+	snap.Status = core.StatusLimited
+	switch weekly := snap.Metrics["weekly_usage"].Remaining; {
+	case monthlyExceeded:
+		snap.Message = label + " · Monthly Limit Reached"
+	case weeklyExceeded:
+		snap.Message = label + " · Weekly Limit Reached"
+	case fiveHourExceeded:
+		snap.Message = label + " · 5h Limit Reached"
+	default:
 		snap.Status = core.StatusOK
-	}
-
-	// Message formatting
-	planLabel := "Command Code"
-	if pn := snap.Attributes["plan_name"]; pn != "" {
-		planLabel = fmt.Sprintf("Command Code (%s)", pn)
-	} else if planID := snap.Attributes["plan_id"]; planID != "" {
-		planLabel = fmt.Sprintf("Command Code (%s)", strings.ReplaceAll(planID, "-", " "))
-	}
-	if snap.Status == core.StatusLimited {
-		if monthlyExceeded {
-			snap.Message = fmt.Sprintf("%s · Monthly Limit Reached", planLabel)
-		} else if weeklyExceeded {
-			snap.Message = fmt.Sprintf("%s · Weekly Limit Reached", planLabel)
-		} else if fiveHourExceeded {
-			snap.Message = fmt.Sprintf("%s · 5h Limit Reached", planLabel)
+		if weekly != nil {
+			snap.Message = fmt.Sprintf("%s · %.1f%% wk rem", label, *weekly)
 		} else {
-			snap.Message = fmt.Sprintf("%s · Limit Reached", planLabel)
-		}
-	} else {
-		if wu, ok := snap.Metrics["weekly_usage"]; ok && wu.Remaining != nil {
-			snap.Message = fmt.Sprintf("%s · %.1f%% wk rem", planLabel, *wu.Remaining)
-		} else {
-			snap.Message = fmt.Sprintf("%s · $%.2f", planLabel, totalBalance)
+			snap.Message = fmt.Sprintf("%s · $%.2f", label, balance)
 		}
 	}
-
 	return snap, nil
 }

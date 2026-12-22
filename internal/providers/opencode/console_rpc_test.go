@@ -2,12 +2,15 @@ package opencode
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 func TestConsoleClient_QueryBillingInfo_RoundTrip(t *testing.T) {
@@ -51,8 +54,8 @@ func TestConsoleClient_QueryBillingInfo_RoundTrip(t *testing.T) {
 	if got.ReloadTrigger != 5 {
 		t.Errorf("ReloadTrigger = %v, want 5", got.ReloadTrigger)
 	}
-	if got.HasSubscription {
-		t.Error("HasSubscription should be false on this fixture")
+	if got.SubscriptionID != nil {
+		t.Error("SubscriptionID should be false on this fixture")
 	}
 }
 
@@ -70,9 +73,9 @@ func TestConsoleClient_AuthError_Surfaces401(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on 401, got nil")
 	}
-	authErr, ok := err.(*ConsoleAuthError)
-	if !ok {
-		t.Fatalf("expected *ConsoleAuthError, got %T: %v", err, err)
+	var authErr *shared.HTTPError
+	if !errors.As(err, &authErr) {
+		t.Fatalf("expected *shared.HTTPError, got %T: %v", err, err)
 	}
 	if authErr.StatusCode != http.StatusUnauthorized {
 		t.Errorf("StatusCode = %d, want 401", authErr.StatusCode)
@@ -141,22 +144,15 @@ func TestParseGoUsagePageHTML_ZeroUsagePercentIsNotDroppedAsMissing(t *testing.T
 		`monthlyUsage:$R[6]={status:"ok",resetInSec:900000,usagePercent:0};` +
 		`</script></html>`
 
-	subscription, _ := parseGoUsagePageHTML(html)
+	windows, billing := parseGoUsagePageHTML(html)
 
-	if !subscription.RollingUsageOK {
-		t.Fatalf("RollingUsageOK = false, want true (usagePercent:0 is a legitimate reading, not a missing field)")
+	for metric, want := range map[string]float64{"rolling_usage": 0, "weekly_usage": 12.5, "monthly_usage_pct": 0} {
+		if w, ok := windows[metric]; !ok || *w.UsagePercent != want {
+			t.Errorf("%s = %+v (present %v), want %v (0 is a legitimate reading, not a missing field)", metric, w, ok, want)
+		}
 	}
-	if subscription.RollingUsagePct != 0 {
-		t.Errorf("RollingUsagePct = %v, want 0", subscription.RollingUsagePct)
-	}
-	if !subscription.WeeklyUsageOK || subscription.WeeklyUsagePct != 12.5 {
-		t.Errorf("WeeklyUsageOK/Pct = %v/%v, want true/12.5", subscription.WeeklyUsageOK, subscription.WeeklyUsagePct)
-	}
-	if !subscription.MonthlyUsageOK {
-		t.Fatalf("MonthlyUsageOK = false, want true (usagePercent:0 is a legitimate reading, not a missing field)")
-	}
-	if subscription.MonthlyUsagePct != 0 {
-		t.Errorf("MonthlyUsagePct = %v, want 0", subscription.MonthlyUsagePct)
+	if windows["weekly_usage"].ResetInSec != 200000 || billing.ReloadAmount != 2000000000 {
+		t.Errorf("reset = %v, billing = %+v", windows["weekly_usage"].ResetInSec, billing)
 	}
 }
 
@@ -165,11 +161,10 @@ func TestParseGoUsagePageHTML_MissingBlockLeavesUsageOKFalse(t *testing.T) {
 		`billing.get["wrk_x"]}=$R[1]=$R[2]($R[3]={balance:0,reloadAmount:0,reloadTrigger:0});` +
 		`</script></html>`
 
-	subscription, _ := parseGoUsagePageHTML(html)
+	windows, _ := parseGoUsagePageHTML(html)
 
-	if subscription.RollingUsageOK || subscription.WeeklyUsageOK || subscription.MonthlyUsageOK {
-		t.Errorf("expected all *UsageOK flags false when no usage blocks are present, got rolling=%v weekly=%v monthly=%v",
-			subscription.RollingUsageOK, subscription.WeeklyUsageOK, subscription.MonthlyUsageOK)
+	if len(windows) != 0 {
+		t.Errorf("windows = %+v, want none when the page has no usage blocks", windows)
 	}
 }
 
@@ -187,9 +182,10 @@ func loadFixture(t *testing.T, name string) []byte {
 // surface for our tile. Verify each field we care about lands on a Go map.
 func TestParseSeroval_BillingInfo(t *testing.T) {
 	body := loadFixture(t, "seroval_c83b78a61468.txt")
-	parsed, err := ParseSeroval(body)
+	var parsed any
+	err := parseSeroval(body, &parsed)
 	if err != nil {
-		t.Fatalf("ParseSeroval error: %v", err)
+		t.Fatalf("parseSeroval error: %v", err)
 	}
 	m, ok := parsed.(map[string]any)
 	if !ok {
@@ -240,9 +236,10 @@ func TestParseSeroval_BillingInfo(t *testing.T) {
 // inline slot definitions for each entry.
 func TestParseSeroval_Keys(t *testing.T) {
 	body := loadFixture(t, "seroval_c22cd964237b.txt")
-	parsed, err := ParseSeroval(body)
+	var parsed any
+	err := parseSeroval(body, &parsed)
 	if err != nil {
-		t.Fatalf("ParseSeroval error: %v", err)
+		t.Fatalf("parseSeroval error: %v", err)
 	}
 	arr, ok := parsed.([]any)
 	if !ok {
@@ -277,9 +274,10 @@ func TestParseSeroval_Keys(t *testing.T) {
 // false on the deleted flag.
 func TestParseSeroval_UsageMonth(t *testing.T) {
 	body := loadFixture(t, "seroval_15702f3a12ff.txt")
-	parsed, err := ParseSeroval(body)
+	var parsed any
+	err := parseSeroval(body, &parsed)
 	if err != nil {
-		t.Fatalf("ParseSeroval error: %v", err)
+		t.Fatalf("parseSeroval error: %v", err)
 	}
 	m, ok := parsed.(map[string]any)
 	if !ok {
@@ -326,7 +324,7 @@ func TestParseSeroval_RejectsUnrecognisedWrapper(t *testing.T) {
 		[]byte(`;0xabc;((self.$R={})["server-fn:0"]=[],$R[0]=null)`), // missing the arrow lambda
 	}
 	for i, body := range cases {
-		_, err := ParseSeroval(body)
+		err := parseSeroval(body, new(any))
 		if err == nil {
 			t.Errorf("case %d: expected error for malformed body", i)
 		}
@@ -336,7 +334,8 @@ func TestParseSeroval_RejectsUnrecognisedWrapper(t *testing.T) {
 // Boolean shorthand: `!0` → true, `!1` → false. Synthetic minimal fixture.
 func TestParseSeroval_BooleanShorthand(t *testing.T) {
 	body := []byte(`;0x0010;((self.$R=self.$R||{})["server-fn:0"]=[],($R=>$R[0]={a:!0,b:!1,c:0})($R["server-fn:0"]))`)
-	parsed, err := ParseSeroval(body)
+	var parsed any
+	err := parseSeroval(body, &parsed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +355,8 @@ func TestParseSeroval_BooleanShorthand(t *testing.T) {
 // quoter. Synthetic fixture using a key:value with a comma in the string.
 func TestParseSeroval_StringWithCommas(t *testing.T) {
 	body := []byte(`;0x0020;((self.$R=self.$R||{})["server-fn:0"]=[],($R=>$R[0]={s:"a,b,c",n:5})($R["server-fn:0"]))`)
-	parsed, err := ParseSeroval(body)
+	var parsed any
+	err := parseSeroval(body, &parsed)
 	if err != nil {
 		t.Fatal(err)
 	}

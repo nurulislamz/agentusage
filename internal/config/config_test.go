@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"testing"
 
@@ -146,9 +145,6 @@ func TestLoadFrom_TruncatedJSONStillFails(t *testing.T) {
 }
 
 func TestLoad_RepairsConfigWithStaleBytesInPlace(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("config dir is resolved from APPDATA on windows")
-	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".config", "agentusage", "settings.json")
@@ -250,10 +246,6 @@ func TestSaveTo_CreatesFileAndDir(t *testing.T) {
 }
 
 func TestSaveTo_FollowsSymlink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks require elevated privilege on Windows")
-	}
-
 	realDir := t.TempDir()
 	realPath := filepath.Join(realDir, "settings.json")
 
@@ -306,10 +298,6 @@ func TestSaveTo_FollowsSymlink(t *testing.T) {
 }
 
 func TestSaveTo_FollowsSymlinkChain(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks require elevated privilege on Windows")
-	}
-
 	realDir := t.TempDir()
 	realPath := filepath.Join(realDir, "settings.json")
 
@@ -365,10 +353,6 @@ func TestSaveTo_FollowsSymlinkChain(t *testing.T) {
 }
 
 func TestSaveTo_BrokenSymlinkErrors(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks require elevated privilege on Windows")
-	}
-
 	linkDir := t.TempDir()
 	linkPath := filepath.Join(linkDir, "settings.json")
 	missingTarget := filepath.Join(t.TempDir(), "gone.json")
@@ -798,10 +782,8 @@ func TestSaveTo_PermissionsAndAtomic(t *testing.T) {
 		t.Fatalf("os.Stat: %v", err)
 	}
 
-	if runtime.GOOS != "windows" {
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Errorf("settings.json permissions = %o, want 0600", perm)
-		}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("settings.json permissions = %o, want 0600", perm)
 	}
 
 	entries, err := os.ReadDir(dir)

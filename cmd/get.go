@@ -265,7 +265,7 @@ func FetchAccountSnapshot(ctx context.Context, acct core.AccountConfig) (core.Us
 		return core.UsageSnapshot{}, ctx.Err()
 	}
 
-	snaps, err := client.ReadModel(ctx, daemon.ReadModelRequest{Refresh: true})
+	snaps, err := client.ReadModel(ctx)
 	if err != nil {
 		return core.UsageSnapshot{}, fmt.Errorf("reading usage from daemon: %w", err)
 	}

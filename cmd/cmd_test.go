@@ -598,7 +598,7 @@ func TestFetchAccountSnapshot_SuccessAndPolling(t *testing.T) {
 		Status:     core.StatusOK,
 	}
 
-	mockClient := daemon.NewMockClient("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
+	mockClient := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/v1/poll" {
 			pollCount++
 			return &http.Response{
@@ -666,7 +666,7 @@ func TestFetchAccountSnapshot_ErrorSemantics(t *testing.T) {
 	}
 
 	// 2. Context deadline exceeded during poll wait
-	mockClientTimeout := daemon.NewMockClient("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
+	mockClientTimeout := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/v1/poll" {
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -683,7 +683,7 @@ func TestFetchAccountSnapshot_ErrorSemantics(t *testing.T) {
 	}
 
 	// 3. Account missing from read-model snapshots
-	mockClientEmpty := daemon.NewMockClient("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
+	mockClientEmpty := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
 		resp := daemon.ReadModelResponse{
 			Snapshots: map[string]core.UsageSnapshot{},
 		}
@@ -751,8 +751,7 @@ func TestFixture_GetAndViewAgree(t *testing.T) {
 
 	// 2. Presentation: webserve envelope
 	opts := webserve.Options{
-		Theme: "Deep Space",
-		Now:   func() time.Time { return fixedNow },
+		Now: func() time.Time { return fixedNow },
 		Collect: func() (webserve.Envelope, error) {
 			return webserve.Envelope{
 				Snapshots: []core.UsageSnapshot{snap},
@@ -906,15 +905,13 @@ func TestRunList_InvalidFormat(t *testing.T) {
 	}
 }
 
-// isolatedListConfig points HOME (APPDATA on Windows) at a temp dir holding a
+// isolatedListConfig points HOME at a temp dir holding a
 // settings.json with one antigravity account and auto-detect off, so RunList
 // neither depends on nor rewrites the real config.
 func isolatedListConfig(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("APPDATA", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	if err := os.MkdirAll(config.ConfigDir(), 0o755); err != nil {
 		t.Fatal(err)
@@ -1008,7 +1005,7 @@ func TestSnapshotDispatcher_RefreshRoutesThroughViewRuntime(t *testing.T) {
 
 	pollCount := 0
 	readModelCount := 0
-	mockClient := daemon.NewMockClient("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
+	mockClient := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/v1/poll" {
 			pollCount++
 			return &http.Response{
@@ -1038,7 +1035,7 @@ func TestSnapshotDispatcher_RefreshRoutesThroughViewRuntime(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusNotFound}, nil
 	}))
 
-	rt := daemon.NewViewRuntime(nil, "/tmp/mock.sock", false)
+	rt := daemon.NewViewRuntime("/tmp/mock.sock", false)
 	rt.SetClient(mockClient)
 
 	reqID := d.Refresh(context.Background(), rt, tui.RefreshRequest{})

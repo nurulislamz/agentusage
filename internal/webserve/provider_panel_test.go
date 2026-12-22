@@ -81,7 +81,7 @@ func TestProvidersPanel_HideShowDelete(t *testing.T) {
 	if delResp.Code != http.StatusOK {
 		t.Fatalf("delete status = %d", delResp.Code)
 	}
-	cfg := *srv.collector.opts.Config
+	cfg := srv.collector.cfg.Load()
 	for _, acct := range cfg.Accounts {
 		if acct.ID == "codex-cli" {
 			t.Error("deleted account still present in config accounts")

@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,492 +20,9 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
-type Client struct {
-	SocketPath string
-	http       *http.Client
-}
-
-func NewClient(socketPath string) *Client {
-	dialer := &net.Dialer{Timeout: 2 * time.Second}
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", socketPath)
-		},
-		DisableCompression: true,
-		DisableKeepAlives:  true,
-	}
-	return &Client{
-		SocketPath: socketPath,
-		http: &http.Client{
-			Transport: transport,
-			Timeout:   12 * time.Second,
-		},
-	}
-}
-
-func (c *Client) HealthInfo(ctx context.Context) (HealthResponse, error) {
-	if c == nil || strings.TrimSpace(c.SocketPath) == "" {
-		return HealthResponse{}, fmt.Errorf("daemon client is not configured")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/healthz", nil)
-	if err != nil {
-		return HealthResponse{}, err
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return HealthResponse{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return HealthResponse{}, fmt.Errorf("daemon health status: %s", resp.Status)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return HealthResponse{}, fmt.Errorf("daemon: reading health response body: %w", err)
-	}
-	if len(body) == 0 {
-		return HealthResponse{Status: "ok"}, nil
-	}
-	var out HealthResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return HealthResponse{}, fmt.Errorf("decode daemon health response: %w", err)
-	}
-	if strings.TrimSpace(out.Status) == "" {
-		out.Status = "ok"
-	}
-	return out, nil
-}
-
-func (c *Client) ReadModel(
-	ctx context.Context,
-	request ReadModelRequest,
-) (map[string]core.UsageSnapshot, error) {
-	payload, err := json.Marshal(request)
-	if err != nil {
-		return nil, fmt.Errorf("marshal daemon read-model request: %w", err)
-	}
-	httpReq, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		"http://unix/v1/read-model",
-		bytes.NewReader(payload),
-	)
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.http.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("daemon read-model failed: %s", strings.TrimSpace(string(body)))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("daemon: reading read-model response body: %w", err)
-	}
-
-	var out ReadModelResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("decode daemon read-model response: %w", err)
-	}
-	if out.Snapshots == nil {
-		out.Snapshots = map[string]core.UsageSnapshot{}
-	}
-	return out.Snapshots, nil
-}
-
-// RequestPollWait kicks a provider poll (one account, or all when accountID
-// is empty) and blocks until it finishes; force bypasses rate-limit backoff.
-func (c *Client) RequestPollWait(ctx context.Context, accountID string, force bool) error {
-	if c == nil || strings.TrimSpace(c.SocketPath) == "" {
-		return fmt.Errorf("daemon client is not configured")
-	}
-	q := url.Values{"wait": {"1"}}
-	if force {
-		q.Set("force", "1")
-	}
-	if accountID != "" {
-		q.Set("account_id", accountID)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/v1/poll?"+q.Encode(), nil)
-	if err != nil {
-		return err
-	}
-	httpClient := c.http
-	if c.http != nil {
-		cloned := *c.http
-		cloned.Timeout = 0
-		httpClient = &cloned
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("daemon poll kick failed: %s", strings.TrimSpace(string(body)))
-	}
-	return nil
-}
-
-type ViewRuntime struct {
-	clientMu sync.RWMutex
-	client   *Client
-
-	socketPath string
-	verbose    bool
-
-	ensureMu          sync.Mutex
-	lastEnsureAttempt time.Time
-
-	logThrottle *core.LogThrottle
-
-	stateMu sync.RWMutex
-	state   DaemonState
-
-	lastGoodMu        sync.RWMutex
-	lastGoodSnapshots map[string]core.UsageSnapshot
-}
-
-func NewViewRuntime(
-	client *Client,
-	socketPath string,
-	verbose bool,
-) *ViewRuntime {
-	return &ViewRuntime{
-		client:      client,
-		socketPath:  strings.TrimSpace(socketPath),
-		verbose:     verbose,
-		logThrottle: core.NewLogThrottle(8, time.Minute),
-		state:       DaemonState{Status: DaemonStatusConnecting},
-	}
-}
-
-func (r *ViewRuntime) CurrentClient() *Client {
-	if r == nil {
-		return nil
-	}
-	r.clientMu.RLock()
-	defer r.clientMu.RUnlock()
-	return r.client
-}
-
-func (r *ViewRuntime) SetClient(client *Client) {
-	if r == nil {
-		return
-	}
-	r.clientMu.Lock()
-	r.client = client
-	r.clientMu.Unlock()
-}
-
-func (r *ViewRuntime) EnsureClient(ctx context.Context) *Client {
-	if r == nil {
-		return nil
-	}
-	if client := r.CurrentClient(); client != nil {
-		return client
-	}
-	if strings.TrimSpace(r.socketPath) == "" {
-		r.setState(DaemonState{Status: DaemonStatusError, Message: "Socket path not configured"})
-		return nil
-	}
-
-	r.ensureMu.Lock()
-	defer r.ensureMu.Unlock()
-
-	if client := r.CurrentClient(); client != nil {
-		return client
-	}
-	if !r.lastEnsureAttempt.IsZero() && time.Since(r.lastEnsureAttempt) < 1200*time.Millisecond {
-		return nil
-	}
-	r.lastEnsureAttempt = time.Now()
-
-	ensureCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-
-	client, err := EnsureRunning(ensureCtx, r.socketPath, r.verbose)
-	if err != nil {
-		r.setState(ClassifyEnsureError(err))
-		return nil
-	}
-	r.setState(DaemonState{Status: DaemonStatusRunning})
-	r.SetClient(client)
-	return client
-}
-
-func (r *ViewRuntime) setState(state DaemonState) {
-	if r == nil {
-		return
-	}
-	r.stateMu.Lock()
-	r.state = state
-	r.stateMu.Unlock()
-}
-
-func (r *ViewRuntime) State() DaemonState {
-	if r == nil {
-		return DaemonState{Status: DaemonStatusUnknown}
-	}
-	r.stateMu.RLock()
-	defer r.stateMu.RUnlock()
-	return r.state
-}
-
-// NewMockClient creates a Client with a custom RoundTripper for tests.
-func NewMockClient(socketPath string, rt http.RoundTripper) *Client {
-	return &Client{
-		SocketPath: socketPath,
-		http: &http.Client{
-			Transport: rt,
-			Timeout:   12 * time.Second,
-		},
-	}
-}
-
-func (r *ViewRuntime) Read(ctx context.Context) SnapshotFrame {
-	return r.readFrame(ctx, false)
-}
-
-// Refresh kicks a blocking daemon poll, then reads the latest snapshots.
-func (r *ViewRuntime) Refresh(ctx context.Context) SnapshotFrame {
-	return r.RefreshAccount(ctx, "")
-}
-
-// RefreshAccount kicks a blocking daemon poll for a specific account (or all accounts if empty),
-// then reads the latest snapshots.
-func (r *ViewRuntime) RefreshAccount(ctx context.Context, accountID string) SnapshotFrame {
-	var frame SnapshotFrame
-	if r == nil {
-		return frame
-	}
-	client := r.CurrentClient()
-	if client == nil {
-		client = r.EnsureClient(ctx)
-	}
-	if client != nil {
-		if err := client.RequestPollWait(ctx, accountID, true); err != nil {
-			r.throttledLogError(err)
-		}
-	}
-	return r.readFrame(ctx, true)
-}
-
-func (r *ViewRuntime) readFrame(ctx context.Context, refresh bool) SnapshotFrame {
-	var frame SnapshotFrame
-	if r == nil {
-		return frame
-	}
-
-	client := r.CurrentClient()
-	if client == nil {
-		client = r.EnsureClient(ctx)
-	}
-
-	snaps, err := r.fetchReadModel(ctx, client, ReadModelRequest{Refresh: refresh})
-	if err != nil {
-		r.throttledLogError(err)
-		r.lastGoodMu.RLock()
-		if len(r.lastGoodSnapshots) > 0 {
-			frame.Snapshots = core.DeepCloneSnapshots(r.lastGoodSnapshots)
-		}
-		r.lastGoodMu.RUnlock()
-		return frame
-	}
-	if len(snaps) > 0 && SnapshotsHaveUsableData(snaps) {
-		r.lastGoodMu.Lock()
-		r.lastGoodSnapshots = core.DeepCloneSnapshots(snaps)
-		r.lastGoodMu.Unlock()
-		frame.Snapshots = snaps
-		return frame
-	}
-	r.lastGoodMu.RLock()
-	if len(r.lastGoodSnapshots) > 0 {
-		frame.Snapshots = core.DeepCloneSnapshots(r.lastGoodSnapshots)
-		r.lastGoodMu.RUnlock()
-		return frame
-	}
-	r.lastGoodMu.RUnlock()
-	frame.Snapshots = snaps
-	return frame
-}
-
-func (r *ViewRuntime) fetchReadModel(
-	ctx context.Context,
-	client *Client,
-	request ReadModelRequest,
-) (map[string]core.UsageSnapshot, error) {
-	if client == nil {
-		return nil, errDaemonUnavailable
-	}
-
-	readTimeout := 5 * time.Second
-	if request.Refresh {
-		readTimeout = 15 * time.Second
-	}
-	readCtx, cancel := context.WithTimeout(ctx, readTimeout)
-	snaps, err := client.ReadModel(readCtx, request)
-	cancel()
-
-	if err == nil {
-		r.setState(DaemonState{Status: DaemonStatusRunning})
-		return snaps, nil
-	}
-
-	r.SetClient(nil)
-	recovered := r.EnsureClient(ctx)
-	if recovered == nil {
-		return nil, err
-	}
-
-	retryCtx, retryCancel := context.WithTimeout(ctx, readTimeout)
-	snaps, err = recovered.ReadModel(retryCtx, request)
-	retryCancel()
-	if err == nil {
-		r.setState(DaemonState{Status: DaemonStatusRunning})
-	} else {
-		r.setState(ClassifyEnsureError(err))
-	}
-	return snaps, err
-}
-
-func (r *ViewRuntime) throttledLogError(err error) {
-	if r != nil && r.logThrottle.Allow("read_model_error", 2*time.Second, time.Now()) {
-		log.Printf("daemon read-model error: %v", err)
-	}
-}
-
-func StartBroadcaster(
-	ctx context.Context,
-	rt *ViewRuntime,
-	refreshInterval time.Duration,
-	handler SnapshotHandler,
-	stateHandler StateHandler,
-) {
-	interval := refreshInterval / 3
-	if interval <= 0 {
-		interval = 4 * time.Second
-	}
-	interval = max(1*time.Second, min(5*time.Second, interval))
-
-	emitState := func() {
-		if stateHandler != nil {
-			stateHandler(rt.State())
-		}
-	}
-
-	go func() {
-		emitState()
-		if warmUp(ctx, rt, handler, emitState) {
-			return
-		}
-
-		var lastFingerprint string
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				frame := rt.Read(ctx)
-				emitState()
-				if len(frame.Snapshots) == 0 {
-					continue
-				}
-				fp := snapshotFingerprint(frame.Snapshots)
-				if fp == lastFingerprint {
-					continue
-				}
-				lastFingerprint = fp
-				handler(frame)
-			}
-		}
-	}()
-}
-
-// snapshotFingerprint builds a lightweight fingerprint from snapshot keys,
-// status, timestamps, and metric/reset counts so the broadcaster can skip
-// sending unchanged frames.
-func snapshotFingerprint(snaps map[string]core.UsageSnapshot) string {
-	if len(snaps) == 0 {
-		return ""
-	}
-	keys := slices.Sorted(maps.Keys(snaps))
-	var b strings.Builder
-	for _, k := range keys {
-		snap := snaps[k]
-		b.WriteString(k)
-		b.WriteByte(':')
-		b.WriteString(string(snap.Status))
-		b.WriteByte(':')
-		b.WriteString(snap.Timestamp.UTC().Format(time.RFC3339Nano))
-		fmt.Fprintf(&b, ":%d:%d", len(snap.Metrics), len(snap.Resets))
-		b.WriteByte(',')
-	}
-	return b.String()
-}
-
-func warmUp(ctx context.Context, rt *ViewRuntime, handler SnapshotHandler, emitState func()) (cancelled bool) {
-	frame := rt.Read(ctx)
-	emitState()
-	if len(frame.Snapshots) > 0 {
-		handler(frame)
-		if SnapshotsHaveUsableData(frame.Snapshots) {
-			return false
-		}
-	}
-
-	ticker := time.NewTicker(1 * time.Second)
-	defer ticker.Stop()
-	for attempts := 0; attempts < 8; attempts++ {
-		select {
-		case <-ctx.Done():
-			return true
-		case <-ticker.C:
-			frame := rt.Read(ctx)
-			emitState()
-			if len(frame.Snapshots) == 0 {
-				continue
-			}
-			handler(frame)
-			if SnapshotsHaveUsableData(frame.Snapshots) {
-				return false
-			}
-		}
-	}
-	return false
-}
-
 const APIVersion = "v1"
 
 var errDaemonUnavailable = errors.New("daemon unavailable")
-
-type Config struct {
-	SnapshotsPath string
-	SocketPath    string
-	PollInterval  time.Duration
-	Verbose       bool
-}
-
-type ReadModelAccount struct {
-	AccountID  string `json:"account_id"`
-	ProviderID string `json:"provider_id"`
-}
-
-type ReadModelRequest struct {
-	Accounts []ReadModelAccount `json:"accounts,omitempty"`
-	Refresh  bool               `json:"refresh,omitempty"`
-}
 
 type ReadModelResponse struct {
 	Snapshots map[string]core.UsageSnapshot `json:"snapshots"`
@@ -518,35 +35,242 @@ type HealthResponse struct {
 	ProviderRegistry string `json:"provider_registry_hash,omitempty"`
 }
 
-// providerPollState tracks per-account latest snapshot and change detection state.
-type providerPollState struct {
-	lastFetchAt time.Time
-	lastSnap    core.UsageSnapshot
-	hasSnap     bool
+// Client talks to the daemon over its unix socket.
+type Client struct {
+	SocketPath string
+	http       *http.Client
+}
+
+func NewClient(socketPath string) *Client {
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	return NewClientWithTransport(socketPath, &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socketPath)
+		},
+		DisableCompression: true,
+		DisableKeepAlives:  true,
+	})
+}
+
+// NewClientWithTransport lets tests answer requests without a socket.
+func NewClientWithTransport(socketPath string, rt http.RoundTripper) *Client {
+	return &Client{SocketPath: socketPath, http: &http.Client{Transport: rt}}
+}
+
+// call sends one request and decodes a JSON reply into out. A timeout of 0
+// waits as long as ctx allows.
+func (c *Client) call(ctx context.Context, timeout time.Duration, method, path string, out any) error {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://unix"+path, strings.NewReader("{}")) // older daemons expect a JSON body
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("daemon %s: reading response: %w", req.URL.Path, err)
+	}
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("daemon %s: HTTP %d: %s", req.URL.Path, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("daemon %s: decoding response: %w", req.URL.Path, err)
+	}
+	return nil
+}
+
+func (c *Client) HealthInfo(ctx context.Context) (out HealthResponse, err error) {
+	err = c.call(ctx, 12*time.Second, http.MethodGet, "/healthz", &out)
+	return out, err
+}
+
+// ReadModel returns the latest snapshot of every account shown on the dashboard.
+func (c *Client) ReadModel(ctx context.Context) (map[string]core.UsageSnapshot, error) {
+	var out ReadModelResponse
+	err := c.call(ctx, 12*time.Second, http.MethodPost, "/v1/read-model", &out)
+	return out.Snapshots, err
+}
+
+// RequestPollWait kicks a provider poll (one account, or all when accountID
+// is empty) and blocks until it finishes; force bypasses rate-limit backoff.
+func (c *Client) RequestPollWait(ctx context.Context, accountID string, force bool) error {
+	q := url.Values{"wait": {"1"}}
+	if force {
+		q.Set("force", "1")
+	}
+	if accountID != "" {
+		q.Set("account_id", accountID)
+	}
+	return c.call(ctx, 0, http.MethodPost, "/v1/poll?"+q.Encode(), &struct{}{})
 }
 
 type SnapshotFrame struct {
 	Snapshots map[string]core.UsageSnapshot
 }
 
-type SnapshotHandler func(SnapshotFrame)
-
-type DaemonStatus int
+type DaemonStatus string
 
 const (
-	DaemonStatusUnknown      DaemonStatus = iota
-	DaemonStatusConnecting                // attempting to reach daemon
-	DaemonStatusNotInstalled              // service not installed
-	DaemonStatusStarting                  // service installed, waiting for health
-	DaemonStatusRunning                   // healthy and current
-	DaemonStatusOutdated                  // healthy but wrong version
-	DaemonStatusError                     // unrecoverable error
+	DaemonConnecting DaemonStatus = "connecting" // attempting to reach the daemon
+	DaemonRunning    DaemonStatus = "running"    // healthy and current
+	DaemonOutdated   DaemonStatus = "outdated"   // healthy but wrong version
+	DaemonError      DaemonStatus = "error"
 )
 
 type DaemonState struct {
-	Status      DaemonStatus
-	Message     string
-	InstallHint string
+	Status  DaemonStatus
+	Message string
 }
 
-type StateHandler func(DaemonState)
+// ViewRuntime keeps a UI connected to the daemon: it starts the daemon when
+// needed and falls back to the last good snapshots while it is away.
+type ViewRuntime struct {
+	socketPath string
+	verbose    bool
+
+	ensureMu    sync.Mutex // one daemon start at a time
+	lastEnsured time.Time
+
+	mu       sync.Mutex // guards the fields below
+	client   *Client
+	state    DaemonState
+	lastGood map[string]core.UsageSnapshot
+}
+
+func NewViewRuntime(socketPath string, verbose bool) *ViewRuntime {
+	return &ViewRuntime{socketPath: strings.TrimSpace(socketPath), verbose: verbose, state: DaemonState{Status: DaemonConnecting}}
+}
+
+func (r *ViewRuntime) currentClient() *Client {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.client
+}
+
+func (r *ViewRuntime) SetClient(client *Client) {
+	r.mu.Lock()
+	r.client = client
+	r.mu.Unlock()
+}
+
+func (r *ViewRuntime) State() DaemonState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state
+}
+
+func (r *ViewRuntime) setState(err error) {
+	r.mu.Lock()
+	r.state = classifyError(err)
+	r.mu.Unlock()
+}
+
+// ensureClient returns the current client, starting the daemon if there is
+// none. It returns nil when that fails or was tried a moment ago.
+func (r *ViewRuntime) ensureClient(ctx context.Context) *Client {
+	r.ensureMu.Lock()
+	defer r.ensureMu.Unlock()
+	if client := r.currentClient(); client != nil || time.Since(r.lastEnsured) < 1200*time.Millisecond {
+		return client
+	}
+	r.lastEnsured = time.Now()
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	client, err := EnsureRunning(ctx, r.socketPath, r.verbose)
+	r.setState(err)
+	r.SetClient(client)
+	return client
+}
+
+// Refresh polls one account (or all when accountID is empty), then reads.
+func (r *ViewRuntime) Refresh(ctx context.Context, accountID string) SnapshotFrame {
+	if client := r.ensureClient(ctx); client != nil {
+		if err := client.RequestPollWait(ctx, accountID, true); err != nil {
+			log.Printf("daemon poll error: %v", err)
+		}
+	}
+	return r.Read(ctx)
+}
+
+// Read returns the latest snapshots, or the last good ones when the daemon is
+// unreachable or has nothing usable.
+func (r *ViewRuntime) Read(ctx context.Context) SnapshotFrame {
+	snaps, err := r.readModel(ctx)
+	if err != nil {
+		log.Printf("daemon read-model error: %v", err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if SnapshotsHaveUsableData(snaps) {
+		r.lastGood = snaps
+	} else if len(r.lastGood) > 0 {
+		snaps = r.lastGood
+	}
+	return SnapshotFrame{Snapshots: core.DeepCloneSnapshots(snaps)}
+}
+
+// readModel reads once, and once more after reconnecting.
+func (r *ViewRuntime) readModel(ctx context.Context) (snaps map[string]core.UsageSnapshot, err error) {
+	for range 2 {
+		client := r.ensureClient(ctx)
+		if client == nil {
+			return nil, cmp.Or(err, errDaemonUnavailable)
+		}
+		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		snaps, err = client.ReadModel(readCtx)
+		cancel()
+		r.setState(err)
+		if err == nil {
+			return snaps, nil
+		}
+		r.SetClient(nil)
+	}
+	return nil, err
+}
+
+// StartBroadcaster reads in the background and hands over changed snapshots
+// and the daemon state. It reads every second for the first few tries, until
+// there is usable data.
+func StartBroadcaster(ctx context.Context, rt *ViewRuntime, refreshInterval time.Duration, onFrame func(SnapshotFrame), onState func(DaemonState)) {
+	interval := max(time.Second, min(5*time.Second, refreshInterval/3))
+	go func() {
+		onState(rt.State())
+		last, ready := "", false
+		for attempt := 0; ctx.Err() == nil; attempt++ {
+			frame := rt.Read(ctx)
+			onState(rt.State())
+			if fp := snapshotFingerprint(frame.Snapshots); fp != last && fp != "" {
+				last = fp
+				onFrame(frame)
+			}
+			ready = ready || attempt >= 8 || SnapshotsHaveUsableData(frame.Snapshots)
+			wait := interval
+			if !ready {
+				wait = time.Second
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(wait):
+			}
+		}
+	}()
+}
+
+// snapshotFingerprint changes when an account's status, timestamp or number of
+// metrics changes, so unchanged frames can be skipped.
+func snapshotFingerprint(snaps map[string]core.UsageSnapshot) string {
+	var b strings.Builder
+	for _, id := range slices.Sorted(maps.Keys(snaps)) {
+		snap := snaps[id]
+		fmt.Fprintf(&b, "%s:%s:%d:%d:%d,", id, snap.Status, snap.Timestamp.UnixNano(), len(snap.Metrics), len(snap.Resets))
+	}
+	return b.String()
+}

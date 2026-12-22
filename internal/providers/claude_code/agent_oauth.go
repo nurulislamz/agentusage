@@ -1,7 +1,7 @@
 package claude_code
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,9 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,17 +67,11 @@ type ClaudeLogin struct {
 }
 
 // NewClaudeLogin starts a sign-in with a fresh PKCE pair and state.
-func NewClaudeLogin() (*ClaudeLogin, error) {
-	verifier, err := randomURLToken(32)
-	if err != nil {
-		return nil, fmt.Errorf("claude_code: generating PKCE verifier: %w", err)
-	}
-	state, err := randomURLToken(32)
-	if err != nil {
-		return nil, fmt.Errorf("claude_code: generating state: %w", err)
-	}
-	sum := sha256.Sum256([]byte(verifier))
-	q := url.Values{
+func NewClaudeLogin() *ClaudeLogin {
+	// PKCE wants a verifier of 43-128 characters; one rand.Text is 26.
+	l := &ClaudeLogin{state: rand.Text(), verifier: rand.Text() + rand.Text()}
+	sum := sha256.Sum256([]byte(l.verifier))
+	l.AuthorizeURL = claudeOAuthAuthorizeURL + "?" + url.Values{
 		"code":                  {"true"},
 		"client_id":             {claudeOAuthClientID},
 		"response_type":         {"code"},
@@ -85,13 +79,9 @@ func NewClaudeLogin() (*ClaudeLogin, error) {
 		"scope":                 {claudeOAuthScope},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(sum[:])},
 		"code_challenge_method": {"S256"},
-		"state":                 {state},
-	}
-	return &ClaudeLogin{
-		AuthorizeURL: claudeOAuthAuthorizeURL + "?" + q.Encode(),
-		state:        state,
-		verifier:     verifier,
-	}, nil
+		"state":                 {l.state},
+	}.Encode()
+	return l
 }
 
 // Complete redeems the pasted authorization code and stores the resulting
@@ -137,101 +127,72 @@ func parsePastedAuthCode(pasted string) (code, state string, err error) {
 	return code, state, nil
 }
 
-func randomURLToken(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
 // HasAgentSignIn reports whether agentusage has its own Claude sign-in stored,
 // as opposed to borrowing the Claude Code CLI's token.
 func HasAgentSignIn() bool {
-	tok, ok, err := config.LoadOAuthTokenFrom(agentOAuthCredsPath(), AgentOAuthAccountID)
-	return err == nil && ok && tok.AccessToken != ""
-}
-
-type claudeTokenResponse struct {
-	AccessToken  string  `json:"access_token"`
-	RefreshToken string  `json:"refresh_token"`
-	ExpiresIn    float64 `json:"expires_in"`
-	Scope        string  `json:"scope"`
+	_, err := loadAgentToken()
+	return err == nil
 }
 
 // signInExpiredCodes are the token-endpoint errors that mean the refresh token
 // itself is dead. Anything else (outage, rate limit, garbage) fails only this
 // attempt, and the next poll tries again.
-var signInExpiredCodes = map[string]bool{
-	"invalid_grant":             true,
-	"refresh_token_expired":     true,
-	"refresh_token_reused":      true,
-	"refresh_token_invalidated": true,
-}
+var signInExpiredCodes = []string{"invalid_grant", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated"}
 
 func postClaudeToken(ctx context.Context, fields map[string]string) (config.OAuthToken, error) {
-	body, err := json.Marshal(fields)
-	if err != nil {
-		return config.OAuthToken{}, fmt.Errorf("claude_code: encoding token request: %w", err)
+	var tr struct {
+		AccessToken  string  `json:"access_token"`
+		RefreshToken string  `json:"refresh_token"`
+		ExpiresIn    float64 `json:"expires_in"`
+		Scope        string  `json:"scope"`
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, claudeOAuthTokenURL, bytes.NewReader(body))
-	if err != nil {
-		return config.OAuthToken{}, fmt.Errorf("claude_code: creating token request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return config.OAuthToken{}, fmt.Errorf("claude_code: token request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-
-	if resp.StatusCode != http.StatusOK {
-		var oauthErr struct {
-			Error any `json:"error"`
-		}
-		_ = json.Unmarshal(respBody, &oauthErr)
-		code, _ := oauthErr.Error.(string)
-		if m, ok := oauthErr.Error.(map[string]any); ok {
-			code, _ = m["type"].(string)
-			if c, ok := m["code"].(string); ok {
-				code = c
-			}
-		}
-		if fields["grant_type"] == "refresh_token" && signInExpiredCodes[code] {
+	_, err := shared.Request(ctx, &http.Client{Timeout: 15 * time.Second}, http.MethodPost, claudeOAuthTokenURL, "", nil, fields, &tr)
+	var httpErr *shared.HTTPError
+	if errors.As(err, &httpErr) {
+		if fields["grant_type"] == "refresh_token" && slices.Contains(signInExpiredCodes, oauthErrorCode(httpErr.Body)) {
 			return config.OAuthToken{}, ErrAgentOAuthSignInExpired
 		}
-		return config.OAuthToken{}, fmt.Errorf("claude_code: token endpoint returned %d: %s", resp.StatusCode, shared.Truncate(strings.TrimSpace(string(respBody)), 300))
+		err = fmt.Errorf("%w: %s", err, shared.Truncate(strings.TrimSpace(httpErr.Body), 300))
+	} else if err == nil && tr.AccessToken == "" {
+		err = errors.New("no access token in response")
 	}
-
-	var tr claudeTokenResponse
-	if err := json.Unmarshal(respBody, &tr); err != nil || tr.AccessToken == "" {
-		return config.OAuthToken{}, fmt.Errorf("claude_code: unexpected token response")
+	if err != nil {
+		return config.OAuthToken{}, fmt.Errorf("claude_code: token endpoint: %w", err)
 	}
-	token := config.OAuthToken{
-		AccessToken:  tr.AccessToken,
-		RefreshToken: tr.RefreshToken,
-		Scope:        tr.Scope,
-	}
+	token := config.OAuthToken{AccessToken: tr.AccessToken, RefreshToken: tr.RefreshToken, Scope: tr.Scope}
 	if tr.ExpiresIn > 0 {
 		token.ExpiresAt = time.Now().Add(time.Duration(tr.ExpiresIn * float64(time.Second))).UTC().Format(time.RFC3339)
 	}
 	return token, nil
 }
 
+// oauthErrorCode reads {"error":"code"} or {"error":{"type":..,"code":..}}.
+func oauthErrorCode(body string) string {
+	var flat struct{ Error string }
+	if json.Unmarshal([]byte(body), &flat) == nil {
+		return flat.Error
+	}
+	var nested struct{ Error struct{ Type, Code string } }
+	_ = json.Unmarshal([]byte(body), &nested)
+	return cmp.Or(nested.Error.Code, nested.Error.Type)
+}
+
 // agentOAuthNeedsRefresh reports whether the token is expired or about to be.
 // A token with no recorded expiry is used until the API refuses it.
 func agentOAuthNeedsRefresh(t config.OAuthToken, now time.Time) bool {
-	if t.ExpiresAt == "" {
-		return false
-	}
 	exp, err := time.Parse(time.RFC3339, t.ExpiresAt)
+	return t.ExpiresAt != "" && (err != nil || !exp.After(now.Add(agentOAuthRefreshMargin)))
+}
+
+func loadAgentToken() (config.OAuthToken, error) {
+	tok, ok, err := config.LoadOAuthTokenFrom(agentOAuthCredsPath(), AgentOAuthAccountID)
 	if err != nil {
-		return true
+		return tok, fmt.Errorf("claude_code: reading sign-in: %w", err)
 	}
-	return !exp.After(now.Add(agentOAuthRefreshMargin))
+	if !ok || tok.AccessToken == "" {
+		return tok, ErrAgentOAuthNotSignedIn
+	}
+	return tok, nil
 }
 
 // agentOAuthMu serializes renewals within this process; a best-effort file
@@ -243,13 +204,9 @@ var agentOAuthMu sync.Mutex
 // sign-in, renewing it first when it is about to expire or when force is set
 // (the API just refused it with 401).
 func agentOAuthAccessToken(ctx context.Context, force bool) (string, error) {
-	path := agentOAuthCredsPath()
-	tok, ok, err := config.LoadOAuthTokenFrom(path, AgentOAuthAccountID)
+	tok, err := loadAgentToken()
 	if err != nil {
-		return "", fmt.Errorf("claude_code: reading sign-in: %w", err)
-	}
-	if !ok || tok.AccessToken == "" {
-		return "", ErrAgentOAuthNotSignedIn
+		return "", err
 	}
 	if !force && !agentOAuthNeedsRefresh(tok, time.Now()) {
 		return tok.AccessToken, nil
@@ -257,28 +214,21 @@ func agentOAuthAccessToken(ctx context.Context, force bool) (string, error) {
 
 	agentOAuthMu.Lock()
 	defer agentOAuthMu.Unlock()
-	fl := flock.New(path + ".claude-oauth.lock")
+	fl := flock.New(agentOAuthCredsPath() + ".claude-oauth.lock")
 	_ = fl.Lock() // if the file lock can't be taken, proceed unlocked
 	defer fl.Unlock()
 
 	// Re-read under the lock: another process may have renewed it already.
-	current, ok, err := config.LoadOAuthTokenFrom(path, AgentOAuthAccountID)
+	current, err := loadAgentToken()
 	if err != nil {
-		return "", fmt.Errorf("claude_code: reading sign-in: %w", err)
+		return "", err
 	}
-	if !ok || current.AccessToken == "" {
-		return "", ErrAgentOAuthNotSignedIn
-	}
-	if current.AccessToken != tok.AccessToken && !agentOAuthNeedsRefresh(current, time.Now()) {
-		return current.AccessToken, nil
-	}
-	if !force && !agentOAuthNeedsRefresh(current, time.Now()) {
+	if !agentOAuthNeedsRefresh(current, time.Now()) && (!force || current.AccessToken != tok.AccessToken) {
 		return current.AccessToken, nil
 	}
 	if current.RefreshToken == "" {
 		return "", ErrAgentOAuthSignInExpired
 	}
-
 	renewed, err := postClaudeToken(ctx, map[string]string{
 		"grant_type":    "refresh_token",
 		"refresh_token": current.RefreshToken,
@@ -288,13 +238,9 @@ func agentOAuthAccessToken(ctx context.Context, force bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if renewed.RefreshToken == "" {
-		renewed.RefreshToken = current.RefreshToken
-	}
-	if renewed.Scope == "" {
-		renewed.Scope = current.Scope
-	}
-	if err := config.SaveOAuthTokenTo(path, AgentOAuthAccountID, renewed); err != nil {
+	renewed.RefreshToken = cmp.Or(renewed.RefreshToken, current.RefreshToken)
+	renewed.Scope = cmp.Or(renewed.Scope, current.Scope)
+	if err := config.SaveOAuthTokenTo(agentOAuthCredsPath(), AgentOAuthAccountID, renewed); err != nil {
 		return "", fmt.Errorf("claude_code: saving renewed sign-in: %w", err)
 	}
 	return renewed.AccessToken, nil

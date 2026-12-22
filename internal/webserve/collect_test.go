@@ -9,43 +9,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
-func TestCollectorCache(t *testing.T) {
-	calls := 0
-	c := newCollector(Options{
-		RefreshSeconds: 60,
-		Version:        "test",
-		Now: func() time.Time {
-			return time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-		},
-		Collect: func() (Envelope, error) {
-			calls++
-			return Envelope{Source: "stub", Snapshots: []core.UsageSnapshot{
-				core.NewUsageSnapshot("openai", "a"),
-			}}, nil
-		},
-	})
-	if _, err := c.envelope(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.envelope(); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 2 {
-		// CollectFunc bypasses the in-process cache on purpose so tests stay
-		// deterministic; the production fetch() path is what caches.
-		t.Logf("collect func calls = %d (override path is uncached)", calls)
-	}
+func testConfig(theme string, refreshSeconds int) *config.Config {
+	cfg := config.DefaultConfig()
+	cfg.Theme, cfg.UI.RefreshIntervalSeconds = theme, refreshSeconds
+	return &cfg
 }
 
 func TestCollectorRefreshBypassesCache(t *testing.T) {
 	now := time.Date(2026, 8, 30, 21, 0, 0, 0, time.UTC)
 	c := newCollector(Options{
-		Demo:           true,
-		RefreshSeconds: 60,
-		Now:            func() time.Time { return now },
+		Demo:   true,
+		Config: testConfig("Gruvbox", 60),
+		Now:    func() time.Time { return now },
 	})
 	first, err := c.envelope()
 	if err != nil {
@@ -71,10 +50,9 @@ func TestCollectorRefreshBypassesCache(t *testing.T) {
 func TestCollectorSetUsageModeReprojectsCache(t *testing.T) {
 	now := time.Date(2026, 8, 30, 21, 0, 0, 0, time.UTC)
 	c := newCollector(Options{
-		Demo:           true,
-		UsageMode:      "remaining",
-		RefreshSeconds: 60,
-		Now:            func() time.Time { return now },
+		Demo:   true,
+		Config: testConfig("Gruvbox", 60),
+		Now:    func() time.Time { return now },
 	})
 	first, err := c.envelope()
 	if err != nil {
@@ -83,7 +61,7 @@ func TestCollectorSetUsageModeReprojectsCache(t *testing.T) {
 	if first.UsageMode != "remaining" {
 		t.Fatalf("usage_mode = %q", first.UsageMode)
 	}
-	c.setUsageMode("used")
+	c.update(func(cfg *config.Config) { cfg.Dashboard.UsageMode = config.UsageModeUsed })
 	second, err := c.envelope()
 	if err != nil {
 		t.Fatal(err)
@@ -95,11 +73,10 @@ func TestCollectorSetUsageModeReprojectsCache(t *testing.T) {
 
 func TestCollectorDemoDecorates(t *testing.T) {
 	c := newCollector(Options{
-		Demo:           true,
-		Version:        "v-test",
-		Theme:          "Tokyo Night",
-		RefreshSeconds: 15,
-		Now:            func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+		Demo:    true,
+		Version: "v-test",
+		Config:  testConfig("Tokyo Night", 15),
+		Now:     func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
 	})
 	env, err := c.envelope()
 	if err != nil {
@@ -135,7 +112,7 @@ func TestStripRawEmpty(t *testing.T) {
 }
 
 func TestProviderCatalogIncludesKnownIDs(t *testing.T) {
-	cat := providerCatalog()
+	cat := newCollector(Options{Demo: true}).catalog
 	seen := map[string]bool{}
 	for _, entry := range cat {
 		if entry.ID == "" || entry.Name == "" {
@@ -151,7 +128,7 @@ func TestProviderCatalogIncludesKnownIDs(t *testing.T) {
 }
 
 func TestCollectorDefaultFetchTimeoutLeavesRoomToWrite(t *testing.T) {
-	c := newCollector(Options{Demo: true, RefreshSeconds: 30})
+	c := newCollector(Options{Demo: true})
 	if c.fetchTimeout != 12*time.Second {
 		t.Fatalf("fetchTimeout = %v, want 12s so HTTP WriteTimeout can still write the body", c.fetchTimeout)
 	}
@@ -159,9 +136,9 @@ func TestCollectorDefaultFetchTimeoutLeavesRoomToWrite(t *testing.T) {
 
 func TestCollectorFetchTimesOutWhenSnapshotsHang(t *testing.T) {
 	c := newCollector(Options{
-		Source:         "direct",
-		RefreshSeconds: 30,
-		Now:            func() time.Time { return time.Date(2026, 9, 3, 15, 0, 0, 0, time.UTC) },
+		Source: "direct",
+		Config: testConfig("Gruvbox", 30),
+		Now:    func() time.Time { return time.Date(2026, 9, 3, 15, 0, 0, 0, time.UTC) },
 	})
 	c.fetchTimeout = 40 * time.Millisecond
 	c.snapshotFetch = func(ctx context.Context, refresh bool, accountID string) ([]core.UsageSnapshot, string, error) {
@@ -182,9 +159,9 @@ func TestCollectorFetchTimesOutWhenSnapshotsHang(t *testing.T) {
 func TestCollectorServesCacheWhileRefreshIsStuck(t *testing.T) {
 	now := time.Date(2026, 9, 3, 15, 0, 0, 0, time.UTC)
 	c := newCollector(Options{
-		Demo:           true,
-		RefreshSeconds: 60,
-		Now:            func() time.Time { return now },
+		Demo:   true,
+		Config: testConfig("Gruvbox", 60),
+		Now:    func() time.Time { return now },
 	})
 	first, err := c.envelope()
 	if err != nil {

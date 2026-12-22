@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 const (
@@ -39,12 +41,10 @@ const (
 	// enterprise clients.
 )
 
-// cliOAuthClientCandidates caches the OAuth client pairs extracted from the
-// CLI binary. The binary ships two clients and the secrets sit adjacent in
-// its string table, so id↔secret pairing is ambiguous — the working pair is
-// discovered by probing the token endpoint at refresh time.
+type oauthClient struct{ id, secret string }
+
 var cliOAuthClientOnce sync.Once
-var cliOAuthClientCandidates []struct{ id, secret string }
+var cliOAuthClientCandidates []oauthClient
 
 // cliOAuthClientPath returns the antigravity CLI binary to scan for the
 // embedded installed-application OAuth client. Tests override this.
@@ -58,87 +58,31 @@ var cliOAuthClientPath = func() string {
 	return ""
 }
 
-// extractCLIOAuthClientCandidates scans a binary for ALL installed-application
-// OAuth client ids and secrets the antigravity CLI ships with. The values are
-// public — they are distributed inside the CLI binary — but they are
-// deliberately not embedded in this repository to stay clear of GitHub push
-// protection. Secret strings sit adjacent in the binary's table, so a naive
-// regex can swallow two secrets into one match; every plausible value is kept
-// as a candidate and the correct pairing is discovered at refresh time.
-func extractCLIOAuthClientCandidates(path string) []struct{ id, secret string } {
-	if strings.TrimSpace(path) == "" {
-		return nil
-	}
+var (
+	clientIDRe = regexp.MustCompile(`\d{10,14}-[a-z0-9]+\.apps\.googleusercontent\.com`)
+	// A client secret is the prefix plus 28 characters. The string table has
+	// no delimiter after it, so match exactly that length.
+	clientSecretRe = regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{28}`)
+)
+
+// extractCLIOAuthClientCandidates scans a binary for every id/secret pairing
+// of the OAuth clients the antigravity CLI ships with. The values are public,
+// but deliberately not embedded in this repository to stay clear of GitHub
+// push protection.
+func extractCLIOAuthClientCandidates(path string) []oauthClient {
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) < 1024 {
 		return nil
 	}
-	idRe := regexp.MustCompile(`\d{10,14}-[a-z0-9]+\.apps\.googleusercontent\.com`)
-	secretRe := regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{20,60}`)
-	var ids, secrets []string
-	for _, m := range idRe.FindAllString(string(data), -1) {
-		if !containsID(ids, m) {
-			ids = append(ids, m)
-		}
-	}
-	// Secrets sit adjacent in the string table, so a naive regex can swallow
-	// two secrets into one match. Split every match on each "GOCSPX-" marker.
-	for _, raw := range secretRe.FindAllString(string(data), -1) {
-		for {
-			next := strings.Index(raw[7:], "GOCSPX-")
-			if next < 0 {
-				break
-			}
-			secrets = append(secrets, trimClientSecret(raw[:7+next]))
-			raw = raw[7+next:]
-		}
-		secrets = append(secrets, trimClientSecret(raw))
-	}
-	var pairs []struct{ id, secret string }
-	for _, id := range ids {
-		for _, s := range secrets {
-			pairs = append(pairs, struct{ id, secret string }{id, s})
+	ids := clientIDRe.FindAllString(string(data), -1)
+	slices.Sort(ids)
+	var pairs []oauthClient
+	for _, id := range slices.Compact(ids) {
+		for _, secret := range clientSecretRe.FindAllString(string(data), -1) {
+			pairs = append(pairs, oauthClient{id, secret})
 		}
 	}
 	return pairs
-}
-
-// googleClientSecretLen is the fixed length of a Google "GOCSPX-" client
-// secret: the 7-char prefix plus 28 characters. The binary's string table has
-// no delimiter after a secret, so the extraction regex also swallows the bytes
-// of whatever string follows; cut back to the real length.
-const googleClientSecretLen = 35
-
-func trimClientSecret(s string) string {
-	if len(s) > googleClientSecretLen {
-		return s[:googleClientSecretLen]
-	}
-	return s
-}
-
-// containsID reports whether ids already contains id.
-func containsID(ids []string, id string) bool {
-	for _, v := range ids {
-		if v == id {
-			return true
-		}
-	}
-	return false
-}
-
-// rememberCLIOAuthClient pins the discovered working (id, secret) pair so
-// subsequent refreshes skip the probe.
-func rememberCLIOAuthClient(id, secret string) {
-	cliOAuthClientCandidates = []struct{ id, secret string }{{id, secret}}
-}
-
-// fallbackOAuthClient returns the CLI's embedded OAuth client candidates,
-// extracted once from the local antigravity CLI binary.
-func fallbackOAuthClient() []struct{ id, secret string } {
-	cliOAuthClientOnce.Do(func() {
-		cliOAuthClientCandidates = extractCLIOAuthClientCandidates(cliOAuthClientPath())
-	})
-	return cliOAuthClientCandidates
 }
 
 // AuthError represents an authentication condition requiring user action (non-retryable).
@@ -149,16 +93,6 @@ type AuthError struct {
 }
 
 func (e *AuthError) Error() string {
-	return e.Message
-}
-
-// RefreshTransientError represents a temporary, retryable error during token renewal.
-type RefreshTransientError struct {
-	StatusCode int
-	Message    string
-}
-
-func (e *RefreshTransientError) Error() string {
 	return e.Message
 }
 
@@ -175,21 +109,7 @@ type oauthToken struct {
 	Expiry       string `json:"expiry,omitempty"`
 }
 
-var (
-	pathLocksMu sync.Mutex
-	pathLocks   = make(map[string]*sync.Mutex)
-)
-
-func getPathMutex(canonicalPath string) *sync.Mutex {
-	pathLocksMu.Lock()
-	defer pathLocksMu.Unlock()
-	m, ok := pathLocks[canonicalPath]
-	if !ok {
-		m = &sync.Mutex{}
-		pathLocks[canonicalPath] = m
-	}
-	return m
-}
+var pathLocks sync.Map // cleaned token path -> *sync.Mutex
 
 // lockTokenFile serializes refreshes of one token file: a mutex per path
 // within this process and a best-effort file lock across processes, since a
@@ -197,7 +117,8 @@ func getPathMutex(canonicalPath string) *sync.Mutex {
 // caller proceeds holding only the in-process mutex.
 func lockTokenFile(path string) func() {
 	canonical := filepath.Clean(path)
-	memLock := getPathMutex(canonical)
+	mu, _ := pathLocks.LoadOrStore(canonical, &sync.Mutex{})
+	memLock := mu.(*sync.Mutex)
 	memLock.Lock()
 	fl := flock.New(canonical + ".lock")
 	_ = fl.Lock()
@@ -211,21 +132,14 @@ func configDir(acct core.AccountConfig) string {
 	if dir := strings.TrimSpace(acct.Path("config_dir", "")); dir != "" {
 		return dir
 	}
-	box := strings.TrimSpace(acct.Hint("box_name", ""))
-	if box == "" {
-		id := strings.TrimSpace(acct.ID)
-		if strings.HasPrefix(id, "antigravity-") {
-			box = strings.TrimPrefix(id, "antigravity-")
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home, _ := os.UserHomeDir()
+	box := boxFromAccount(acct)
+	switch {
+	case home == "":
 		return ""
-	}
-	if box != "" {
+	case box != "":
 		return filepath.Join(home, ".agy-containers", box, ".gemini", "antigravity-cli")
-	}
-	if strings.TrimSpace(acct.ID) == defaultAccountID {
+	case strings.TrimSpace(acct.ID) == defaultAccountID:
 		return filepath.Join(home, ".gemini", "antigravity-cli")
 	}
 	return ""
@@ -239,25 +153,18 @@ func BoxStatus(box string) string {
 }
 
 func boxStatus(profileDir string) string {
-	isFile := func(p string) bool {
-		info, err := os.Stat(p)
+	isFile := func(elem ...string) bool {
+		info, err := os.Stat(filepath.Join(append([]string{profileDir, ".gemini"}, elem...)...))
 		return err == nil && !info.IsDir()
 	}
-	gemini := filepath.Join(profileDir, ".gemini")
-	if token := filepath.Join(gemini, "antigravity-cli", oauthTokenFile); isFile(token) {
-		var p struct {
-			Token struct {
-				AccessToken string `json:"access_token"`
-			} `json:"token"`
-			AccessToken string `json:"access_token"`
-		}
-		if data, err := os.ReadFile(token); err == nil && json.Unmarshal(data, &p) == nil &&
-			strings.TrimSpace(p.Token.AccessToken+p.AccessToken) != "" {
+	if isFile("antigravity-cli", oauthTokenFile) {
+		if p, err := loadOAuthToken(filepath.Join(profileDir, ".gemini", "antigravity-cli", oauthTokenFile)); err == nil &&
+			strings.TrimSpace(p.Token.AccessToken) != "" {
 			return "Ready"
 		}
 		return "Authenticated"
 	}
-	if isFile(filepath.Join(gemini, "oauth_creds.json")) || isFile(filepath.Join(gemini, "gemini-credentials.json")) {
+	if isFile("oauth_creds.json") || isFile("gemini-credentials.json") {
 		return "Authenticated"
 	}
 	return "Initialized"
@@ -267,215 +174,140 @@ func tokenFilePath(acct core.AccountConfig) string {
 	if override := strings.TrimSpace(acct.Path("oauth_token_file", "")); override != "" {
 		return override
 	}
-	dir := configDir(acct)
-	if dir == "" {
-		return ""
+	if dir := configDir(acct); dir != "" {
+		return filepath.Join(dir, oauthTokenFile)
 	}
-	return filepath.Join(dir, oauthTokenFile)
+	return ""
 }
 
-func boxName(acct core.AccountConfig) string {
+// boxFromAccount is the account's box by hint or antigravity-<box> ID.
+func boxFromAccount(acct core.AccountConfig) string {
 	if name := strings.TrimSpace(acct.Hint("box_name", "")); name != "" {
 		return name
 	}
-	id := strings.TrimSpace(acct.ID)
-	if strings.HasPrefix(id, "antigravity-") {
-		return strings.TrimPrefix(id, "antigravity-")
-	}
-	dir := configDir(acct)
-	if dir == "" {
+	box, _ := strings.CutPrefix(strings.TrimSpace(acct.ID), "antigravity-")
+	if box == strings.TrimSpace(acct.ID) {
 		return ""
 	}
-	parts := strings.Split(filepath.ToSlash(dir), "/")
-	for i := 0; i+3 < len(parts); i++ {
-		if parts[i] == ".agy-containers" {
-			return parts[i+1]
-		}
+	return box
+}
+
+// boxName also recognises a config dir inside ~/.agy-containers/<box>.
+func boxName(acct core.AccountConfig) string {
+	if name := boxFromAccount(acct); name != "" {
+		return name
+	}
+	parts := strings.Split(filepath.ToSlash(configDir(acct)), "/")
+	if i := slices.Index(parts, ".agy-containers"); i >= 0 && i+3 < len(parts) {
+		return parts[i+1]
 	}
 	return ""
 }
 
 func loadOAuthToken(path string) (oauthTokenFilePayload, error) {
+	var p oauthTokenFilePayload
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return oauthTokenFilePayload{}, err
+		return p, err
 	}
-	var rawTop map[string]json.RawMessage
-	if err := json.Unmarshal(data, &rawTop); err != nil {
-		return oauthTokenFilePayload{}, fmt.Errorf("parse oauth token file: %w", err)
+	if err := json.Unmarshal(data, &p.rawTop); err != nil {
+		return p, fmt.Errorf("parse oauth token file: %w", err)
 	}
-	if rawTop == nil {
-		return oauthTokenFilePayload{}, fmt.Errorf("empty oauth token file")
+	tokenData, nested := p.rawTop["token"]
+	if !nested {
+		tokenData, nested = p.rawTop["Token"]
 	}
-
-	var rawToken map[string]json.RawMessage
-	var tok oauthToken
-	tokenData, ok := rawTop["token"]
-	if !ok {
-		tokenData, ok = rawTop["Token"]
+	if !nested {
+		tokenData = data // older files hold the token fields at the top level
 	}
-	if ok {
-		if err := json.Unmarshal(tokenData, &rawToken); err != nil {
-			return oauthTokenFilePayload{}, fmt.Errorf("parse token field: %w", err)
-		}
-		if err := json.Unmarshal(tokenData, &tok); err != nil {
-			return oauthTokenFilePayload{}, fmt.Errorf("parse token details: %w", err)
-		}
-	} else {
-		// Fallback for flat token JSON structure
-		if err := json.Unmarshal(data, &tok); err == nil && tok.AccessToken != "" {
-			_ = json.Unmarshal(data, &rawToken)
-		} else {
-			return oauthTokenFilePayload{}, fmt.Errorf("missing token in oauth token file")
-		}
+	if err := json.Unmarshal(tokenData, &p.rawToken); err != nil {
+		return p, fmt.Errorf("parse token field: %w", err)
 	}
-	if rawToken == nil {
-		rawToken = make(map[string]json.RawMessage)
+	if err := json.Unmarshal(tokenData, &p.Token); err != nil {
+		return p, fmt.Errorf("parse token details: %w", err)
 	}
-
-	return oauthTokenFilePayload{
-		rawTop:   rawTop,
-		rawToken: rawToken,
-		Token:    tok,
-	}, nil
+	if !nested && p.Token.AccessToken == "" {
+		return p, errors.New("missing token in oauth token file")
+	}
+	return p, nil
 }
 
+// writeOAuthToken saves the token, keeping fields this program doesn't know.
 func writeOAuthToken(path string, payload oauthTokenFilePayload) error {
-	if payload.rawTop == nil {
-		payload.rawTop = make(map[string]json.RawMessage)
+	top, token := maps.Clone(payload.rawTop), maps.Clone(payload.rawToken)
+	if top == nil {
+		top = map[string]json.RawMessage{}
 	}
-	if payload.rawToken == nil {
-		payload.rawToken = make(map[string]json.RawMessage)
+	if token == nil {
+		token = map[string]json.RawMessage{}
 	}
-
-	// Preserve unknown fields inside token object while updating known token fields
-	accessBytes, err := json.Marshal(payload.Token.AccessToken)
+	for key, value := range map[string]string{
+		"access_token":  payload.Token.AccessToken,
+		"refresh_token": payload.Token.RefreshToken,
+		"token_type":    payload.Token.TokenType,
+		"expiry":        payload.Token.Expiry,
+	} {
+		if value != "" {
+			token[key], _ = json.Marshal(value) // strings always marshal
+		}
+	}
+	var err error
+	if top["token"], err = json.Marshal(token); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(top, "", "  ")
 	if err != nil {
 		return err
 	}
-	payload.rawToken["access_token"] = accessBytes
-
-	if payload.Token.RefreshToken != "" {
-		refreshBytes, err := json.Marshal(payload.Token.RefreshToken)
-		if err != nil {
-			return err
-		}
-		payload.rawToken["refresh_token"] = refreshBytes
-	}
-
-	if payload.Token.TokenType != "" {
-		typeBytes, err := json.Marshal(payload.Token.TokenType)
-		if err != nil {
-			return err
-		}
-		payload.rawToken["token_type"] = typeBytes
-	}
-
-	if payload.Token.Expiry != "" {
-		expiryBytes, err := json.Marshal(payload.Token.Expiry)
-		if err != nil {
-			return err
-		}
-		payload.rawToken["expiry"] = expiryBytes
-	}
-
-	marshaledToken, err := json.Marshal(payload.rawToken)
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	payload.rawTop["token"] = marshaledToken
-
-	data, err := json.MarshalIndent(payload.rawTop, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-
-	return core.WriteFileAtomic(path, data)
+	return core.WriteFileAtomic(path, append(data, '\n'))
 }
 
 func tokenExpired(tok oauthToken, now time.Time) bool {
-	access := strings.TrimSpace(tok.AccessToken)
-	if access == "" {
+	if strings.TrimSpace(tok.AccessToken) == "" {
 		return true
 	}
-	expiry := strings.TrimSpace(tok.Expiry)
-	if expiry == "" {
-		return false
-	}
-	parsed, err := time.Parse(time.RFC3339Nano, expiry)
-	if err != nil {
-		parsed, err = time.Parse(time.RFC3339, expiry)
-	}
-	if err != nil {
-		return false
-	}
-	return !parsed.After(now.Add(tokenExpirySkew))
+	expiry, err := time.Parse(time.RFC3339, strings.TrimSpace(tok.Expiry))
+	return err == nil && !expiry.After(now.Add(tokenExpirySkew))
 }
 
-// fallbackClientCandidates returns every (id, secret) pair extracted from the
-// CLI binary; the working pair is discovered by probing (invalid_client = wrong pair).
-// Env vars override; a previously-discovered working pair goes first.
-func fallbackClientCandidates() []struct{ id, secret string } {
-	clientID := strings.TrimSpace(os.Getenv(oauthClientIDEnv))
-	if clientID == "" {
-		clientID = strings.TrimSpace(os.Getenv(oauthClientIDEnvAlias))
+// clientCandidates returns the client from the env vars, or every pairing
+// found in the CLI binary, scanned once.
+func clientCandidates() []oauthClient {
+	id := core.FirstNonEmpty(os.Getenv(oauthClientIDEnv), os.Getenv(oauthClientIDEnvAlias))
+	secret := core.FirstNonEmpty(os.Getenv(oauthClientSecretEnv), os.Getenv(oauthClientSecretEnvAlias))
+	if id != "" && secret != "" {
+		return []oauthClient{{id, secret}}
 	}
-	clientSecret := strings.TrimSpace(os.Getenv(oauthClientSecretEnv))
-	if clientSecret == "" {
-		clientSecret = strings.TrimSpace(os.Getenv(oauthClientSecretEnvAlias))
-	}
-	if clientID != "" && clientSecret != "" {
-		return []struct{ id, secret string }{{clientID, clientSecret}}
-	}
-	candidates := fallbackOAuthClient()
-	if len(cliOAuthClientCandidates) == 1 && len(candidates) > 1 {
-		// A remembered working pair: probe it first, then the rest.
-		working := cliOAuthClientCandidates[0]
-		rest := make([]struct{ id, secret string }, 0, len(candidates))
-		rest = append(rest, working)
-		for _, p := range candidates {
-			if p != working {
-				rest = append(rest, p)
-			}
-		}
-		return rest
-	}
-	return candidates
+	cliOAuthClientOnce.Do(func() {
+		cliOAuthClientCandidates = extractCLIOAuthClientCandidates(cliOAuthClientPath())
+	})
+	return cliOAuthClientCandidates
 }
 
 // refreshAccessToken refreshes via the token endpoint, probing extracted
-// candidate pairs when the pairing is ambiguous. invalid_client marks a
-// wrong pair (try the next); anything else fails normally. The first pair
-// that refreshes successfully is remembered for future refreshes.
+// candidate pairs when the pairing is ambiguous: a wrong pair moves on to the
+// next, anything else fails. The pair that works is remembered.
 func refreshAccessToken(ctx context.Context, refreshToken string, client *http.Client) (oauthToken, error) {
-	pairs := fallbackClientCandidates()
-	if len(pairs) == 0 {
-		return oauthToken{}, &AuthError{
-			Reason:  "unconfigured_client",
-			Message: fmt.Sprintf("oauth client not configured (%s / %s)", oauthClientIDEnv, oauthClientSecretEnv),
-		}
+	var err error = &AuthError{
+		Reason:  "unconfigured_client",
+		Message: fmt.Sprintf("oauth client not configured (%s / %s)", oauthClientIDEnv, oauthClientSecretEnv),
 	}
-	var lastErr error
-	for _, pair := range pairs {
-		tok, err := refreshAccessTokenWithBackoff(ctx, refreshToken, client, pair.id, pair.secret)
+	for _, pair := range clientCandidates() {
+		var tok oauthToken
+		var authErr *AuthError
+		tok, err = refreshAccessTokenWithBackoff(ctx, refreshToken, client, pair)
 		if err == nil {
-			rememberCLIOAuthClient(pair.id, pair.secret)
+			cliOAuthClientCandidates = []oauthClient{pair}
 			return tok, nil
 		}
-		var authErr *AuthError
-		if errors.As(err, &authErr) && wrongClientPairing(authErr.Reason) {
-			lastErr = err
-			continue // wrong client pairing — try the next candidate
+		if !errors.As(err, &authErr) || !wrongClientPairing(authErr.Reason) {
+			break
 		}
-		return oauthToken{}, err
 	}
-	return oauthToken{}, lastErr
+	return oauthToken{}, err
 }
 
 // wrongClientPairing reports whether a token-endpoint error means this
@@ -486,103 +318,52 @@ func wrongClientPairing(reason string) bool {
 	return reason == "invalid_client" || reason == "unauthorized_client"
 }
 
-func refreshAccessTokenWithBackoff(ctx context.Context, refreshToken string, client *http.Client, clientID, clientSecret string) (oauthToken, error) {
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+// refreshAccessTokenWithBackoff retries once unless the sign-in was refused.
+func refreshAccessTokenWithBackoff(ctx context.Context, refreshToken string, client *http.Client, pair oauthClient) (oauthToken, error) {
+	tok, err := doTokenRefreshRequest(ctx, refreshToken, client, pair)
+	var authErr *AuthError
+	if err == nil || errors.As(err, &authErr) {
+		return tok, err
 	}
-
-	var lastErr error
-	maxAttempts := 2
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return oauthToken{}, err
-		}
-
-		tok, err := doTokenRefreshRequest(ctx, refreshToken, client, clientID, clientSecret)
-		if err == nil {
-			return tok, nil
-		}
-
-		var authErr *AuthError
-		if errors.As(err, &authErr) {
-			// Non-retryable auth error
-			return oauthToken{}, err
-		}
-
-		lastErr = err
-		if attempt < maxAttempts {
-			select {
-			case <-time.After(100 * time.Millisecond):
-			case <-ctx.Done():
-				return oauthToken{}, ctx.Err()
-			}
-		}
+	select {
+	case <-time.After(100 * time.Millisecond):
+		return doTokenRefreshRequest(ctx, refreshToken, client, pair)
+	case <-ctx.Done():
+		return oauthToken{}, ctx.Err()
 	}
-
-	return oauthToken{}, lastErr
 }
 
-func doTokenRefreshRequest(ctx context.Context, refreshToken string, client *http.Client, clientID, clientSecret string) (oauthToken, error) {
-	form := url.Values{
-		"client_id":     {clientID},
-		"client_secret": {clientSecret},
+func doTokenRefreshRequest(ctx context.Context, refreshToken string, client *http.Client, pair oauthClient) (oauthToken, error) {
+	var decoded struct {
+		oauthToken
+		ExpiresIn int64 `json:"expires_in"`
+	}
+	_, err := shared.Request(ctx, client, http.MethodPost, tokenEndpoint, "", nil, url.Values{
+		"client_id":     {pair.id},
+		"client_secret": {pair.secret},
 		"refresh_token": {refreshToken},
 		"grant_type":    {"refresh_token"},
+	}, &decoded)
+	var httpErr *shared.HTTPError
+	if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusBadRequest || httpErr.StatusCode == http.StatusUnauthorized) {
+		payload := struct {
+			Error string `json:"error"`
+		}{"invalid_grant"}
+		_ = json.Unmarshal([]byte(httpErr.Body), &payload)
+		return oauthToken{}, &AuthError{
+			Reason:     payload.Error,
+			StatusCode: httpErr.StatusCode,
+			Message:    fmt.Sprintf("token refresh rejected (HTTP %d: %s)", httpErr.StatusCode, payload.Error),
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return oauthToken{}, err
+		return oauthToken{}, fmt.Errorf("token refresh: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return oauthToken{}, &RefreshTransientError{
-			Message: fmt.Sprintf("token endpoint network error: %v", err),
-		}
+	tok := decoded.oauthToken
+	if strings.TrimSpace(tok.AccessToken) == "" {
+		return oauthToken{}, errors.New("empty access_token in refresh response")
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
-			var errPayload struct {
-				Error string `json:"error"`
-			}
-			_ = json.Unmarshal(body, &errPayload)
-			reason := errPayload.Error
-			if reason == "" {
-				reason = "invalid_grant"
-			}
-			return oauthToken{}, &AuthError{
-				Reason:     reason,
-				StatusCode: resp.StatusCode,
-				Message:    fmt.Sprintf("token refresh rejected (HTTP %d: %s)", resp.StatusCode, reason),
-			}
-		}
-		return oauthToken{}, &RefreshTransientError{
-			StatusCode: resp.StatusCode,
-			Message:    fmt.Sprintf("token refresh HTTP %d", resp.StatusCode),
-		}
-	}
-
-	var decoded struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		ExpiresIn    int64  `json:"expires_in"`
-		TokenType    string `json:"token_type"`
-	}
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		return oauthToken{}, fmt.Errorf("parse token refresh response: %w", err)
-	}
-	if strings.TrimSpace(decoded.AccessToken) == "" {
-		return oauthToken{}, fmt.Errorf("empty access_token in refresh response")
-	}
-	tok := oauthToken{
-		AccessToken:  decoded.AccessToken,
-		RefreshToken: strings.TrimSpace(decoded.RefreshToken),
-		TokenType:    decoded.TokenType,
-	}
+	tok.Expiry = ""
 	if decoded.ExpiresIn > 0 {
 		tok.Expiry = time.Now().UTC().Add(time.Duration(decoded.ExpiresIn) * time.Second).Format(time.RFC3339Nano)
 	}

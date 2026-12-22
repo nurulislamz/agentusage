@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 func TestProvider_MetadataAndWidgets(t *testing.T) {
@@ -456,36 +457,7 @@ func TestFetch_API429RateLimit_NoRefresh(t *testing.T) {
 	}
 }
 
-func TestAPIError_Classification(t *testing.T) {
-	err401 := &APIError{StatusCode: 401}
-	if !err401.IsUnauthorized() {
-		t.Error("401 should be unauthorized")
-	}
-	if err401.IsForbidden() || err401.IsRateLimited() {
-		t.Error("401 should not be forbidden or rate limited")
-	}
-
-	err403 := &APIError{StatusCode: 403}
-	if !err403.IsForbidden() {
-		t.Error("403 should be forbidden")
-	}
-	if err403.IsUnauthorized() || err403.IsRateLimited() {
-		t.Error("403 should not be unauthorized or rate limited")
-	}
-
-	err429 := &APIError{StatusCode: 429, RetryAfter: 30 * time.Second}
-	if !err429.IsRateLimited() {
-		t.Error("429 should be rate limited")
-	}
-	if err429.IsUnauthorized() || err429.IsForbidden() {
-		t.Error("429 should not be unauthorized or forbidden")
-	}
-}
-
 func TestProjectSnapshot_AttributesAndEdgeCases(t *testing.T) {
-	// Nil snapshot should be safe no-op
-	projectSnapshot(nil, quotaPayload{})
-
 	var snap core.UsageSnapshot
 	snap.Attributes = make(map[string]string)
 	snap.Metrics = make(map[string]core.Metric)
@@ -499,7 +471,7 @@ func TestProjectSnapshot_AttributesAndEdgeCases(t *testing.T) {
 			ID:          "gemini-2.5-flash",
 			DisplayName: "Gemini 2.5 Flash",
 		},
-		Quota: map[string]quotaBucketState{
+		Quota: map[string]shared.Quota{
 			"gemini_5h": {
 				RemainingFraction: core.Float64Ptr(0.75),
 			},
@@ -537,7 +509,7 @@ func TestProjectSnapshot_AttributesAndEdgeCases(t *testing.T) {
 		Model: quotaModel{
 			ID: "claude-3-7-sonnet",
 		},
-		Quota: map[string]quotaBucketState{
+		Quota: map[string]shared.Quota{
 			"claude_5h": {
 				RemainingFraction: core.Float64Ptr(0.9),
 			},
@@ -553,7 +525,7 @@ func TestProjectQuotaMetrics_AdvancesPastReset(t *testing.T) {
 	past := time.Now().UTC().Add(-10 * time.Minute)
 	payload := quotaPayload{
 		ReceivedAt: past.Add(-5 * time.Minute),
-		Quota: map[string]quotaBucketState{
+		Quota: map[string]shared.Quota{
 			"gemini-weekly": {
 				RemainingFraction: core.Float64Ptr(0),
 				ResetTime:         past.Format(time.RFC3339Nano),
@@ -588,7 +560,7 @@ func TestProjectQuotaMetrics_AdvancesPastReset(t *testing.T) {
 func TestProjectQuotaMetrics_SynthesisAndAliasing(t *testing.T) {
 	// Synthesize 5h from weekly when 5h is missing
 	payload := quotaPayload{
-		Quota: map[string]quotaBucketState{
+		Quota: map[string]shared.Quota{
 			"gemini_weekly": {
 				RemainingFraction: core.Float64Ptr(0.85),
 				ResetTime:         "2030-01-01T00:00:00Z",
@@ -628,7 +600,7 @@ func TestProjectQuotaMetrics_SynthesisAndAliasing(t *testing.T) {
 	snap2.Resets = make(map[string]time.Time)
 
 	payload2 := quotaPayload{
-		Quota: map[string]quotaBucketState{
+		Quota: map[string]shared.Quota{
 			"3p_5h": {
 				RemainingFraction: core.Float64Ptr(0.44),
 				ResetTime:         "2030-01-01T00:00:00Z",
@@ -652,7 +624,7 @@ func TestProjectQuotaMetrics_ActivePoolSelection(t *testing.T) {
 	// Active pool Claude selects Claude worst over Gemini
 	payload := quotaPayload{
 		Model: quotaModel{DisplayName: "Claude 3.7 Sonnet"},
-		Quota: map[string]quotaBucketState{
+		Quota: map[string]shared.Quota{
 			"gemini_5h": {RemainingFraction: core.Float64Ptr(0.1)},
 			"claude_5h": {RemainingFraction: core.Float64Ptr(0.8)},
 		},
@@ -704,13 +676,13 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		name       string
 		model      string
 		snapAttr   string
-		quotas     map[string]quotaBucketState
+		quotas     map[string]shared.Quota
 		wantStatus core.Status
 	}{
 		{
 			name:  "gemini model - exhausted (0%)",
 			model: "gemini-2.5-pro",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.0)},
 			},
 			wantStatus: core.StatusLimited,
@@ -718,7 +690,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "gemini model - near limit (10%)",
 			model: "gemini-2.5-pro",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.10)},
 			},
 			wantStatus: core.StatusNearLimit,
@@ -726,7 +698,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "gemini model - ok (50%)",
 			model: "gemini-2.5-pro",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.50)},
 			},
 			wantStatus: core.StatusOK,
@@ -734,7 +706,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "claude model - exhausted",
 			model: "claude-3-7-sonnet",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"claude_5h": {RemainingFraction: core.Float64Ptr(0.0)},
 			},
 			wantStatus: core.StatusLimited,
@@ -742,7 +714,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "claude model - near limit",
 			model: "claude-3-7-sonnet",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"claude_5h": {RemainingFraction: core.Float64Ptr(0.14)},
 			},
 			wantStatus: core.StatusNearLimit,
@@ -750,7 +722,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "claude model - ok",
 			model: "claude-3-7-sonnet",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"claude_5h": {RemainingFraction: core.Float64Ptr(0.90)},
 			},
 			wantStatus: core.StatusOK,
@@ -758,7 +730,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "no model specified - both exhausted -> Limited",
 			model: "",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.0)},
 				"claude_5h": {RemainingFraction: core.Float64Ptr(0.0)},
 			},
@@ -767,7 +739,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "no model specified - both near limit -> NearLimit",
 			model: "",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.10)},
 				"claude_5h": {RemainingFraction: core.Float64Ptr(0.12)},
 			},
@@ -776,7 +748,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "no model specified - one 0 and other near limit -> NearLimit",
 			model: "",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.0)},
 				"claude_5h": {RemainingFraction: core.Float64Ptr(0.10)},
 			},
@@ -785,7 +757,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "no model specified - reverse one 0 and other near limit -> NearLimit",
 			model: "",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.10)},
 				"claude_5h": {RemainingFraction: core.Float64Ptr(0.0)},
 			},
@@ -794,7 +766,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "no model specified - one 0 and other healthy -> OK",
 			model: "",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.0)},
 				"claude_5h": {RemainingFraction: core.Float64Ptr(0.80)},
 			},
@@ -803,7 +775,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "generic pool only - exhausted -> Limited",
 			model: "",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"custom_pool": {RemainingFraction: core.Float64Ptr(0.0)},
 			},
 			wantStatus: core.StatusLimited,
@@ -811,7 +783,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "generic pool only - near limit -> NearLimit",
 			model: "",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"custom_pool": {RemainingFraction: core.Float64Ptr(0.08)},
 			},
 			wantStatus: core.StatusNearLimit,
@@ -819,7 +791,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:  "generic pool only - healthy -> OK",
 			model: "",
-			quotas: map[string]quotaBucketState{
+			quotas: map[string]shared.Quota{
 				"custom_pool": {RemainingFraction: core.Float64Ptr(0.75)},
 			},
 			wantStatus: core.StatusOK,
@@ -827,7 +799,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		{
 			name:       "empty quota -> OK",
 			model:      "",
-			quotas:     map[string]quotaBucketState{},
+			quotas:     map[string]shared.Quota{},
 			wantStatus: core.StatusOK,
 		},
 	}
@@ -852,28 +824,28 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 	}
 }
 
-func TestWorstQuotaFraction(t *testing.T) {
+func TestWorstQuota(t *testing.T) {
 	// Empty payload
-	if _, ok := worstQuotaFraction(quotaPayload{}); ok {
-		t.Error("worstQuotaFraction should be false for empty payload")
+	if _, ok := shared.WorstQuota(nil); ok {
+		t.Error("WorstQuota should be false for empty payload")
 	}
 
 	// Payload with all nil or disabled
 	payload := quotaPayload{
-		Quota: map[string]quotaBucketState{
+		Quota: map[string]shared.Quota{
 			"q1": {RemainingFraction: nil},
 			"q2": {RemainingFraction: core.Float64Ptr(0.2), Disabled: true},
 		},
 	}
-	if _, ok := worstQuotaFraction(payload); ok {
-		t.Error("worstQuotaFraction should be false when all disabled/nil")
+	if _, ok := shared.WorstQuota(payload.Quota); ok {
+		t.Error("WorstQuota should be false when all disabled/nil")
 	}
 
 	// Payload with valid items
-	payload.Quota["q3"] = quotaBucketState{RemainingFraction: core.Float64Ptr(0.35)}
-	payload.Quota["q4"] = quotaBucketState{RemainingFraction: core.Float64Ptr(0.85)}
-	if worst, ok := worstQuotaFraction(payload); !ok || math.Abs(worst-0.35) > 0.001 {
-		t.Errorf("worstQuotaFraction = (%v, %v), want (0.35, true)", worst, ok)
+	payload.Quota["q3"] = shared.Quota{RemainingFraction: core.Float64Ptr(0.35)}
+	payload.Quota["q4"] = shared.Quota{RemainingFraction: core.Float64Ptr(0.85)}
+	if worst, ok := shared.WorstQuota(payload.Quota); !ok || math.Abs(worst-0.35) > 0.001 {
+		t.Errorf("WorstQuota = (%v, %v), want (0.35, true)", worst, ok)
 	}
 }
 
@@ -881,48 +853,35 @@ func TestQuotaResetTime_Parsing(t *testing.T) {
 	receivedAt := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 
 	// RFC3339Nano
-	qNano := quotaBucketState{ResetTime: "2026-08-31T17:00:00.123456789Z"}
-	if got := quotaResetTime(qNano, receivedAt); got.IsZero() || got.Nanosecond() != 123456789 {
-		t.Errorf("quotaResetTime RFC3339Nano = %v", got)
+	qNano := shared.Quota{ResetTime: "2026-08-31T17:00:00.123456789Z"}
+	if got := qNano.ResetAt(receivedAt); got.IsZero() || got.Nanosecond() != 123456789 {
+		t.Errorf("ResetAt RFC3339Nano = %v", got)
 	}
 
 	// RFC3339
-	qRFC := quotaBucketState{ResetTime: "2026-08-31T17:00:00Z"}
-	if got := quotaResetTime(qRFC, receivedAt); got.IsZero() || got.Hour() != 17 {
-		t.Errorf("quotaResetTime RFC3339 = %v", got)
+	qRFC := shared.Quota{ResetTime: "2026-08-31T17:00:00Z"}
+	if got := qRFC.ResetAt(receivedAt); got.IsZero() || got.Hour() != 17 {
+		t.Errorf("ResetAt RFC3339 = %v", got)
 	}
 
 	// ResetInSeconds fallback
 	sec := int64(3600)
-	qSec := quotaBucketState{ResetInSeconds: &sec}
+	qSec := shared.Quota{ResetInSeconds: &sec}
 	wantSec := receivedAt.Add(time.Hour)
-	if got := quotaResetTime(qSec, receivedAt); !got.Equal(wantSec) {
-		t.Errorf("quotaResetTime ResetInSeconds = %v, want %v", got, wantSec)
+	if got := qSec.ResetAt(receivedAt); !got.Equal(wantSec) {
+		t.Errorf("ResetAt ResetInSeconds = %v, want %v", got, wantSec)
 	}
 
 	// Empty ResetTime and nil ResetInSeconds
-	qEmpty := quotaBucketState{}
-	if got := quotaResetTime(qEmpty, receivedAt); !got.IsZero() {
-		t.Errorf("quotaResetTime empty = %v, want zero time", got)
+	qEmpty := shared.Quota{}
+	if got := qEmpty.ResetAt(receivedAt); !got.IsZero() {
+		t.Errorf("ResetAt empty = %v, want zero time", got)
 	}
 
 	// Invalid ResetTime format and nil ResetInSeconds
-	qInvalid := quotaBucketState{ResetTime: "invalid-time-format"}
-	if got := quotaResetTime(qInvalid, receivedAt); !got.IsZero() {
-		t.Errorf("quotaResetTime invalid = %v, want zero time", got)
-	}
-}
-
-func TestPayloadReceivedAt(t *testing.T) {
-	customTime := time.Date(2026, 8, 31, 10, 0, 0, 0, time.UTC)
-	pCustom := quotaPayload{ReceivedAt: customTime}
-	if got := payloadReceivedAt(pCustom); !got.Equal(customTime) {
-		t.Errorf("payloadReceivedAt(custom) = %v, want %v", got, customTime)
-	}
-
-	pZero := quotaPayload{}
-	if got := payloadReceivedAt(pZero); got.IsZero() || time.Since(got) > time.Minute {
-		t.Errorf("payloadReceivedAt(zero) = %v, expected recent time", got)
+	qInvalid := shared.Quota{ResetTime: "invalid-time-format"}
+	if got := qInvalid.ResetAt(receivedAt); !got.IsZero() {
+		t.Errorf("ResetAt invalid = %v, want zero time", got)
 	}
 }
 
@@ -983,7 +942,7 @@ func TestRetrieveUserQuotaSummary_Branches(t *testing.T) {
 	defer tsBadJSON.Close()
 
 	_, err = retrieveUserQuotaSummary(context.Background(), "token", tsBadJSON.URL+"/v1internal", tsBadJSON.Client())
-	if err == nil || !strings.Contains(err.Error(), "parse retrieveUserQuotaSummary") {
+	if err == nil || !strings.Contains(err.Error(), "retrieveUserQuotaSummary: parsing") {
 		t.Errorf("expected unmarshal error, got %v", err)
 	}
 
@@ -1134,7 +1093,7 @@ func TestGeminiWeeklyDerivedFromFiveHour(t *testing.T) {
 	snap := core.NewUsageSnapshot("antigravity", "a")
 	reset := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
 	projectSnapshot(&snap, quotaPayload{
-		Quota:      map[string]quotaBucketState{"gemini-5h": {RemainingFraction: frac(0.8), ResetTime: reset}},
+		Quota:      map[string]shared.Quota{"gemini-5h": {RemainingFraction: frac(0.8), ResetTime: reset}},
 		ReceivedAt: time.Now().UTC(),
 	})
 	wk, ok := snap.Metrics["quota_gemini_weekly"]

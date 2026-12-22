@@ -4,45 +4,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
-	"time"
 )
-
-type Clock interface {
-	Now() time.Time
-}
-
-type SystemClock struct{}
-
-func (SystemClock) Now() time.Time {
-	return time.Now()
-}
-
-func SortedCompactStrings(values []string) []string {
-	if len(values) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(values))
-	compact := make([]string, 0, len(values))
-	for _, value := range values {
-		trimmed := strings.TrimSpace(value)
-		if trimmed == "" {
-			continue
-		}
-		if _, ok := seen[trimmed]; ok {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		compact = append(compact, trimmed)
-	}
-	if len(compact) == 0 {
-		return nil
-	}
-	sort.Strings(compact)
-	return compact
-}
 
 // WriteFileAtomic replaces path with data through a temp file in the same
 // directory (created 0600) that is synced, then renamed into place, so
@@ -74,79 +38,6 @@ func FirstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-type LogThrottle struct {
-	mu      sync.Mutex
-	lastAt  map[string]time.Time
-	maxKeys int
-	maxAge  time.Duration
-}
-
-func NewLogThrottle(maxKeys int, maxAge time.Duration) *LogThrottle {
-	if maxKeys <= 0 {
-		maxKeys = 1
-	}
-	if maxAge <= 0 {
-		maxAge = time.Minute
-	}
-	return &LogThrottle{
-		lastAt:  make(map[string]time.Time),
-		maxKeys: maxKeys,
-		maxAge:  maxAge,
-	}
-}
-
-func (t *LogThrottle) Allow(key string, interval time.Duration, now time.Time) bool {
-	if t == nil {
-		return false
-	}
-	key = strings.TrimSpace(key)
-	if key == "" {
-		key = "default"
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	if interval > 0 {
-		if last, ok := t.lastAt[key]; ok && now.Sub(last) < interval {
-			return false
-		}
-	}
-	t.lastAt[key] = now
-	t.pruneLocked(now)
-	return true
-}
-
-func (t *LogThrottle) pruneLocked(now time.Time) {
-	if len(t.lastAt) <= t.maxKeys {
-		return
-	}
-
-	for key, ts := range t.lastAt {
-		if now.Sub(ts) > t.maxAge {
-			delete(t.lastAt, key)
-		}
-	}
-
-	for len(t.lastAt) > t.maxKeys {
-		oldestKey := ""
-		oldestTime := now
-		for key, ts := range t.lastAt {
-			if ts.Before(oldestTime) {
-				oldestKey = key
-				oldestTime = ts
-			}
-		}
-		if oldestKey == "" {
-			break
-		}
-		delete(t.lastAt, oldestKey)
-	}
 }
 
 var (

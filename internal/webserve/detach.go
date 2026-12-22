@@ -2,14 +2,15 @@ package webserve
 
 import (
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -19,71 +20,42 @@ type DetachConfig struct {
 	Args       []string
 	PIDPath    string
 	LogPath    string
-	HealthURL  string
-	Timeout    time.Duration
+	HealthURL  string // polled until it answers; empty skips the check
 	ExtraEnv   []string
 }
 
-func PIDFile(stateDir string) string {
-	return filepath.Join(stateDir, "serve.pid")
-}
+func PIDFile(stateDir string) string { return filepath.Join(stateDir, "serve.pid") }
+func LogFile(stateDir string) string { return filepath.Join(stateDir, "serve.log") }
 
-func LogFile(stateDir string) string {
-	return filepath.Join(stateDir, "serve.log")
-}
-
-// ChildServeArgs builds argv for a detached child from os.Args.
-// It drops the executable, --detach/--stop/--open, and always passes --no-open.
+// ChildServeArgs turns os.Args into the detached child's arguments: without
+// --detach, --stop and --open, and always with --no-open.
 func ChildServeArgs(osArgs []string) []string {
-	out := make([]string, 0, len(osArgs))
-	start := 0
-	if len(osArgs) > 0 {
-		start = 1
-	}
-	hasNoOpen := false
-	for _, a := range osArgs[start:] {
-		if isBoolFlag(a, "detach") || isBoolFlag(a, "stop") || isBoolFlag(a, "open") {
-			continue
+	var out []string
+	for _, a := range osArgs[min(1, len(osArgs)):] {
+		name, _, _ := strings.Cut(a, "=")
+		if !slices.Contains([]string{"--detach", "--stop", "--open", "--no-open"}, name) {
+			out = append(out, a)
 		}
-		if isBoolFlag(a, "no-open") {
-			hasNoOpen = true
-		}
-		out = append(out, a)
 	}
 	if len(out) == 0 {
-		out = append(out, "serve")
+		out = []string{"serve"}
 	}
-	if !hasNoOpen {
-		out = append(out, "--no-open")
-	}
-	return out
-}
-
-func isBoolFlag(arg, name string) bool {
-	return arg == "--"+name || strings.HasPrefix(arg, "--"+name+"=")
+	return append(out, "--no-open")
 }
 
 func HealthzURL(listenAddr, basePath string) string {
 	addr := normalizeListenAddr(listenAddr)
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		prefix, _ := normalizeBasePath(basePath)
-		return "http://" + addr + prefix + "/healthz"
-	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
-	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			host = "127.0.0.1"
+		}
+		addr = net.JoinHostPort(host, port)
 	}
 	prefix, _ := normalizeBasePath(basePath)
-	return "http://" + host + ":" + port + prefix + "/healthz"
+	return "http://" + addr + prefix + "/healthz"
 }
 
 func WritePID(path string, pid int) error {
-	if strings.TrimSpace(path) == "" {
-		return fmt.Errorf("serve: empty pid file path")
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("serve: pid dir: %w", err)
 	}
@@ -104,35 +76,39 @@ func ReadPID(path string) (int, error) {
 
 func RunningPID(pidPath string) (int, bool) {
 	pid, err := ReadPID(pidPath)
-	if err != nil || pid <= 0 || !ProcessAlive(pid) {
+	if err != nil || !ProcessAlive(pid) {
 		return 0, false
 	}
 	return pid, true
 }
 
-func WaitHealthy(url string, timeout time.Duration) error {
-	if timeout <= 0 {
-		timeout = 10 * time.Second
+// ProcessAlive reports whether pid is a running process (zombies don't count).
+func ProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
 	}
-	deadline := time.Now().Add(timeout)
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	defer proc.Release()
+	stat, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	return proc.Signal(syscall.Signal(0)) == nil && !strings.Contains(string(stat), ") Z ")
+}
+
+func WaitHealthy(url string, timeout time.Duration) error {
 	client := &http.Client{Timeout: 500 * time.Millisecond}
 	var last error
-	for time.Now().Before(deadline) {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		resp, err := client.Get(url)
 		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
-			last = fmt.Errorf("status %d", resp.StatusCode)
-		} else {
-			last = err
+			err = fmt.Errorf("status %d", resp.StatusCode)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if last == nil {
-		last = fmt.Errorf("timeout")
+		last = err
 	}
 	return fmt.Errorf("serve: %s not ready: %w", url, last)
 }
@@ -140,14 +116,6 @@ func WaitHealthy(url string, timeout time.Duration) error {
 func StartDetached(cfg DetachConfig) (int, error) {
 	if pid, ok := RunningPID(cfg.PIDPath); ok {
 		return pid, fmt.Errorf("serve: already running (pid %d); stop it with agentusage serve --stop", pid)
-	}
-	exe := strings.TrimSpace(cfg.Executable)
-	if exe == "" {
-		var err error
-		exe, err = os.Executable()
-		if err != nil {
-			return 0, fmt.Errorf("serve: executable: %w", err)
-		}
 	}
 	if err := os.MkdirAll(filepath.Dir(cfg.LogPath), 0o755); err != nil {
 		return 0, fmt.Errorf("serve: log dir: %w", err)
@@ -158,34 +126,21 @@ func StartDetached(cfg DetachConfig) (int, error) {
 	}
 	defer logFile.Close()
 
-	stdin, err := os.Open(os.DevNull)
-	if err != nil {
-		return 0, fmt.Errorf("serve: open %s: %w", os.DevNull, err)
-	}
-	defer stdin.Close()
-
-	cmd := exec.Command(exe, cfg.Args...)
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-	cmd.Stdin = stdin
-	cmd.Env = append(append([]string{}, os.Environ()...), cfg.ExtraEnv...)
-	cmd.SysProcAttr = detachSysProcAttr()
+	cmd := exec.Command(cfg.Executable, cfg.Args...)
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	cmd.Env = append(os.Environ(), cfg.ExtraEnv...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("serve: detach start: %w", err)
 	}
 	pid := cmd.Process.Pid
 	if err := WritePID(cfg.PIDPath, pid); err != nil {
-		_ = terminatePID(pid)
+		_ = cmd.Process.Kill()
 		return 0, err
 	}
 	_ = cmd.Process.Release()
-
-	if strings.TrimSpace(cfg.HealthURL) != "" {
-		timeout := cfg.Timeout
-		if timeout <= 0 {
-			timeout = 10 * time.Second
-		}
-		if err := WaitHealthy(cfg.HealthURL, timeout); err != nil {
+	if cfg.HealthURL != "" {
+		if err := WaitHealthy(cfg.HealthURL, 10*time.Second); err != nil {
 			_ = StopDetached(cfg.PIDPath)
 			return 0, fmt.Errorf("%w\n  logs: %s", err, cfg.LogPath)
 		}
@@ -193,58 +148,41 @@ func StartDetached(cfg DetachConfig) (int, error) {
 	return pid, nil
 }
 
+// StopDetached asks the recorded process to exit, kills it if it doesn't, and
+// removes the pid file. It is not an error when nothing is running.
 func StopDetached(pidPath string) error {
 	pid, err := ReadPID(pidPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if pid <= 0 {
-		_ = os.Remove(pidPath)
+	if os.IsNotExist(err) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
 	if ProcessAlive(pid) {
-		_ = terminatePID(pid)
-		reapPID(pid, 5*time.Second)
-		if ProcessAlive(pid) {
-			_ = killPID(pid)
-			reapPID(pid, 2*time.Second)
+		proc, err := os.FindProcess(pid)
+		if err != nil {
+			return err
 		}
-		if ProcessAlive(pid) {
-			return fmt.Errorf("serve: pid %d did not exit", pid)
+		if proc.Signal(syscall.SIGTERM) != nil {
+			_ = proc.Kill()
+		}
+		go proc.Wait() // reaps the process when it is our child
+		if !waitGone(pid, 5*time.Second) {
+			_ = proc.Kill()
+			if !waitGone(pid, 2*time.Second) {
+				return fmt.Errorf("serve: pid %d did not exit", pid)
+			}
 		}
 	}
 	_ = os.Remove(pidPath)
 	return nil
 }
 
-func reapPID(pid int, timeout time.Duration) {
-	done := make(chan struct{})
-	go func() {
-		if proc, err := os.FindProcess(pid); err == nil {
-			_, _ = proc.Wait()
-		}
-		close(done)
-	}()
-	deadline := time.Now().Add(timeout)
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-	for {
+func waitGone(pid int, timeout time.Duration) bool {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if !ProcessAlive(pid) {
-			return
-		}
-		select {
-		case <-done:
-			for time.Now().Before(deadline) && ProcessAlive(pid) {
-				time.Sleep(50 * time.Millisecond)
-			}
-			return
-		case <-ticker.C:
-			if !time.Now().Before(deadline) {
-				return
-			}
+			return true
 		}
 	}
+	return false
 }

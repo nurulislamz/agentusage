@@ -1,269 +1,83 @@
 package daemon
 
 import (
+	"fmt"
 	"log"
 	"os"
-	"sort"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/detect"
 )
 
+// ResolveAccounts lists the configured accounts plus, with auto-detection on,
+// the ones found on this machine (saved to settings.json when they change),
+// and fills in stored credentials.
 func ResolveAccounts(cfg *config.Config) []core.AccountConfig {
-	allAccounts := core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts)
-
 	if cfg.AutoDetect {
 		result := detect.AutoDetect()
-
-		manualIDs := make(map[string]bool, len(cfg.Accounts))
-		for _, acct := range cfg.Accounts {
-			manualIDs[acct.ID] = true
-		}
-		var autoDetected []core.AccountConfig
-		for _, acct := range result.Accounts {
-			if !manualIDs[acct.ID] {
-				autoDetected = append(autoDetected, acct)
-			}
-		}
-
-		if !sameAutoDetectedAccounts(cfg.AutoDetectedAccounts, autoDetected) {
-			if err := config.SaveAutoDetected(autoDetected); err != nil {
+		detected := slices.DeleteFunc(result.Accounts, func(found core.AccountConfig) bool {
+			return slices.ContainsFunc(cfg.Accounts, func(manual core.AccountConfig) bool { return manual.ID == found.ID })
+		})
+		if !sameAccounts(cfg.AutoDetectedAccounts, detected) {
+			if err := config.SaveAutoDetected(detected); err != nil {
 				log.Printf("Warning: could not persist auto-detected accounts: %v", err)
 			}
 		}
-		cfg.AutoDetectedAccounts = autoDetected
-
-		allAccounts = core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts)
-
+		cfg.AutoDetectedAccounts = detected
 		if core.DebugEnabled() {
-			if len(result.Tools) > 0 || len(result.Accounts) > 0 {
-				log.Print(result.Summary())
-			}
+			log.Printf("Auto-detected %d tool(s) and %d account(s)", len(result.Tools), len(detected))
 		}
 	}
-
-	return ApplyCredentials(allAccounts)
+	out := detect.Result{Accounts: core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts)}
+	detect.ApplyCredentials(&out)
+	return out.Accounts
 }
 
-func ApplyCredentials(accounts []core.AccountConfig) []core.AccountConfig {
-	credResult := detect.Result{Accounts: accounts}
-	detect.ApplyCredentials(&credResult)
-	return credResult.Accounts
-}
-
-func sameAutoDetectedAccounts(a, b []core.AccountConfig) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	keyOf := func(acc core.AccountConfig) string {
-		return acc.ID + "|" + acc.Provider + "|" + acc.Auth + "|" + acc.APIKeyEnv +
-			"|" + acc.BaseURL + "|" + acc.Binary
-	}
-	indexA := make(map[string]core.AccountConfig, len(a))
-	for _, acc := range a {
-		indexA[keyOf(acc)] = acc
-	}
-	for _, acc := range b {
-		other, ok := indexA[keyOf(acc)]
-		if !ok {
-			return false
+// sameAccounts compares the saved fields of two account lists in any order.
+func sameAccounts(a, b []core.AccountConfig) bool {
+	keys := func(accounts []core.AccountConfig) (out []string) {
+		for _, acc := range accounts {
+			paths := acc.PathMap() // fmt prints maps in key order
+			out = append(out, fmt.Sprintf("%q %q %q %q %q %q %q", acc.ID, acc.Provider, acc.Auth, acc.APIKeyEnv, acc.BaseURL, acc.Binary, paths))
 		}
-		if !samePathMap(other.PathMap(), acc.PathMap()) {
-			return false
-		}
+		slices.Sort(out)
+		return out
 	}
-	return true
-}
-
-func samePathMap(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(keys(a), keys(b))
 }
 
 func ResolveSocketPath() string {
-	path, _ := ResolveSocketPathWithError()
+	if value := strings.TrimSpace(os.Getenv("AGENTUSAGE_TELEMETRY_SOCKET")); value != "" {
+		return value
+	}
+	path, _ := config.DefaultSocketPath()
 	return path
 }
 
-func ResolveSocketPathWithError() (string, error) {
-	if value := strings.TrimSpace(os.Getenv("AGENTUSAGE_TELEMETRY_SOCKET")); value != "" {
-		return value, nil
-	}
-	return config.DefaultSocketPath()
+// withoutHidden drops accounts the user hid from the dashboard.
+func withoutHidden(accounts []core.AccountConfig, dashboard config.DashboardConfig) []core.AccountConfig {
+	return slices.DeleteFunc(accounts, func(acct core.AccountConfig) bool {
+		return acct.ID == "" || slices.ContainsFunc(dashboard.Providers, func(p config.DashboardProviderConfig) bool {
+			return p.AccountID == acct.ID && !p.Enabled
+		})
+	})
 }
 
-func FilterAccountsByDashboard(
-	accounts []core.AccountConfig,
-	dashboardCfg config.DashboardConfig,
-) []core.AccountConfig {
-	if len(accounts) == 0 {
-		return nil
-	}
-
-	enabledByAccountID := make(map[string]bool, len(dashboardCfg.Providers))
-	for _, pref := range dashboardCfg.Providers {
-		accountID := strings.TrimSpace(pref.AccountID)
-		if accountID == "" {
-			continue
-		}
-		enabledByAccountID[accountID] = pref.Enabled
-	}
-
-	filtered := make([]core.AccountConfig, 0, len(accounts))
-	for _, acct := range accounts {
-		accountID := strings.TrimSpace(acct.ID)
-		if accountID == "" {
-			continue
-		}
-		enabled, ok := enabledByAccountID[accountID]
-		if ok && !enabled {
-			continue
-		}
-		filtered = append(filtered, acct)
-	}
-	return filtered
-}
-
-func DisabledAccountsFromDashboard(dashboardCfg config.DashboardConfig) map[string]bool {
-	disabled := make(map[string]bool, len(dashboardCfg.Providers))
-	for _, pref := range dashboardCfg.Providers {
-		accountID := strings.TrimSpace(pref.AccountID)
-		if accountID == "" || pref.Enabled {
-			continue
-		}
-		disabled[accountID] = true
-	}
-	return disabled
-}
-
-func DisabledAccountsFromConfig() map[string]bool {
-	cfg, err := config.Load()
-	if err != nil {
-		return map[string]bool{}
-	}
-	return DisabledAccountsFromDashboard(cfg.Dashboard)
-}
-
-func resolveConfigAccounts(
-	cfg *config.Config,
-	resolver func(*config.Config) []core.AccountConfig,
-) []core.AccountConfig {
-	if cfg == nil {
-		return nil
-	}
-
-	if cfg.AutoDetect && resolver != nil {
-		accounts := resolver(cfg)
-		return FilterAccountsByDashboard(accounts, cfg.Dashboard)
-	}
-
-	accounts := core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts)
-	accounts = FilterAccountsByDashboard(accounts, cfg.Dashboard)
-	return ApplyCredentials(accounts)
-}
-
-var (
-	loadAccountsFunc                    = LoadAccounts
-	buildReadModelRequestFromConfigFunc = BuildReadModelRequestFromConfig
-	disabledAccountsFromConfigFunc      = DisabledAccountsFromConfig
-)
-
-func LoadAccounts() ([]core.AccountConfig, error) {
+// loadAccountsFunc lists the accounts to poll; tests replace it.
+var loadAccountsFunc = func() ([]core.AccountConfig, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, err
 	}
-	return resolveConfigAccounts(&cfg, ResolveAccounts), nil
-}
-
-func BuildReadModelRequest(accounts []core.AccountConfig) ReadModelRequest {
-	seen := make(map[string]bool, len(accounts))
-	outAccounts := make([]ReadModelAccount, 0, len(accounts))
-	for _, acct := range accounts {
-		accountID := strings.TrimSpace(acct.ID)
-		providerID := strings.TrimSpace(acct.Provider)
-		if accountID == "" || providerID == "" || seen[accountID] {
-			continue
-		}
-		seen[accountID] = true
-		outAccounts = append(outAccounts, ReadModelAccount{
-			AccountID:  accountID,
-			ProviderID: providerID,
-		})
-	}
-	return ReadModelRequest{Accounts: outAccounts}
-}
-
-func BuildReadModelRequestFromConfig() (ReadModelRequest, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return ReadModelRequest{}, err
-	}
-	accounts := resolveConfigAccounts(&cfg, ResolveAccounts)
-	return BuildReadModelRequest(accounts), nil
-}
-
-func ReadModelTemplatesFromRequest(
-	req ReadModelRequest,
-	disabledAccounts map[string]bool,
-) map[string]core.UsageSnapshot {
-	if disabledAccounts == nil {
-		disabledAccounts = map[string]bool{}
-	}
-	accounts := make([]ReadModelAccount, 0, len(req.Accounts))
-	seen := make(map[string]bool, len(req.Accounts))
-	for _, account := range req.Accounts {
-		accountID := strings.TrimSpace(account.AccountID)
-		providerID := strings.TrimSpace(account.ProviderID)
-		if disabledAccounts[accountID] {
-			continue
-		}
-		if accountID == "" || providerID == "" || seen[accountID] {
-			continue
-		}
-		seen[accountID] = true
-		accounts = append(accounts, ReadModelAccount{AccountID: accountID, ProviderID: providerID})
-	}
-	sort.Slice(accounts, func(i, j int) bool { return accounts[i].AccountID < accounts[j].AccountID })
-
-	out := make(map[string]core.UsageSnapshot, len(accounts))
-	now := time.Now().UTC()
-	for _, account := range accounts {
-		out[account.AccountID] = core.UsageSnapshot{
-			ProviderID:  account.ProviderID,
-			AccountID:   account.ID(),
-			Timestamp:   now,
-			Status:      core.StatusUnknown,
-			Metrics:     map[string]core.Metric{},
-			Resets:      map[string]time.Time{},
-			Attributes:  map[string]string{},
-			Diagnostics: map[string]string{},
-			Raw:         map[string]string{},
-		}
-	}
-	return out
-}
-
-func (a ReadModelAccount) ID() string {
-	return a.AccountID
+	return withoutHidden(ResolveAccounts(&cfg), cfg.Dashboard), nil
 }
 
 func SnapshotsHaveUsableData(snaps map[string]core.UsageSnapshot) bool {
 	for _, snap := range snaps {
-		if snap.Status != core.StatusUnknown {
-			return true
-		}
-		if len(snap.Metrics) > 0 || len(snap.Resets) > 0 {
+		if snap.Status != core.StatusUnknown || len(snap.Metrics) > 0 || len(snap.Resets) > 0 {
 			return true
 		}
 	}

@@ -1,26 +1,24 @@
 package cursor
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 const (
 	defaultCursorAPIBase = "https://api2.cursor.sh"
-	livePlanCacheTTL     = 45 * time.Second
 )
 
 // errSessionExpired reports that Cursor rejected the stored session token.
@@ -30,24 +28,6 @@ var errSessionExpired = errors.New("cursor: session token rejected")
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
-
-	cacheMu    sync.Mutex
-	cacheToken string
-	cache      livePlanUsage
-	cacheAt    time.Time
-}
-
-func NewClient(baseURL string, httpClient *http.Client) *Client {
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = defaultCursorAPIBase
-	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
-	}
-	return &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		httpClient: httpClient,
-	}
 }
 
 type planUsageBlock struct {
@@ -58,7 +38,7 @@ type planUsageBlock struct {
 
 type periodUsageResponse struct {
 	BillingCycleEnd     json.RawMessage `json:"billingCycleEnd"`
-	PlanUsage           *planUsageBlock `json:"planUsage"`
+	PlanUsage           planUsageBlock  `json:"planUsage"`
 	PlanPercentUsed     float64         `json:"planPercentUsed"`
 	PlanAutoPercentUsed float64         `json:"planAutoPercentUsed"`
 	PlanApiPercentUsed  float64         `json:"planApiPercentUsed"`
@@ -70,7 +50,7 @@ type planInfoBlock struct {
 }
 
 type planInfoResponse struct {
-	PlanInfo        *planInfoBlock  `json:"planInfo"`
+	PlanInfo        planInfoBlock   `json:"planInfo"`
 	PlanName        string          `json:"planName"`
 	BillingCycleEnd json.RawMessage `json:"billingCycleEnd"`
 }
@@ -91,49 +71,19 @@ type livePlanUsage struct {
 }
 
 func (c *Client) dashboardPOST(ctx context.Context, token, method string, dest any) error {
-	url := fmt.Sprintf("%s/aiserver.v1.DashboardService/%s", c.baseURL, method)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte("{}")))
+	_, err := shared.Request(ctx, c.httpClient, http.MethodPost, c.baseURL+"/aiserver.v1.DashboardService/"+method,
+		token, map[string]string{"Connect-Protocol-Version": "1"}, struct{}{}, dest)
+	var httpErr *shared.HTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w: %s status 401", errSessionExpired, method)
+	}
 	if err != nil {
-		return fmt.Errorf("cursor: create %s request: %w", method, err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("cursor: request %s: %w", method, err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("cursor: read %s body: %w", method, err)
-	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: %s status %d", errSessionExpired, method, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("cursor: %s status %d", method, resp.StatusCode)
-	}
-	if err := json.Unmarshal(body, dest); err != nil {
-		return fmt.Errorf("cursor: decode %s: %w", method, err)
+		return fmt.Errorf("cursor: %s: %w", method, err)
 	}
 	return nil
 }
 
 func (c *Client) fetchLivePlanUsage(ctx context.Context, token string) (livePlanUsage, error) {
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return livePlanUsage{}, fmt.Errorf("cursor: missing session token")
-	}
-	c.cacheMu.Lock()
-	if c.cacheToken == token && !c.cacheAt.IsZero() && time.Since(c.cacheAt) < livePlanCacheTTL {
-		out := c.cache
-		c.cacheMu.Unlock()
-		return out, nil
-	}
-	c.cacheMu.Unlock()
-
 	var period periodUsageResponse
 	if err := c.dashboardPOST(ctx, token, "GetCurrentPeriodUsage", &period); err != nil {
 		return livePlanUsage{}, err
@@ -141,126 +91,74 @@ func (c *Client) fetchLivePlanUsage(ctx context.Context, token string) (livePlan
 	out := livePlanFromPeriod(period)
 
 	var plan planInfoResponse
-	if err := c.dashboardPOST(ctx, token, "GetPlanInfo", &plan); err == nil {
-		name := strings.TrimSpace(plan.PlanName)
-		cycleEnd := plan.BillingCycleEnd
-		if plan.PlanInfo != nil {
-			if name == "" {
-				name = strings.TrimSpace(plan.PlanInfo.PlanName)
+	if c.dashboardPOST(ctx, token, "GetPlanInfo", &plan) == nil {
+		out.PlanName = core.FirstNonEmpty(plan.PlanName, plan.PlanInfo.PlanName)
+		for _, end := range []json.RawMessage{plan.BillingCycleEnd, plan.PlanInfo.BillingCycleEnd} {
+			if out.ResetAt.IsZero() {
+				out.ResetAt = parseFlexibleTime(end)
 			}
-			if len(bytes.TrimSpace(cycleEnd)) == 0 {
-				cycleEnd = plan.PlanInfo.BillingCycleEnd
-			}
-		}
-		if name != "" {
-			out.PlanName = name
-		}
-		if out.ResetAt.IsZero() {
-			out.ResetAt = parseFlexibleTime(cycleEnd)
 		}
 	}
 
 	var hard hardLimitResponse
-	if err := c.dashboardPOST(ctx, token, "GetHardLimit", &hard); err == nil {
+	if c.dashboardPOST(ctx, token, "GetHardLimit", &hard) == nil {
+		zero := func(v *float64) bool { return v == nil || *v == 0 }
 		switch {
-		case hard.NoUsageBasedAllowed != nil && *hard.NoUsageBasedAllowed:
-			out.Ondemand = "disabled"
-		case hard.HardLimit != nil && *hard.HardLimit == 0 && (hard.HardLimitUSD == nil || *hard.HardLimitUSD == 0):
+		case hard.NoUsageBasedAllowed != nil && *hard.NoUsageBasedAllowed,
+			hard.HardLimit != nil && zero(hard.HardLimit) && zero(hard.HardLimitUSD):
 			out.Ondemand = "disabled"
 		case hard.NoUsageBasedAllowed != nil || hard.HardLimit != nil || hard.HardLimitUSD != nil:
 			out.Ondemand = "enabled"
 		}
 	}
-	c.cacheMu.Lock()
-	c.cacheToken = token
-	c.cache = out
-	c.cacheAt = time.Now()
-	c.cacheMu.Unlock()
 	return out, nil
 }
 
 func livePlanFromPeriod(period periodUsageResponse) livePlanUsage {
-	out := livePlanUsage{ResetAt: parseFlexibleTime(period.BillingCycleEnd)}
-	if period.PlanUsage != nil {
-		out.Included = period.PlanUsage.TotalPercentUsed
-		out.Auto = period.PlanUsage.AutoPercentUsed
-		out.API = period.PlanUsage.APIPercentUsed
+	pick := func(v *float64, legacy float64) *float64 {
+		if v == nil && legacy != 0 {
+			return &legacy
+		}
+		return v
 	}
-	if out.Included == nil && period.PlanPercentUsed != 0 {
-		v := period.PlanPercentUsed
-		out.Included = &v
+	return livePlanUsage{
+		ResetAt:  parseFlexibleTime(period.BillingCycleEnd),
+		Included: pick(period.PlanUsage.TotalPercentUsed, period.PlanPercentUsed),
+		Auto:     pick(period.PlanUsage.AutoPercentUsed, period.PlanAutoPercentUsed),
+		API:      pick(period.PlanUsage.APIPercentUsed, period.PlanApiPercentUsed),
 	}
-	if out.Auto == nil && period.PlanAutoPercentUsed != 0 {
-		v := period.PlanAutoPercentUsed
-		out.Auto = &v
-	}
-	if out.API == nil && period.PlanApiPercentUsed != 0 {
-		v := period.PlanApiPercentUsed
-		out.API = &v
-	}
-	return out
 }
 
+// parseFlexibleTime accepts RFC 3339 or a unix time in seconds or
+// milliseconds, either of them quoted or bare.
 func parseFlexibleTime(raw json.RawMessage) time.Time {
-	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	s := strings.TrimSpace(strings.Trim(strings.TrimSpace(string(raw)), `"`))
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC()
+	}
+	n, err := strconv.ParseFloat(s, 64)
+	switch {
+	case err != nil || n <= 0:
 		return time.Time{}
+	case n > 1_000_000_000_000:
+		return time.UnixMilli(int64(n)).UTC()
 	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return time.Time{}
-		}
-		if t, err := time.Parse(time.RFC3339, s); err == nil {
-			return t.UTC()
-		}
-		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-			return t.UTC()
-		}
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-			return unixMaybeMillis(n)
-		}
-	}
-	var n float64
-	if json.Unmarshal(raw, &n) == nil && n > 0 {
-		return unixMaybeMillis(int64(n))
-	}
-	return time.Time{}
+	return time.Unix(int64(n), 0).UTC()
 }
 
-func unixMaybeMillis(n int64) time.Time {
-	if n > 1_000_000_000_000 {
-		return time.UnixMilli(n).UTC()
+func resolveCursorAccessToken(acct core.AccountConfig) string {
+	if token := core.FirstNonEmpty(acct.Token, acct.Path("token", "")); token != "" {
+		return token
 	}
-	return time.Unix(n, 0).UTC()
-}
-
-// LocalAuthInfo is leftover metadata from a Cursor login. Live plan fetches
-// fill email and membership from the dashboard API when this is empty.
-type LocalAuthInfo struct {
-	Email          string
-	MembershipType string
-}
-
-type authJSONFile struct {
-	AccessToken string `json:"accessToken"`
-}
-
-func resolveCursorAccessToken(acct core.AccountConfig) (string, LocalAuthInfo) {
-	var auth LocalAuthInfo
-	token := strings.TrimSpace(acct.Token)
-	if token == "" {
-		token = strings.TrimSpace(acct.Path("token", ""))
-	}
-	if token == "" {
-		for _, path := range authFileCandidates(acct) {
-			if t := readAuthJSONToken(path); t != "" {
-				token = t
-				break
-			}
+	for _, path := range authFileCandidates(acct) {
+		var file struct {
+			AccessToken string `json:"accessToken"`
+		}
+		if shared.ReadJSON(path, &file) && strings.TrimSpace(file.AccessToken) != "" {
+			return strings.TrimSpace(file.AccessToken)
 		}
 	}
-	return token, auth
+	return ""
 }
 
 func authFileCandidates(acct core.AccountConfig) []string {
@@ -280,18 +178,12 @@ func authFileCandidates(acct core.AccountConfig) []string {
 	return out
 }
 
-func readAuthJSONToken(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
+func NewClient(baseURL string, httpClient *http.Client) *Client {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
+	return &Client{
+		baseURL:    strings.TrimRight(cmp.Or(strings.TrimSpace(baseURL), defaultCursorAPIBase), "/"),
+		httpClient: httpClient,
 	}
-	var file authJSONFile
-	if err := json.Unmarshal(data, &file); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(file.AccessToken)
 }

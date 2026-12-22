@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -74,19 +73,14 @@ func NewServeCommand() *cobra.Command {
 				cfg = config.DefaultConfig()
 			}
 			opts := webserve.Options{
-				ListenAddr:     core.FirstNonEmpty(listenAddr, cfg.Serve.ListenAddr),
-				BasePath:       core.FirstNonEmpty(basePath, os.Getenv(envServeBasePath), cfg.Serve.BasePath),
-				AuthToken:      core.FirstNonEmpty(cfg.Serve.AuthToken, os.Getenv(envServeToken)),
-				Source:         sourceFlag,
-				Theme:          cfg.Theme,
-				UsageMode:      cfg.Dashboard.UsageMode,
-				WarnThreshold:  cfg.UI.WarnThreshold,
-				CritThreshold:  cfg.UI.CritThreshold,
-				RefreshSeconds: cfg.UI.RefreshIntervalSeconds,
-				Version:        version.Version,
-				Demo:           demo,
-				AllowPublic:    allowPublic,
-				Config:         &cfg,
+				ListenAddr:  core.FirstNonEmpty(listenAddr, cfg.Serve.ListenAddr),
+				BasePath:    core.FirstNonEmpty(basePath, os.Getenv(envServeBasePath), cfg.Serve.BasePath),
+				AuthToken:   core.FirstNonEmpty(cfg.Serve.AuthToken, os.Getenv(envServeToken)),
+				Source:      sourceFlag,
+				Version:     version.Version,
+				Demo:        demo,
+				AllowPublic: allowPublic,
+				Config:      &cfg,
 			}
 			if stop {
 				return stopDetachedServe()
@@ -276,14 +270,5 @@ func ServeURL(addr string) string {
 }
 
 func openBrowserURL(url string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", url)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
-	}
-	return cmd.Start()
+	return exec.Command("xdg-open", url).Start()
 }

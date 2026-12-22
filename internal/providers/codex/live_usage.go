@@ -5,13 +5,16 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,73 +23,36 @@ import (
 )
 
 func (p *Provider) fetchLiveUsage(ctx context.Context, acct core.AccountConfig, configDir string, snap *core.UsageSnapshot) (bool, error) {
-	authPath := filepath.Join(configDir, "auth.json")
-	if override := acct.Hint("auth_file", ""); override != "" {
-		authPath = override
-	}
-
-	data, err := os.ReadFile(authPath)
-	if err != nil {
-		return false, nil
-	}
-
-	var auth authFile
-	if err := json.Unmarshal(data, &auth); err != nil {
-		return false, nil
-	}
-
+	auth, _ := readAuth(acct, configDir)
 	if strings.TrimSpace(auth.Tokens.AccessToken) == "" {
 		return false, nil
 	}
-
-	baseURL := resolveChatGPTBaseURL(acct, configDir)
-	usageURL := usageURLForBase(baseURL)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
-	if err != nil {
-		return false, fmt.Errorf("codex: creating live usage request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+auth.Tokens.AccessToken)
-	req.Header.Set("Accept", "application/json")
-
-	accountID := core.FirstNonEmpty(auth.Tokens.AccountID, auth.AccountID)
-	if accountID == "" {
-		accountID = acct.Hint("account_id", "")
-	}
-	if accountID != "" {
-		req.Header.Set("ChatGPT-Account-Id", accountID)
-	}
-
-	if cliVersion := snap.Raw["cli_version"]; cliVersion != "" {
-		req.Header.Set("User-Agent", "codex-cli/"+cliVersion)
-	} else {
-		req.Header.Set("User-Agent", "codex-cli")
-	}
-
-	resp, err := p.Client().Do(req)
-	if err != nil {
-		return false, fmt.Errorf("codex: live usage request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return false, fmt.Errorf("%w: HTTP %d", errLiveUsageAuth, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("codex: live usage HTTP %d: %s", resp.StatusCode, shared.Truncate(strings.TrimSpace(string(body)), maxHTTPErrorBodySize))
+	headers := map[string]string{"Accept": "application/json", "User-Agent": "codex-cli"}
+	if id := core.FirstNonEmpty(auth.Tokens.AccountID, auth.AccountID, acct.Hint("account_id", "")); id != "" {
+		headers["ChatGPT-Account-Id"] = id
 	}
 
 	var payload usagePayload
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return false, fmt.Errorf("codex: parsing live usage response: %w", err)
+	_, err := shared.Request(ctx, p.Client(), http.MethodGet, usageURLForBase(resolveChatGPTBaseURL(acct, configDir)),
+		auth.Tokens.AccessToken, headers, nil, &payload)
+	var httpErr *shared.HTTPError
+	if errors.As(err, &httpErr) {
+		if httpErr.Unauthorized() {
+			return false, fmt.Errorf("%w: %w", errLiveUsageAuth, err)
+		}
+		return false, fmt.Errorf("codex: live usage %w: %s", err, shared.Truncate(strings.TrimSpace(httpErr.Body), maxHTTPErrorBodySize))
+	}
+	if err != nil {
+		return false, fmt.Errorf("codex: live usage: %w", err)
 	}
 
-	summary := applyUsagePayload(&payload, snap)
-	if summary.limitMetricsApplied > 0 {
+	if applyUsagePayload(&payload, snap) > 0 {
 		snap.Raw["rate_limit_source"] = "live"
 	} else {
-		clearRateLimitMetrics(snap)
+		// Session numbers must not outlive a live answer without windows.
+		isRateLimit := func(key string) bool { return strings.HasPrefix(key, "rate_limit_") }
+		maps.DeleteFunc(snap.Metrics, func(key string, _ core.Metric) bool { return isRateLimit(key) })
+		maps.DeleteFunc(snap.Resets, func(key string, _ time.Time) bool { return isRateLimit(key) })
 		snap.Raw["rate_limit_source"] = "live_unavailable"
 		snap.Raw["rate_limit_warning"] = "live usage payload did not include limit windows"
 	}
@@ -94,276 +60,106 @@ func (p *Provider) fetchLiveUsage(ctx context.Context, acct core.AccountConfig, 
 	return true, nil
 }
 
-func applyUsagePayload(payload *usagePayload, snap *core.UsageSnapshot) usageApplySummary {
-	var summary usageApplySummary
-	if payload == nil {
-		return summary
-	}
-
-	if payload.Email != "" {
-		snap.Raw["account_email"] = payload.Email
-	}
-	if payload.AccountID != "" {
-		snap.Raw["account_id"] = payload.AccountID
-	}
-	if payload.PlanType != "" {
-		snap.Raw["plan_type"] = payload.PlanType
-	}
-
-	summary.limitMetricsApplied += applyUsageLimitDetails(payload.RateLimit, "rate_limit_primary", "rate_limit_secondary", snap)
-	summary.limitMetricsApplied += applyUsageLimitDetails(payload.CodeReviewRateLimit, "rate_limit_code_review_primary", "rate_limit_code_review_secondary", snap)
-	summary.limitMetricsApplied += applyUsageAdditionalLimits(payload.AdditionalRateLimits, snap)
-	applyCreditLimitDetails(firstCreditLimit(payload.IndividualLimitV2, payload.IndividualLimit), snap, "live")
-
-	if payload.RateLimitStatus != nil {
-		status := payload.RateLimitStatus
-		if payload.PlanType == "" && status.PlanType != "" {
-			snap.Raw["plan_type"] = status.PlanType
-		}
-		summary.limitMetricsApplied += applyUsageLimitDetails(status.RateLimit, "rate_limit_primary", "rate_limit_secondary", snap)
-		summary.limitMetricsApplied += applyUsageLimitDetails(status.CodeReviewRateLimit, "rate_limit_code_review_primary", "rate_limit_code_review_secondary", snap)
-		summary.limitMetricsApplied += applyUsageAdditionalLimits(status.AdditionalRateLimits, snap)
-		applyCreditLimitDetails(firstCreditLimit(status.IndividualLimitV2, status.IndividualLimit), snap, "live")
-		if payload.Credits == nil {
-			applyUsageCredits(status.Credits, snap)
-		}
-	}
-
-	applyUsageCredits(payload.Credits, snap)
-	return summary
-}
-
-func applyUsageAdditionalLimits(additional []usageAdditionalLimit, snap *core.UsageSnapshot) int {
+// applyUsagePayload returns how many limit windows it recorded.
+func applyUsagePayload(payload *usagePayload, snap *core.UsageSnapshot) int {
+	limits := []*usageLimits{&payload.usageLimits}
+	nested := cmp.Or(payload.RateLimitStatus, &usageLimits{})
+	limits = append(limits, nested)
+	shared.SetNonEmpty(snap.Raw, map[string]string{
+		"account_email": payload.Email,
+		"account_id":    payload.AccountID,
+		"plan_type":     cmp.Or(payload.PlanType, nested.PlanType),
+	})
 	applied := 0
-	for _, extra := range additional {
-		limitID := cmp.Or(shared.SanitizeMetricName(core.FirstNonEmpty(extra.MeteredFeature, extra.LimitName)), "unknown")
-		if limitID == "" || limitID == "codex" {
-			continue
+	for _, l := range limits {
+		applied += applyUsageLimitDetails(l.RateLimit, "rate_limit", snap)
+		applied += applyUsageLimitDetails(l.CodeReviewRateLimit, "rate_limit_code_review", snap)
+		for _, extra := range l.AdditionalRateLimits {
+			id := cmp.Or(shared.SanitizeMetricName(core.FirstNonEmpty(extra.MeteredFeature, extra.LimitName)), "unknown")
+			if id == "codex" {
+				continue
+			}
+			applied += applyUsageLimitDetails(extra.RateLimit, "rate_limit_"+id, snap)
+			shared.SetNonEmpty(snap.Raw, map[string]string{"rate_limit_" + id + "_name": extra.LimitName})
 		}
-
-		primaryKey := "rate_limit_" + limitID + "_primary"
-		secondaryKey := "rate_limit_" + limitID + "_secondary"
-		applied += applyUsageLimitDetails(extra.RateLimit, primaryKey, secondaryKey, snap)
-		if extra.LimitName != "" {
-			snap.Raw["rate_limit_"+limitID+"_name"] = extra.LimitName
-		}
+		applyCreditLimitDetails(cmp.Or(l.IndividualLimitV2, l.IndividualLimit), snap, "live")
 	}
+	applyUsageCredits(cmp.Or(payload.Credits, nested.Credits), snap)
 	return applied
 }
 
 func applyUsageCredits(credits *usageCredits, snap *core.UsageSnapshot) {
-	if credits == nil {
-		return
-	}
-	hasCredits := credits.HasCredits || credits.HasCreditsV2
-	unlimited := credits.Unlimited
-
 	switch {
-	case unlimited:
+	case credits == nil:
+	case credits.Unlimited:
 		snap.Raw["credits"] = "unlimited"
-	case hasCredits:
+	case credits.HasCredits || credits.HasCreditsV2:
 		snap.Raw["credits"] = "available"
-		if formatted := formatCreditsBalance(credits.Balance); formatted != "" {
-			snap.Raw["credit_balance"] = formatted
+		if balance, ok := parseNumber(credits.Balance); ok {
+			snap.Raw["credit_balance"] = fmt.Sprintf("$%.2f", balance)
 		}
 	default:
 		snap.Raw["credits"] = "none"
 	}
 }
 
-func formatCreditsBalance(balance any) string {
-	switch v := balance.(type) {
-	case nil:
-		return ""
-	case string:
-		if strings.TrimSpace(v) == "" {
-			return ""
-		}
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			return fmt.Sprintf("$%.2f", f)
-		}
-		return v
-	case float64:
-		return fmt.Sprintf("$%.2f", v)
-	case json.Number:
-		if f, err := v.Float64(); err == nil {
-			return fmt.Sprintf("$%.2f", f)
-		}
-	}
-	return ""
-}
-
-func applyUsageLimitDetails(details *usageLimitDetails, primaryKey, secondaryKey string, snap *core.UsageSnapshot) int {
+// applyUsageLimitDetails records both windows as <prefix>_primary and
+// <prefix>_secondary, returning how many there were.
+func applyUsageLimitDetails(details *usageLimitDetails, prefix string, snap *core.UsageSnapshot) int {
 	if details == nil {
 		return 0
 	}
 	applied := 0
-	primary := details.PrimaryWindow
-	if primary == nil {
-		primary = details.Primary
-	}
-	secondary := details.SecondaryWindow
-	if secondary == nil {
-		secondary = details.Secondary
-	}
-	if applyUsageWindowMetric(primary, primaryKey, snap) {
-		applied++
-	}
-	if applyUsageWindowMetric(secondary, secondaryKey, snap) {
-		applied++
+	for key, window := range map[string]*usageWindowInfo{
+		prefix + "_primary":   cmp.Or(details.PrimaryWindow, details.Primary),
+		prefix + "_secondary": cmp.Or(details.SecondaryWindow, details.Secondary),
+	} {
+		if window.apply(snap, key) {
+			applied++
+		}
 	}
 	return applied
 }
 
-func applyUsageWindowMetric(window *usageWindowInfo, key string, snap *core.UsageSnapshot) bool {
-	if window == nil || key == "" {
+func (w *usageWindowInfo) apply(snap *core.UsageSnapshot, key string) bool {
+	var remaining float64
+	switch {
+	case w == nil:
+		return false
+	case w.UsedPercent != nil:
+		remaining = 100 - *w.UsedPercent
+	case w.RemainingPercent != nil:
+		remaining = *w.RemainingPercent
+	default:
 		return false
 	}
-
-	used, ok := resolveWindowUsedPercent(window)
-	if !ok {
-		return false
-	}
-
-	limit := float64(100)
-	remaining := 100 - used
-	windowLabel := formatWindow(resolveWindowMinutes(window))
-
-	snap.Metrics[key] = core.Metric{
-		Limit:     &limit,
-		Used:      &used,
-		Remaining: &remaining,
-		Unit:      "%",
-		Window:    windowLabel,
-	}
-
-	if resetAt := resolveWindowResetAt(window); resetAt > 0 {
-		snap.Resets[key] = time.Unix(resetAt, 0)
+	minutes := cmp.Or((max(w.LimitWindowSeconds, 0)+59)/60, w.WindowMinutes)
+	snap.Metrics[key] = shared.Percent(min(max(remaining, 0), 100), formatWindow(minutes))
+	if at := cmp.Or(w.ResetAt, w.ResetsAt); at > 0 {
+		snap.Resets[key] = time.Unix(at, 0)
+	} else if w.ResetAfterSeconds > 0 {
+		snap.Resets[key] = time.Now().Add(time.Duration(w.ResetAfterSeconds) * time.Second).Truncate(time.Second)
 	}
 	return true
 }
 
-func resolveWindowUsedPercent(window *usageWindowInfo) (float64, bool) {
-	if window == nil {
-		return 0, false
-	}
-	if window.UsedPercent != nil {
-		return min(max(*window.UsedPercent, 0), 100), true
-	}
-	if window.RemainingPercent != nil {
-		return min(max(100-*window.RemainingPercent, 0), 100), true
-	}
-	return 0, false
-}
+var chatGPTBaseURLRe = regexp.MustCompile(`(?m)^\s*chatgpt_base_url\s*=\s*["']?([^"'\s#]+)`)
 
-func resolveWindowMinutes(window *usageWindowInfo) int {
-	if window == nil {
-		return 0
-	}
-	if window.LimitWindowSeconds > 0 {
-		return secondsToMinutes(window.LimitWindowSeconds)
-	}
-	if window.WindowMinutes > 0 {
-		return window.WindowMinutes
-	}
-	return 0
-}
-
-func resolveWindowResetAt(window *usageWindowInfo) int64 {
-	if window == nil {
-		return 0
-	}
-	switch {
-	case window.ResetAt > 0:
-		return window.ResetAt
-	case window.ResetsAt > 0:
-		return window.ResetsAt
-	case window.ResetAfterSeconds > 0:
-		return time.Now().UTC().Add(time.Duration(window.ResetAfterSeconds) * time.Second).Unix()
-	default:
-		return 0
-	}
-}
-
-func clearRateLimitMetrics(snap *core.UsageSnapshot) {
-	for key := range snap.Metrics {
-		if strings.HasPrefix(key, "rate_limit_") {
-			delete(snap.Metrics, key)
-		}
-	}
-	for key := range snap.Resets {
-		if strings.HasPrefix(key, "rate_limit_") {
-			delete(snap.Resets, key)
-		}
-	}
-}
-
-func secondsToMinutes(seconds int) int {
-	if seconds <= 0 {
-		return 0
-	}
-	return (seconds + 59) / 60
-}
-
+// resolveChatGPTBaseURL prefers the account's URL, then the detected one,
+// then config.toml's.
 func resolveChatGPTBaseURL(acct core.AccountConfig, configDir string) string {
-	switch {
-	case strings.TrimSpace(acct.BaseURL) != "":
-		return normalizeChatGPTBaseURL(acct.BaseURL)
-	case strings.TrimSpace(acct.Hint("chatgpt_base_url", "")) != "":
-		return normalizeChatGPTBaseURL(acct.Hint("chatgpt_base_url", ""))
-	default:
-		if fromConfig := readChatGPTBaseURLFromConfig(configDir); fromConfig != "" {
-			return normalizeChatGPTBaseURL(fromConfig)
+	fromConfig := ""
+	if data, err := os.ReadFile(filepath.Join(configDir, "config.toml")); err == nil {
+		if m := chatGPTBaseURLRe.FindSubmatch(data); m != nil {
+			fromConfig = string(m[1])
 		}
 	}
-	return normalizeChatGPTBaseURL(defaultChatGPTBaseURL)
-}
-
-func readChatGPTBaseURLFromConfig(configDir string) string {
-	if strings.TrimSpace(configDir) == "" {
-		return ""
+	url := strings.TrimRight(core.FirstNonEmpty(acct.BaseURL, acct.Hint("chatgpt_base_url", ""), fromConfig, defaultChatGPTBaseURL), "/")
+	if (strings.HasPrefix(url, "https://chatgpt.com") || strings.HasPrefix(url, "https://chat.openai.com")) &&
+		!strings.Contains(url, "/backend-api") {
+		url += "/backend-api"
 	}
-
-	configPath := filepath.Join(configDir, "config.toml")
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return ""
-	}
-
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
-			continue
-		}
-		if !strings.HasPrefix(line, "chatgpt_base_url") {
-			continue
-		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		val := strings.TrimSpace(parts[1])
-		val = strings.Trim(val, "\"'")
-		if val != "" {
-			return val
-		}
-	}
-
-	return ""
-}
-
-func normalizeChatGPTBaseURL(baseURL string) string {
-	baseURL = strings.TrimSpace(baseURL)
-	baseURL = strings.TrimRight(baseURL, "/")
-	if baseURL == "" {
-		return defaultChatGPTBaseURL
-	}
-	if (strings.HasPrefix(baseURL, "https://chatgpt.com") || strings.HasPrefix(baseURL, "https://chat.openai.com")) &&
-		!strings.Contains(baseURL, "/backend-api") {
-		baseURL += "/backend-api"
-	}
-	return baseURL
+	return url
 }
 
 func usageURLForBase(baseURL string) string {
@@ -388,23 +184,12 @@ type codexCLIRateLimitsResult struct {
 	RateLimitsByLimitIDV2 map[string]codexCLIRateLimitsSnapshot `json:"rateLimitsByLimitId,omitempty"`
 }
 
-type codexRPCMessage struct {
-	ID     json.RawMessage `json:"id,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  json.RawMessage `json:"error,omitempty"`
-}
-
 var fetchCodexRateLimitsRPC = fetchCodexRateLimitsRPCProcess
 
 func (p *Provider) fetchCLIRateLimits(ctx context.Context, acct core.AccountConfig, configDir string, snap *core.UsageSnapshot) (bool, error) {
-	authPath := filepath.Join(configDir, "auth.json")
-	if override := acct.Hint("auth_file", ""); override != "" {
-		authPath = override
-	}
-	if _, err := os.Stat(authPath); err != nil {
+	if _, err := os.Stat(acct.Hint("auth_file", filepath.Join(configDir, "auth.json"))); err != nil {
 		return false, nil
 	}
-
 	result, err := fetchCodexRateLimitsRPC(ctx, acct, configDir)
 	if err != nil {
 		return false, err
@@ -413,43 +198,24 @@ func (p *Provider) fetchCLIRateLimits(ctx context.Context, acct core.AccountConf
 }
 
 func applyCodexCLIRateLimits(result codexCLIRateLimitsResult, snap *core.UsageSnapshot) bool {
-	if snap == nil {
-		return false
+	var candidates []codexCLIRateLimitsSnapshot
+	for _, limits := range []*codexCLIRateLimitsSnapshot{result.RateLimitsV2, result.RateLimits} {
+		if limits != nil {
+			candidates = append(candidates, *limits)
+		}
 	}
+	candidates = slices.AppendSeq(candidates, maps.Values(result.RateLimitsByLimitIDV2))
+	candidates = slices.AppendSeq(candidates, maps.Values(result.RateLimitsByLimitID))
 
-	candidates := make([]codexCLIRateLimitsSnapshot, 0, 1+len(result.RateLimitsByLimitID)+len(result.RateLimitsByLimitIDV2))
-	if result.RateLimitsV2 != nil {
-		candidates = append(candidates, *result.RateLimitsV2)
-	}
-	if result.RateLimits != nil {
-		candidates = append(candidates, *result.RateLimits)
-	}
-	for _, candidate := range result.RateLimitsByLimitIDV2 {
-		candidates = append(candidates, candidate)
-	}
-	for _, candidate := range result.RateLimitsByLimitID {
-		candidates = append(candidates, candidate)
-	}
-
-	applied := false
-	creditLimitApplied := false
-	for _, candidate := range candidates {
-		planType := core.FirstNonEmpty(candidate.PlanTypeV2, candidate.PlanType)
-		if planType != "" {
-			snap.Raw["plan_type"] = planType
+	applied, creditLimitApplied := false, false
+	for _, c := range candidates {
+		if plan := core.FirstNonEmpty(c.PlanTypeV2, c.PlanType); plan != "" {
+			snap.Raw["plan_type"] = plan
 			applied = true
 		}
-		if candidate.Credits != nil {
-			applyUsageCredits(candidate.Credits, snap)
-			applied = true
-		}
-		if !creditLimitApplied {
-			details := firstCreditLimit(candidate.IndividualLimitV2, candidate.IndividualLimit)
-			if applyCreditLimitDetails(details, snap, "cli") {
-				creditLimitApplied = true
-				applied = true
-			}
-		}
+		applyUsageCredits(c.Credits, snap)
+		creditLimitApplied = creditLimitApplied || applyCreditLimitDetails(cmp.Or(c.IndividualLimitV2, c.IndividualLimit), snap, "cli")
+		applied = applied || c.Credits != nil || creditLimitApplied
 	}
 	if applied {
 		snap.Raw["quota_api"] = "cli_rpc"
@@ -457,92 +223,61 @@ func applyCodexCLIRateLimits(result codexCLIRateLimitsResult, snap *core.UsageSn
 	return applied
 }
 
-func fetchCodexRateLimitsRPCProcess(ctx context.Context, acct core.AccountConfig, configDir string) (codexCLIRateLimitsResult, error) {
-	binary := acct.Binary
-	if binary == "" {
-		binary = acct.Hint("codex_binary", "codex")
-	}
-	if strings.TrimSpace(binary) == "" {
-		binary = "codex"
-	}
-
-	rpcCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+// fetchCodexRateLimitsRPCProcess asks a short-lived `codex app-server` for
+// the account's rate limits over its line-delimited JSON-RPC.
+func fetchCodexRateLimitsRPCProcess(ctx context.Context, acct core.AccountConfig, configDir string) (result codexCLIRateLimitsResult, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("codex: app-server rate limits: %w", err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(rpcCtx, binary, "-s", "read-only", "-a", "never", "app-server")
-	cmd.Stderr = io.Discard
-	if configDir != "" {
-		cmd.Env = append(os.Environ(), "CODEX_HOME="+configDir)
-	}
-
+	cmd := exec.CommandContext(ctx, core.FirstNonEmpty(acct.Binary, acct.Hint("codex_binary", ""), "codex"), "-s", "read-only", "-a", "never", "app-server")
+	cmd.Env = append(os.Environ(), "CODEX_HOME="+configDir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: creating app-server stdin: %w", err)
+		return result, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: creating app-server stdout: %w", err)
+		return result, err
 	}
 	if err := cmd.Start(); err != nil {
-		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: starting app-server: %w", err)
+		return result, err
 	}
 	defer func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	}()
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 4*1024), 512*1024)
-
-	if err := writeCodexRPCRequest(stdin, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentusage","version":"dev"}}}`); err != nil {
-		return codexCLIRateLimitsResult{}, err
-	}
-	if _, err := readCodexRPCResponse(scanner, 1); err != nil {
-		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: app-server initialize failed: %w", err)
-	}
-	if err := writeCodexRPCRequest(stdin, `{"method":"initialized","params":{}}`); err != nil {
-		return codexCLIRateLimitsResult{}, err
-	}
-	if err := writeCodexRPCRequest(stdin, `{"id":2,"method":"account/rateLimits/read","params":{}}`); err != nil {
-		return codexCLIRateLimitsResult{}, err
-	}
-	message, err := readCodexRPCResponse(scanner, 2)
-	if err != nil {
-		if rpcCtx.Err() != nil {
-			return codexCLIRateLimitsResult{}, fmt.Errorf("codex: app-server rate limits timed out: %w", rpcCtx.Err())
+	// await skips notifications until the response with the given id.
+	await := func(id string, out any) error {
+		for scanner.Scan() {
+			var msg struct{ ID, Result, Error json.RawMessage }
+			if json.Unmarshal(scanner.Bytes(), &msg) != nil || string(msg.ID) != id {
+				continue
+			}
+			if len(msg.Error) > 0 && string(msg.Error) != "null" {
+				return errors.New(string(msg.Error))
+			}
+			return json.Unmarshal(msg.Result, out)
 		}
-		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: reading app-server rate limits: %w", err)
+		return cmp.Or(ctx.Err(), scanner.Err(), fmt.Errorf("no response for request %s", id))
 	}
-	if len(message.Error) > 0 && string(message.Error) != "null" {
-		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: app-server rate limits error: %s", string(message.Error))
-	}
-	var result codexCLIRateLimitsResult
-	if err := json.Unmarshal(message.Result, &result); err != nil {
-		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: parsing app-server rate limits: %w", err)
-	}
-	return result, nil
-}
 
-func writeCodexRPCRequest(stdin io.Writer, request string) error {
-	if _, err := io.WriteString(stdin, request+"\n"); err != nil {
-		return fmt.Errorf("codex: writing app-server request: %w", err)
+	if _, err := io.WriteString(stdin, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentusage","version":"dev"}}}`+"\n"); err != nil {
+		return result, err
 	}
-	return nil
-}
-
-func readCodexRPCResponse(scanner *bufio.Scanner, id int) (codexRPCMessage, error) {
-	for scanner.Scan() {
-		var message codexRPCMessage
-		if err := json.Unmarshal(scanner.Bytes(), &message); err != nil {
-			continue
-		}
-		if strings.TrimSpace(string(message.ID)) == fmt.Sprintf("%d", id) {
-			return message, nil
-		}
+	var initialized json.RawMessage
+	if err := await("1", &initialized); err != nil {
+		return result, fmt.Errorf("initialize: %w", err)
 	}
-	if err := scanner.Err(); err != nil {
-		return codexRPCMessage{}, fmt.Errorf("reading app-server response: %w", err)
+	if _, err := io.WriteString(stdin, `{"method":"initialized","params":{}}`+"\n"+`{"id":2,"method":"account/rateLimits/read","params":{}}`+"\n"); err != nil {
+		return result, err
 	}
-	return codexRPCMessage{}, fmt.Errorf("app-server returned no response for request %d", id)
+	err = await("2", &result)
+	return result, err
 }

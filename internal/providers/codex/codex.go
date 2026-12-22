@@ -2,7 +2,6 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -20,7 +19,6 @@ const (
 	defaultCodexConfigDir = ".codex"
 	defaultChatGPTBaseURL = "https://chatgpt.com/backend-api"
 
-	maxScannerBufferSize = 32 * 1024 * 1024
 	maxHTTPErrorBodySize = 256
 )
 
@@ -70,104 +68,37 @@ func New() *Provider {
 	}
 }
 
-type rateLimits struct {
-	Primary           *rateLimitBucket    `json:"primary,omitempty"`
-	Secondary         *rateLimitBucket    `json:"secondary,omitempty"`
-	Credits           *creditInfo         `json:"credits,omitempty"`
-	IndividualLimit   *creditLimitDetails `json:"individual_limit,omitempty"`
-	IndividualLimitV2 *creditLimitDetails `json:"individualLimit,omitempty"`
-	PlanType          *string             `json:"plan_type,omitempty"`
-}
-
-type rateLimitBucket struct {
-	UsedPercent   float64 `json:"used_percent"`
-	WindowMinutes int     `json:"window_minutes"`
-	ResetsAt      int64   `json:"resets_at"` // Unix timestamp
-}
-
-type creditInfo struct {
-	HasCredits bool     `json:"has_credits"`
-	Unlimited  bool     `json:"unlimited"`
-	Balance    *float64 `json:"balance"`
-}
-
-func (c *creditInfo) UnmarshalJSON(data []byte) error {
-	type Alias creditInfo
-	aux := &struct {
-		Balance interface{} `json:"balance"`
-		*Alias
-	}{
-		Alias: (*Alias)(c),
-	}
-	if err := json.Unmarshal(data, &aux); err != nil {
-		return err
-	}
-	if aux.Balance != nil {
-		switch v := aux.Balance.(type) {
-		case string:
-			s := strings.TrimSpace(v)
-			s = strings.TrimPrefix(s, "$")
-			s = strings.ReplaceAll(s, ",", "")
-			if s == "" {
-				c.Balance = nil
-			} else {
-				f, err := strconv.ParseFloat(s, 64)
-				if err != nil {
-					return fmt.Errorf("codex credit balance %q: %w", v, err)
-				}
-				c.Balance = &f
-			}
-		case float64:
-			f := v
-			c.Balance = &f
-		case json.Number:
-			f, err := v.Float64()
-			if err != nil {
-				return fmt.Errorf("codex credit balance %q: %w", v.String(), err)
-			}
-			c.Balance = &f
-		default:
-			return fmt.Errorf("codex credit balance has unexpected type %T", v)
-		}
-	}
-	return nil
-}
-
-type versionInfo struct {
-	LatestVersion string `json:"latest_version"`
-}
-
 type authFile struct {
-	AccountID string     `json:"account_id,omitempty"`
-	Tokens    authTokens `json:"tokens"`
+	AccountID string `json:"account_id"`
+	Tokens    struct {
+		AccessToken string `json:"access_token"`
+		AccountID   string `json:"account_id"`
+	} `json:"tokens"`
 }
 
-type authTokens struct {
-	AccessToken string `json:"access_token"`
-	AccountID   string `json:"account_id,omitempty"`
+// readAuth loads auth.json, reporting whether it could be read.
+func readAuth(acct core.AccountConfig, configDir string) (auth authFile, ok bool) {
+	ok = shared.ReadJSON(acct.Hint("auth_file", filepath.Join(configDir, "auth.json")), &auth)
+	return auth, ok
 }
 
 type usagePayload struct {
-	AccountID            string                 `json:"account_id,omitempty"`
-	Email                string                 `json:"email,omitempty"`
-	PlanType             string                 `json:"plan_type,omitempty"`
-	RateLimit            *usageLimitDetails     `json:"rate_limit,omitempty"`
-	CodeReviewRateLimit  *usageLimitDetails     `json:"code_review_rate_limit,omitempty"`
-	AdditionalRateLimits []usageAdditionalLimit `json:"additional_rate_limits,omitempty"`
-	Credits              *usageCredits          `json:"credits,omitempty"`
-	IndividualLimit      *creditLimitDetails    `json:"individual_limit,omitempty"`
-	IndividualLimitV2    *creditLimitDetails    `json:"individualLimit,omitempty"`
-	RateLimitStatus      *usageRateLimitStatus  `json:"rate_limit_status,omitempty"`
+	AccountID string `json:"account_id"`
+	Email     string `json:"email"`
+	usageLimits
+	RateLimitStatus *usageLimits `json:"rate_limit_status"`
 }
 
-type usageRateLimitStatus struct {
-	PlanType             string                 `json:"plan_type,omitempty"`
-	RateLimit            *usageLimitDetails     `json:"rate_limit,omitempty"`
-	CodeReviewRateLimit  *usageLimitDetails     `json:"code_review_rate_limit,omitempty"`
-	AdditionalRateLimits []usageAdditionalLimit `json:"additional_rate_limits,omitempty"`
-	Credits              *usageCredits          `json:"credits,omitempty"`
-	IndividualLimit      *creditLimitDetails    `json:"individual_limit,omitempty"`
-	IndividualLimitV2    *creditLimitDetails    `json:"individualLimit,omitempty"`
+// usageLimits appears at the top level of a usage response, nested under
+// rate_limit_status, or both.
+type usageLimits struct {
+	PlanType             string                 `json:"plan_type"`
+	RateLimit            *usageLimitDetails     `json:"rate_limit"`
+	CodeReviewRateLimit  *usageLimitDetails     `json:"code_review_rate_limit"`
+	AdditionalRateLimits []usageAdditionalLimit `json:"additional_rate_limits"`
+	Credits              *usageCredits          `json:"credits"`
+	IndividualLimit      *creditLimitDetails    `json:"individual_limit"`
+	IndividualLimitV2    *creditLimitDetails    `json:"individualLimit"`
 }
 
 type usageLimitDetails struct {
@@ -200,19 +131,10 @@ type usageCredits struct {
 	Balance      any  `json:"balance"`
 }
 
-type usageApplySummary struct {
-	limitMetricsApplied int
-}
-
 // HasChanged reports whether the Codex sessions directory or config files have
 // been modified since the given time.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
-	configDir := acct.Hint("config_dir", "")
-	if configDir == "" {
-		if home, _ := os.UserHomeDir(); home != "" {
-			configDir = filepath.Join(home, ".codex")
-		}
-	}
+	configDir := shared.ConfigDir(acct, defaultCodexConfigDir)
 	if configDir == "" {
 		return true, nil
 	}
@@ -220,22 +142,11 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 	// sources and can change without any local session file being modified.
 	// Keep authenticated accounts polling so the dashboard can observe quota
 	// deltas and build the burn-rate forecast.
-	authPath := acct.Hint("auth_file", filepath.Join(configDir, "auth.json"))
-	if _, err := os.Stat(authPath); err == nil {
+	if _, err := os.Stat(acct.Hint("auth_file", filepath.Join(configDir, "auth.json"))); err == nil {
 		return true, nil
 	}
-	sessionsDir := acct.Hint("sessions_dir", filepath.Join(configDir, "sessions"))
-	sessionFiles, err := collectFilesWithStat([]string{sessionsDir}, map[string]bool{".jsonl": true})
-	if err != nil {
-		return false, fmt.Errorf("collect codex session files: %w", err)
-	}
-	for _, info := range sessionFiles {
-		if info != nil && info.ModTime().After(since) {
-			return true, nil
-		}
-	}
-
 	return shared.AnyPathModifiedAfter([]string{
+		acct.Hint("sessions_dir", filepath.Join(configDir, "sessions")),
 		filepath.Join(configDir, "version.json"),
 		filepath.Join(configDir, "auth.json"),
 		filepath.Join(configDir, "config.toml"),
@@ -243,80 +154,45 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 }
 
 func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
-	snap := core.UsageSnapshot{
-		ProviderID: p.ID(),
-		AccountID:  acct.ID,
-		Timestamp:  time.Now(),
-		Status:     core.StatusOK,
-		Metrics:    make(map[string]core.Metric),
-		Resets:     make(map[string]time.Time),
-		Raw:        make(map[string]string),
-	}
-
-	configDir := acct.Hint("config_dir", "")
-	if configDir == "" {
-		home, _ := os.UserHomeDir()
-		if home != "" {
-			configDir = filepath.Join(home, defaultCodexConfigDir)
-		}
-	}
-
+	snap := core.NewUsageSnapshot(p.ID(), acct.ID)
+	snap.Status = core.StatusOK
+	configDir := shared.ConfigDir(acct, defaultCodexConfigDir)
 	if configDir == "" {
 		snap.Status = core.StatusError
 		snap.Message = "Cannot determine Codex config directory"
 		return snap, nil
 	}
 
-	var hasLocalData bool
-
-	sessionsDir := filepath.Join(configDir, "sessions")
-	if override := acct.Hint("sessions_dir", ""); override != "" {
-		sessionsDir = override
+	sessionErr := p.readLatestSession(acct.Hint("sessions_dir", filepath.Join(configDir, "sessions")), &snap)
+	if sessionErr != nil {
+		snap.Raw["session_error"] = sessionErr.Error()
 	}
-
-	if err := p.readLatestSession(sessionsDir, &snap); err != nil {
-		snap.Raw["session_error"] = err.Error()
-	} else {
-		hasLocalData = true
-	}
-
-	hasLiveData, liveErr := p.fetchLiveUsage(ctx, acct, configDir, &snap)
+	hasLive, liveErr := p.fetchLiveUsage(ctx, acct, configDir, &snap)
 	if liveErr != nil {
 		snap.Raw["quota_api_error"] = liveErr.Error()
 	}
-
-	hasCLIData, cliErr := p.fetchCLIRateLimits(ctx, acct, configDir, &snap)
+	hasCLI, cliErr := p.fetchCLIRateLimits(ctx, acct, configDir, &snap)
 	if cliErr != nil {
 		snap.Raw["cli_rate_limits_error"] = cliErr.Error()
 	}
 
-	versionFile := filepath.Join(configDir, "version.json")
-	if data, err := os.ReadFile(versionFile); err == nil {
-		var ver versionInfo
-		if json.Unmarshal(data, &ver) == nil && ver.LatestVersion != "" {
-			snap.Raw["cli_version"] = ver.LatestVersion
-		}
+	var version struct {
+		LatestVersion string `json:"latest_version"`
 	}
+	shared.ReadJSON(filepath.Join(configDir, "version.json"), &version)
+	shared.SetNonEmpty(snap.Raw, map[string]string{
+		"cli_version":   version.LatestVersion,
+		"account_email": acct.Hint("email", ""),
+		"plan_type":     acct.Hint("plan_type", ""),
+		"account_id":    acct.Hint("account_id", ""),
+	})
 
-	if acct.RuntimeHints != nil {
-		if email := acct.RuntimeHints["email"]; email != "" {
-			snap.Raw["account_email"] = email
-		}
-		if planType := acct.RuntimeHints["plan_type"]; planType != "" {
-			snap.Raw["plan_type"] = planType
-		}
-		if accountID := acct.RuntimeHints["account_id"]; accountID != "" {
-			snap.Raw["account_id"] = accountID
-		}
-	}
-
-	hasData := hasLocalData || hasLiveData || hasCLIData
-	if !hasData {
-		boxName := acct.Hint("box_name", "")
-		if boxName != "" {
+	hasRemote, hasLocal := hasLive || hasCLI, sessionErr == nil
+	if !hasRemote && !hasLocal {
+		if box := acct.Hint("box_name", ""); box != "" {
 			snap.Status = core.StatusAuth
-			snap.Message = fmt.Sprintf("Codex auth required — run `codex-box %s` to sign in", boxName)
-			snap.SetDiagnostic("setup", fmt.Sprintf("Run `codex-box %s` to authenticate inside the box", boxName))
+			snap.Message = fmt.Sprintf("Codex auth required — run `codex-box %s` to sign in", box)
+			snap.SetDiagnostic("setup", fmt.Sprintf("Run `codex-box %s` to authenticate inside the box", box))
 		} else if errors.Is(liveErr, errLiveUsageAuth) {
 			snap.Status = core.StatusAuth
 			snap.Message = "Codex auth required — run `codex login`"
@@ -330,106 +206,66 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	p.applyCursorCompatibilityMetrics(&snap)
 	p.applyCreditForecast(&snap, acct.ID)
 	p.applyRateLimitStatus(&snap)
-
 	switch {
-	case (hasLiveData || hasCLIData) && hasLocalData:
+	case hasRemote && hasLocal:
 		snap.Message = "Codex live usage + local session data"
-	case hasLiveData || hasCLIData:
+	case hasRemote:
 		snap.Message = "Codex live usage data"
 	default:
 		snap.Message = "Codex CLI session data"
 	}
-
 	return snap, nil
 }
 
 func (p *Provider) applyRateLimitStatus(snap *core.UsageSnapshot) {
-	if snap.Status == core.StatusAuth || snap.Status == core.StatusError || snap.Status == core.StatusUnknown || snap.Status == core.StatusUnsupported {
-		return
-	}
-
-	status := core.StatusOK
+	worst := 0.0
 	for key, metric := range snap.Metrics {
-		isRateLimit := strings.HasPrefix(key, "rate_limit_") || key == "codex_credit_percent_used"
-		if !isRateLimit || metric.Unit != "%" || metric.Used == nil {
-			continue
-		}
-		used := *metric.Used
-		if used >= 100 {
-			status = core.StatusLimited
-			break
-		}
-		if used >= 90 {
-			status = core.StatusNearLimit
+		if (strings.HasPrefix(key, "rate_limit_") || key == "codex_credit_percent_used") && metric.Unit == "%" && metric.Used != nil {
+			worst = max(worst, *metric.Used)
 		}
 	}
-	snap.Status = status
+	switch {
+	case worst >= 100:
+		snap.Status = core.StatusLimited
+	case worst >= 90:
+		snap.Status = core.StatusNearLimit
+	default:
+		snap.Status = core.StatusOK
+	}
 }
 
+// applyCursorCompatibilityMetrics repeats the quotas under the metric names
+// the Cursor tiles use.
 func (p *Provider) applyCursorCompatibilityMetrics(snap *core.UsageSnapshot) {
-	aliasMetricIfMissing(snap, "rate_limit_primary", "plan_auto_percent_used")
-	aliasMetricIfMissing(snap, "rate_limit_secondary", "plan_api_percent_used")
-
-	if _, ok := snap.Metrics["plan_percent_used"]; !ok {
-		used := 0.0
-		sourceWindow := ""
-		if metric, ok := snap.Metrics["rate_limit_primary"]; ok && metric.Used != nil {
-			used = *metric.Used
-			sourceWindow = metric.Window
-		}
-		if metric, ok := snap.Metrics["rate_limit_secondary"]; ok && metric.Used != nil && *metric.Used > used {
-			used = *metric.Used
-			sourceWindow = metric.Window
-		}
-		if used > 0 {
-			limit := float64(100)
-			remaining := 100 - used
-			snap.Metrics["plan_percent_used"] = core.Metric{
-				Limit:     &limit,
-				Used:      &used,
-				Remaining: &remaining,
-				Unit:      "%",
-				Window:    sourceWindow,
-			}
-		}
+	primary, hasPrimary := snap.Metrics["rate_limit_primary"]
+	secondary, hasSecondary := snap.Metrics["rate_limit_secondary"]
+	worst := primary
+	if hasSecondary && (!hasPrimary || *secondary.Used > *primary.Used) {
+		worst = secondary
 	}
-
-	if _, ok := snap.Metrics["credit_balance"]; !ok {
-		if balance, ok := parseCurrencyValue(snap.Raw["credit_balance"]); ok {
-			snap.Metrics["credit_balance"] = core.Metric{
-				Used:   &balance,
-				Unit:   "USD",
-				Window: "current",
-			}
-		}
+	if hasPrimary {
+		snap.Metrics["plan_auto_percent_used"] = primary
 	}
-
+	if hasSecondary {
+		snap.Metrics["plan_api_percent_used"] = secondary
+	}
+	if worst.Used != nil && *worst.Used > 0 {
+		snap.Metrics["plan_percent_used"] = worst
+	}
+	if balance, ok := parseNumber(snap.Raw["credit_balance"]); ok {
+		snap.Metrics["credit_balance"] = shared.Used(balance, "USD", "current")
+	}
 }
 
-func aliasMetricIfMissing(snap *core.UsageSnapshot, source, target string) {
-	if snap == nil || source == "" || target == "" {
-		return
+// parseNumber reads a JSON number or a numeric string such as "$1,234.50";
+// Codex has used both for the same fields across versions.
+func parseNumber(value any) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, true
+	case string:
+		f, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimPrefix(strings.TrimSpace(v), "$"), ",", ""), 64)
+		return f, err == nil
 	}
-	if _, exists := snap.Metrics[target]; exists {
-		return
-	}
-	metric, ok := snap.Metrics[source]
-	if !ok {
-		return
-	}
-	snap.Metrics[target] = metric
-}
-
-func parseCurrencyValue(raw string) (float64, bool) {
-	normalized := strings.TrimSpace(raw)
-	if normalized == "" {
-		return 0, false
-	}
-	normalized = strings.TrimPrefix(normalized, "$")
-	normalized = strings.ReplaceAll(normalized, ",", "")
-	value, err := strconv.ParseFloat(normalized, 64)
-	if err != nil {
-		return 0, false
-	}
-	return value, true
+	return 0, false
 }

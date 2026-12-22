@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -103,25 +102,18 @@ func DefaultConfig() Config {
 }
 
 // ConfigDir returns the directory that holds settings.json and other agentUsage
-// config: %APPDATA%\agentusage on Windows, else ~/.config/agentusage
+// config: ~/.config/agentusage
 // (XDG_CONFIG_HOME is intentionally not honored).
 func ConfigDir() string {
-	if runtime.GOOS == "windows" {
-		return filepath.Join(os.Getenv("APPDATA"), "agentusage")
-	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "agentusage")
 }
 
 // DefaultStateDir resolves the agentUsage state directory (snapshots, socket,
-// logs): XDG_STATE_HOME when set, else ~/.local/state/agentusage, or on
-// Windows (no ~/.local/state convention) %APPDATA%\agentusage\state.
+// logs): XDG_STATE_HOME when set, else ~/.local/state/agentusage.
 func DefaultStateDir() (string, error) {
 	if base := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); base != "" {
 		return filepath.Join(base, "agentusage"), nil
-	}
-	if runtime.GOOS == "windows" {
-		return filepath.Join(ConfigDir(), "state"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

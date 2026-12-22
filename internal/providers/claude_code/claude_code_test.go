@@ -11,24 +11,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
-func TestSanitizeModelName(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"claude-opus-4-6", "claude_opus_4_6"},
-		{"claude-opus-4-5-20251101", "claude_opus_4_5_20251101"},
-		{"gpt-4.1-mini", "gpt_4_1_mini"},
-		{"simple", "simple"},
-	}
-	for _, tt := range tests {
-		got := sanitizeModelName(tt.input)
-		if got != tt.expected {
-			t.Errorf("sanitizeModelName(%q) = %q, want %q", tt.input, got, tt.expected)
-		}
-	}
-}
-
 func TestProvider_ID(t *testing.T) {
 	p := New()
 	if p.ID() != "claude_code" {
@@ -112,13 +94,12 @@ func TestReadAccount_FullDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := New()
 	snap := core.UsageSnapshot{
 		Metrics: make(map[string]core.Metric),
 		Raw:     make(map[string]string),
 	}
 
-	err := p.readAccount(accountPath, &snap)
+	err := readAccount(accountPath, &snap)
 	if err != nil {
 		t.Fatalf("readAccount failed: %v", err)
 	}
@@ -194,12 +175,11 @@ func TestReadAccount_PlanType(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			p := New()
 			snap := core.UsageSnapshot{
 				Metrics: make(map[string]core.Metric),
 				Raw:     make(map[string]string),
 			}
-			if err := p.readAccount(accountPath, &snap); err != nil {
+			if err := readAccount(accountPath, &snap); err != nil {
 				t.Fatalf("readAccount failed: %v", err)
 			}
 			if snap.Raw["subscription"] != tc.wantSubscription {

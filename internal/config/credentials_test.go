@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -102,10 +101,6 @@ func TestSaveCredential_CreatesDir(t *testing.T) {
 }
 
 func TestCredentialFilePermissions(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("file permission test not applicable on Windows")
-	}
-
 	path := filepath.Join(t.TempDir(), "credentials.json")
 
 	if err := SaveCredentialTo(path, "test-acct", "sk-secret"); err != nil {
@@ -222,14 +217,12 @@ func TestSaveSession_PermissionsAndAtomic(t *testing.T) {
 		t.Errorf("loaded session = %+v, want %+v", loaded, session)
 	}
 
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatalf("os.Stat: %v", err)
-		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Errorf("credentials.json permissions = %o, want 0600", perm)
-		}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("os.Stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("credentials.json permissions = %o, want 0600", perm)
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -399,13 +392,6 @@ func TestSaveCredentials_OmitsEmptySessions(t *testing.T) {
 // File permissions must be 0o600 — same as before, the new field doesn't
 // change the security posture.
 func TestSaveSession_FilePermsAre0600(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		// Go on Windows cannot represent POSIX permission bits: os.Chmod only
-		// toggles the read-only attribute and Stat reports 0666/0444, never
-		// 0600. Access control on Windows comes from NTFS ACLs on the user
-		// profile, not mode bits, so this assertion is meaningless there.
-		t.Skip("POSIX file permission bits are not represented on Windows")
-	}
 	path := filepath.Join(t.TempDir(), "credentials.json")
 	if err := SaveSessionTo(path, "opencode-console", BrowserSession{
 		Domain: ".opencode.ai", CookieName: "auth", Value: "v",

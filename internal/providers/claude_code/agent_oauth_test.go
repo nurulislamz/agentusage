@@ -65,10 +65,7 @@ func TestParsePastedAuthCode(t *testing.T) {
 }
 
 func TestClaudeLogin_AuthorizeURL(t *testing.T) {
-	l, err := NewClaudeLogin()
-	if err != nil {
-		t.Fatal(err)
-	}
+	l := NewClaudeLogin()
 	u, err := url.Parse(l.AuthorizeURL)
 	if err != nil {
 		t.Fatal(err)
@@ -87,10 +84,7 @@ func TestClaudeLogin_CompleteStoresToken(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&got)
 		_, _ = w.Write([]byte(`{"access_token":"acc-1","refresh_token":"ref-1","expires_in":3600,"scope":"user:profile"}`))
 	})
-	l, err := NewClaudeLogin()
-	if err != nil {
-		t.Fatal(err)
-	}
+	l := NewClaudeLogin()
 
 	if _, err := l.Complete(context.Background(), "code-1#wrong-state"); err == nil {
 		t.Fatal("Complete with mismatched state: want error")
@@ -218,7 +212,7 @@ func TestReadUsageAPI_AgentOAuthRenewsOn401(t *testing.T) {
 
 	p := &Provider{}
 	snap := core.NewUsageSnapshot("claude_code", "acct")
-	if err := p.readUsageAPI(context.Background(), "org-uuid", &snap); err != nil {
+	if err := p.readUsageAPI(context.Background(), &snap); err != nil {
 		t.Fatalf("readUsageAPI: %v", err)
 	}
 	if strings.Join(seen, ",") != "Bearer acc-old,Bearer acc-new" {

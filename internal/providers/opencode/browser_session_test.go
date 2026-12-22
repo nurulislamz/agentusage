@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,12 +42,10 @@ func (f *fakeCookieReader) ReadCookie(_ context.Context, domain, name, browser s
 }
 
 func TestLoadOrRefreshBrowserSession_DefaultPath(t *testing.T) {
-	// config.ConfigDir reads HOME (APPDATA on Windows), not XDG_CONFIG_HOME:
+	// config.ConfigDir reads HOME, not XDG_CONFIG_HOME:
 	// without this the save below lands in the real credentials file.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("APPDATA", home)
 	reader := &fakeCookieReader{
 		Cookies: []browserCookie{{
 			Name:    "sess_id",
@@ -74,7 +71,7 @@ func TestLoadOrRefreshBrowserSession_DefaultPath(t *testing.T) {
 	if !ok || session.Value != "val_123" {
 		t.Fatalf("session = %+v, want val_123", session)
 	}
-	if stored, ok, _ := config.LoadSessionFrom(filepath.Join(home, ".config", "agentusage", "credentials.json"), "acct_default"); runtime.GOOS != "windows" && (!ok || stored.Value != "val_123") {
+	if stored, ok, _ := config.LoadSessionFrom(filepath.Join(home, ".config", "agentusage", "credentials.json"), "acct_default"); !ok || stored.Value != "val_123" {
 		t.Fatalf("session was not saved under the test HOME: %+v ok=%v", stored, ok)
 	}
 }
@@ -389,20 +386,6 @@ func (m *mockCookieStore) TraverseCookies(filters ...kooky.Filter) kooky.CookieS
 func (m *mockCookieStore) Close() error {
 	m.closed = true
 	return nil
-}
-
-func TestNormalizeDomain(t *testing.T) {
-	cases := map[string]string{
-		"example.com":   "example.com",
-		".example.com":  "example.com",
-		"  Example.Com": "example.com",
-		"":              "",
-	}
-	for in, want := range cases {
-		if got := normalizeDomain(in); got != want {
-			t.Errorf("normalizeDomain(%q) = %q, want %q", in, got, want)
-		}
-	}
 }
 
 func TestMatches(t *testing.T) {

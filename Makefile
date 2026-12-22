@@ -7,14 +7,6 @@ BUILD_DATE  := $(shell date +%Y-%m-%dT%H:%M:%S%z)
 BIN_DIR     := bin
 CMD_DIR     := .
 
-# Append .exe to built binaries on Windows so they are runnable. GNU Make sets
-# OS=Windows_NT on Windows (incl. Git Bash, where these recipes are run).
-ifeq ($(OS),Windows_NT)
-EXE         := .exe
-else
-EXE         :=
-endif
-
 GO          := go
 GOFLAGS     :=
 LDFLAGS     := -s -w \
@@ -71,9 +63,9 @@ run: ## Run the application locally
 .PHONY: serve
 serve: build ## Rebuild, install, and restart the detached web dashboard (agentusage serve --detach)
 	install -d $(HOME)/.local/bin
-	install -m 755 $(BIN_DIR)/$(APP_NAME)$(EXE) $(HOME)/.local/bin/$(APP_NAME)$(EXE)
-	-@$(HOME)/.local/bin/$(APP_NAME)$(EXE) serve --stop
-	@$(HOME)/.local/bin/$(APP_NAME)$(EXE) serve --detach $(ARGS)
+	install -m 755 $(BIN_DIR)/$(APP_NAME) $(HOME)/.local/bin/$(APP_NAME)
+	-@$(HOME)/.local/bin/$(APP_NAME) serve --stop
+	@$(HOME)/.local/bin/$(APP_NAME) serve --detach $(ARGS)
 
 .PHONY: daemon
 daemon: ## Run the background telemetry daemon in foreground (agentusage daemon run)
@@ -107,23 +99,23 @@ test-scripts: ## Run shell script tests
 
 .PHONY: build
 build: deps ## Build the binary
-	$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)$(EXE) $(CMD_DIR)
-	ln -sf $(APP_NAME)$(EXE) $(BIN_DIR)/agu$(EXE)
+	$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME) $(CMD_DIR)
+	ln -sf $(APP_NAME) $(BIN_DIR)/agu
 
 .PHONY: install
 install: build ## Install binary to ~/.local/bin and set up daemon service
 	install -d $(HOME)/.local/bin
-	install -m 755 $(BIN_DIR)/$(APP_NAME)$(EXE) $(HOME)/.local/bin/$(APP_NAME)$(EXE)
-	ln -sf $(APP_NAME)$(EXE) $(HOME)/.local/bin/agu$(EXE)
-	@$(HOME)/.local/bin/$(APP_NAME)$(EXE) daemon install
+	install -m 755 $(BIN_DIR)/$(APP_NAME) $(HOME)/.local/bin/$(APP_NAME)
+	ln -sf $(APP_NAME) $(HOME)/.local/bin/agu
+	@$(HOME)/.local/bin/$(APP_NAME) daemon install
 	-@systemctl --user try-restart agentusage-serve.service >/dev/null 2>&1 || true
 
 .PHONY: uninstall
 uninstall: ## Uninstall binary from ~/.local/bin and remove daemon service
-	@if [ -x "$(HOME)/.local/bin/$(APP_NAME)$(EXE)" ]; then \
-		"$(HOME)/.local/bin/$(APP_NAME)$(EXE)" daemon uninstall 2>/dev/null || true; \
+	@if [ -x "$(HOME)/.local/bin/$(APP_NAME)" ]; then \
+		"$(HOME)/.local/bin/$(APP_NAME)" daemon uninstall 2>/dev/null || true; \
 	fi
-	rm -f $(HOME)/.local/bin/$(APP_NAME)$(EXE) $(HOME)/.local/bin/agu$(EXE)
+	rm -f $(HOME)/.local/bin/$(APP_NAME) $(HOME)/.local/bin/agu
 
 .PHONY: docker-build
 docker-build: ## Build the unified Docker image

@@ -121,7 +121,7 @@ func TestResolveCursorAccessToken_ReadsAuthJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	token, _ := resolveCursorAccessToken(core.AccountConfig{
+	token := resolveCursorAccessToken(core.AccountConfig{
 		ID:       "cursor",
 		Provider: "cursor",
 		ProviderPaths: map[string]string{

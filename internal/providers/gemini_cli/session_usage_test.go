@@ -64,29 +64,35 @@ func TestFindGeminiSessionFiles_LegacyAndModernLayouts(t *testing.T) {
 	}
 }
 
-func TestReadGeminiChatJSONL_HeaderAndMessageDedup(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "foo.jsonl")
-	lines := `{"sessionId":"sess-jsonl","startTime":"2026-05-19T10:00:00Z","lastUpdated":"2026-05-19T10:05:00Z"}
-{"id":"m1","type":"user","timestamp":"2026-05-19T10:00:01Z"}
-{"id":"m2","type":"model","timestamp":"2026-05-19T10:00:02Z","content":"first"}
-{"id":"m2","type":"model","timestamp":"2026-05-19T10:00:03Z","content":"second"}
+func TestReadGeminiChatJSONL_SkipsHeaders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "foo.jsonl")
+	lines := `{"sessionId":"sess-jsonl","startTime":"2026-05-19T10:00:00Z"}
+{"id":"m1","type":"user"}
+not json
+{"id":"m2","type":"model","content":"second"}
 `
 	if err := os.WriteFile(path, []byte(lines), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	chat, err := readGeminiChatJSONL(path)
+	messages, err := readGeminiChat(path)
 	if err != nil {
-		t.Fatalf("readGeminiChatJSONL: %v", err)
+		t.Fatalf("readGeminiChat: %v", err)
 	}
-	if chat.SessionID != "sess-jsonl" {
-		t.Errorf("SessionID = %q, want sess-jsonl", chat.SessionID)
+	if len(messages) != 2 || string(messages[1].Content) != `"second"` {
+		t.Fatalf("messages = %+v, want the two typed records", messages)
 	}
-	if len(chat.Messages) != 2 {
-		t.Fatalf("Messages = %d, want 2 (duplicate m2 should collapse)", len(chat.Messages))
-	}
-	// The replaced m2 should be the LATER record.
-	if got := string(chat.Messages[1].Content); got != `"second"` {
-		t.Errorf("m2 content = %s, want the later record", got)
+}
+
+func TestIsQuotaLimitMessage(t *testing.T) {
+	for content, want := range map[string]bool{
+		`"Usage limit reached for all Pro models"`:                           true,
+		`[{"text":"hi"},{"text":"Access resets. /stats for usage details"}]`: true,
+		`[{"text":"hi"},{"functionResponse":"usage limit reached"}]`:         false,
+		`"all good"`: false,
+		``:           false,
+	} {
+		if got := isQuotaLimitMessage([]byte(content)); got != want {
+			t.Errorf("isQuotaLimitMessage(%s) = %v, want %v", content, got, want)
+		}
 	}
 }

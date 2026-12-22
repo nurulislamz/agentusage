@@ -1,15 +1,18 @@
 package webserve
 
 import (
+	"bytes"
+	"cmp"
+	"embed"
 	"fmt"
 	"html/template"
 	"math"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -24,11 +27,28 @@ const (
 	cookieProviderOrder = "au_provider_order"
 )
 
-func (s *Server) cookiePath() string {
-	if s.basePath == "" || s.basePath == "/" {
-		return "/"
+//go:embed templates/*.tmpl
+var templateFS embed.FS
+
+var pageTemplates = template.Must(template.New("agentusage").Funcs(template.FuncMap{
+	"pct":       func(v float64) string { return strconv.FormatFloat(math.Max(0, math.Min(100, v)), 'f', 1, 64) },
+	"band":      band,
+	"bandTitle": bandTitle,
+	"pools":     pools,
+	"themeVars": themeVarsCSS,
+}).ParseFS(templateFS, "templates/*.tmpl"))
+
+// render buffers the page first so a template error never leaves a
+// half-written response.
+func render(w http.ResponseWriter, name string, data any) error {
+	var buf bytes.Buffer
+	if err := pageTemplates.ExecuteTemplate(&buf, name, data); err != nil {
+		return err
 	}
-	return strings.TrimRight(s.basePath, "/")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(buf.Bytes())
+	return nil
 }
 
 func (s *Server) setUICookie(w http.ResponseWriter, name, value string) {
@@ -39,7 +59,7 @@ func (s *Server) setUICookie(w http.ResponseWriter, name, value string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     name,
 		Value:    url.QueryEscape(value),
-		Path:     s.cookiePath(),
+		Path:     cmp.Or(s.basePath, "/"),
 		MaxAge:   maxAge,
 		SameSite: http.SameSiteLaxMode,
 		HttpOnly: true,
@@ -48,195 +68,89 @@ func (s *Server) setUICookie(w http.ResponseWriter, name, value string) {
 
 func readUICookie(r *http.Request, name string) string {
 	c, err := r.Cookie(name)
-	if err != nil || c.Value == "" {
+	if err != nil {
 		return ""
 	}
-	if v, err := url.QueryUnescape(c.Value); err == nil {
-		return v
+	v, err := url.QueryUnescape(c.Value)
+	if err != nil {
+		v = c.Value
 	}
-	return c.Value
+	return strings.TrimSpace(v)
 }
 
-// resolveFilter resolves the filter: an explicit q parameter wins (including an
-// empty value that clears the filter), otherwise the stored choice.
-func (s *Server) resolveFilter(r *http.Request) string {
+// pageInput is the per-request UI state (cookies and query parameters).
+type pageInput struct {
+	Filter        string
+	Account       string // selected account key or ID
+	Dir           string // "next" / "prev" keyboard navigation
+	ProviderOrder []string
+	Toast         string
+}
+
+// input reads the UI state. A q parameter wins over the stored filter, even
+// when it is empty (that clears the filter).
+func (s *Server) input(r *http.Request, toast string) pageInput {
+	in := pageInput{
+		Filter:        readUICookie(r, cookieFilter),
+		Account:       readUICookie(r, cookieAccount),
+		ProviderOrder: splitOrder(readUICookie(r, cookieProviderOrder)),
+		Toast:         toast,
+	}
 	if r.URL.Query().Has("q") {
-		return strings.TrimSpace(r.URL.Query().Get("q"))
+		in.Filter = param(r, "q")
 	}
-	return strings.TrimSpace(readUICookie(r, cookieFilter))
+	if len(in.ProviderOrder) == 0 {
+		in.ProviderOrder = s.collector.cfg.Load().Dashboard.ProviderOrder
+	}
+	return in
 }
 
-func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == http.MethodHead {
-		return
-	}
-	active := theme.ActiveTheme()
-	themeSlugValue := themeSlug(active.Name)
-	themeColor := core.FirstNonEmpty(active.Base, "#0C0E16")
-	filter := s.resolveFilter(r)
+func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) error {
+	active, filter := theme.ActiveTheme(), s.input(r, "").Filter
 	if r.URL.Query().Has("q") {
 		s.setUICookie(w, cookieFilter, filter)
 	}
 	if r.URL.Query().Has("account") {
-		s.setUICookie(w, cookieAccount, strings.TrimSpace(r.URL.Query().Get("account")))
+		s.setUICookie(w, cookieAccount, param(r, "account"))
 	}
-	data := shellData{
-		Filter:     filter,
-		ThemeSlug:  themeSlugValue,
-		ThemeColor: themeColor,
-	}
-	if err := executeTemplate(w, "shell", data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
+	return render(w, "shell", map[string]string{
+		"Filter":     filter,
+		"ThemeSlug":  themeSlug(active.Name),
+		"ThemeColor": core.FirstNonEmpty(active.Base, "#0C0E16"),
+	})
 }
 
-func (s *Server) handleAppFragment(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	if !s.checkAuth(w, r) {
-		return
-	}
-	q := r.URL.Query()
-	account := strings.TrimSpace(q.Get("account"))
-	if account == "" {
-		account = readUICookie(r, cookieAccount)
-	}
-	in := pageInput{
-		Filter:        s.resolveFilter(r),
-		Account:       account,
-		Dir:           strings.TrimSpace(q.Get("dir")),
-		ProviderOrder: s.resolveProviderOrder(r),
-		Toast:         strings.TrimSpace(q.Get("toast")),
-	}
-	focus := strings.TrimSpace(q.Get("focus"))
-	if focus == "" {
-		focus = strings.TrimSpace(q.Get("account_id"))
-	}
-	if focus == "" {
-		focus = strings.TrimSpace(q.Get("account"))
-	}
-	s.renderApp(w, r, in, q.Get("refresh") == "1", focus)
-}
-
-func (s *Server) handleThemeAction(w http.ResponseWriter, r *http.Request) {
-	if !s.requireUIAction(w, r) {
-		return
-	}
-	_ = r.ParseForm()
-	theme := strings.TrimSpace(r.PostFormValue("theme"))
-	if theme == "" {
-		theme = strings.TrimSpace(r.FormValue("theme"))
-	}
-	dir := strings.TrimSpace(r.PostFormValue("direction"))
-	if dir == "" {
-		dir = strings.TrimSpace(r.FormValue("direction"))
-	}
-	backward := strings.EqualFold(dir, "backward") || strings.EqualFold(dir, "prev") ||
-		r.FormValue("backward") == "true" || r.FormValue("backward") == "1" ||
-		r.FormValue("prev") == "true" || r.FormValue("prev") == "1"
-	env, err := s.applyTheme(theme, backward)
+func (s *Server) handleAppFragment(w http.ResponseWriter, r *http.Request) error {
+	in := s.input(r, param(r, "toast"))
+	in.Account = cmp.Or(param(r, "account"), in.Account)
+	in.Dir = param(r, "dir")
+	focus := cmp.Or(param(r, "focus"), param(r, "account_id"), param(r, "account"))
+	env, err := s.collector.envelopeRefresh(param(r, "refresh") == "1", focus)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+		env = Envelope{Error: err.Error()}
 	}
-	s.renderAppEnv(w, r, env, "Theme: "+env.ThemeTokens.Name)
+	return s.writeApp(w, env, in)
 }
 
-func (s *Server) handleUsageModeAction(w http.ResponseWriter, r *http.Request) {
-	if !s.requireUIAction(w, r) {
-		return
-	}
-	_ = r.ParseForm()
-	mode := strings.TrimSpace(r.PostFormValue("usage_mode"))
-	if mode == "" {
-		mode = strings.TrimSpace(r.FormValue("usage_mode"))
-	}
-	env, err := s.applyUsageMode(mode)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	s.renderAppEnv(w, r, env, "Showing "+env.UsageMode+" quota")
+func (s *Server) handleProvidersFragment(w http.ResponseWriter, r *http.Request) error {
+	return s.writePanel(w, r, "providers", s.envelopeOrError())
 }
 
-// handleProviderOrderAction stores the drag-reordered provider ids.
-func (s *Server) handleProviderOrderAction(w http.ResponseWriter, r *http.Request) {
-	if !s.requireUIAction(w, r) {
-		return
-	}
-	_ = r.ParseForm()
-	raw := strings.TrimSpace(r.FormValue("order"))
-	ids := make([]string, 0, 8)
-	seen := map[string]bool{}
-	for _, id := range strings.Split(raw, "|") {
-		id = strings.TrimSpace(id)
-		if id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "empty order"})
-		return
-	}
-	s.setUICookie(w, cookieProviderOrder, strings.Join(ids, "|"))
-
-	if !s.collector.demo {
-		_ = config.SaveDashboardProviderOrder(ids)
-	}
-	if s.collector != nil {
-		if s.collector.opts.Config == nil {
-			cfg := config.DefaultConfig()
-			s.collector.opts.Config = &cfg
-		}
-		s.collector.opts.Config.Dashboard.ProviderOrder = ids
-	}
-
-	if r.FormValue("silent") == "1" || r.Header.Get("HX-Target") == "none" {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "order": ids})
-		return
-	}
-
-	s.renderAppEnv(w, r, s.envelopeOrError(), "Provider order saved")
+// writePanel renders the providers/boxes dropdown list.
+func (s *Server) writePanel(w http.ResponseWriter, r *http.Request, name string, env Envelope) error {
+	return render(w, name, map[string]any{"Groups": s.providerPanelGroups(env, s.input(r, "").ProviderOrder)})
 }
 
-// resolveProviderOrder returns the stored provider-id order, if any.
-func (s *Server) resolveProviderOrder(r *http.Request) string {
-	if c := strings.TrimSpace(readUICookie(r, cookieProviderOrder)); c != "" {
-		return c
+// writeApp renders the dashboard and remembers the state it resolved to.
+func (s *Server) writeApp(w http.ResponseWriter, env Envelope, in pageInput) error {
+	model := buildPage(env, in)
+	selected := ""
+	if model.Selected != nil {
+		selected = model.Selected.AccountID
 	}
-	if s != nil && s.collector != nil && s.collector.opts.Config != nil {
-		if len(s.collector.opts.Config.Dashboard.ProviderOrder) > 0 {
-			return strings.Join(s.collector.opts.Config.Dashboard.ProviderOrder, "|")
-		}
-	}
-	if cfg, err := config.Load(); err == nil && len(cfg.Dashboard.ProviderOrder) > 0 {
-		return strings.Join(cfg.Dashboard.ProviderOrder, "|")
-	}
-	return ""
-}
-
-func (s *Server) requireUIAction(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return false
-	}
-	if !s.checkAuth(w, r) {
-		return false
-	}
-	if !isAllowedOrigin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request forbidden"})
-		return false
-	}
-	return true
+	s.setUICookie(w, cookieAccount, selected)
+	s.setUICookie(w, cookieFilter, model.Filter)
+	return render(w, "app", model)
 }
 
 func (s *Server) envelopeOrError() Envelope {
@@ -247,221 +161,125 @@ func (s *Server) envelopeOrError() Envelope {
 	return env
 }
 
-// applyTheme cycles or sets the active theme, persists the choice, and returns
-// a freshly projected envelope. Shared by the JSON and htmx entry points.
-func (s *Server) applyTheme(target string, backward bool) (Envelope, error) {
-	targetTheme := strings.TrimSpace(target)
-	if targetTheme == "" {
-		if backward {
-			targetTheme = theme.CycleThemeBackward()
-		} else {
-			targetTheme = theme.CycleTheme()
-		}
-	} else {
-		if !theme.SetThemeByName(targetTheme) {
-			cleaned := strings.ReplaceAll(targetTheme, "-", " ")
-			if !theme.SetThemeByName(cleaned) {
-				for _, name := range theme.AvailableThemeNames() {
-					slug := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
-					if strings.EqualFold(slug, targetTheme) || strings.EqualFold(name, targetTheme) {
-						theme.SetThemeByName(name)
-						break
-					}
-				}
-			}
-		}
+func (s *Server) handleThemeAction(w http.ResponseWriter, r *http.Request) error {
+	env, err := s.applyTheme(param(r, "theme"), wantsBackward(r))
+	if err != nil {
+		return err
 	}
-	if activeName := theme.ActiveTheme().Name; activeName != "" {
-		targetTheme = activeName
-	}
-	if !s.collector.demo {
-		if err := config.SaveTheme(targetTheme); err != nil {
-			return Envelope{}, err
-		}
-	}
-	s.collector.setTheme(targetTheme)
-	return s.collector.envelope()
+	return s.writeApp(w, env, s.input(r, "Theme: "+env.ThemeTokens.Name))
 }
 
-// applyUsageMode toggles or sets the usage mode, persists it, and returns a
-// freshly projected envelope.
-func (s *Server) applyUsageMode(requested string) (Envelope, error) {
-	mode := normalizeUsageMode(requested)
-	if strings.TrimSpace(requested) == "" {
-		current := s.collector.opts.UsageMode
-		if current == "" && s.collector.opts.Config != nil {
-			current = s.collector.opts.Config.Dashboard.UsageMode
-		}
-		if normalizeUsageMode(current) == config.UsageModeUsed {
-			mode = config.UsageModeRemaining
-		} else {
-			mode = config.UsageModeUsed
-		}
+func (s *Server) handleUsageModeAction(w http.ResponseWriter, r *http.Request) error {
+	env, err := s.applyUsageMode(param(r, "usage_mode"))
+	if err != nil {
+		return err
 	}
-	if !s.collector.demo {
-		if err := config.SaveDashboardUsageMode(mode); err != nil {
-			return Envelope{}, err
-		}
-	}
-	s.collector.setUsageMode(mode)
-	return s.collector.envelope()
+	return s.writeApp(w, env, s.input(r, "Showing "+env.UsageMode+" quota"))
 }
 
-// handleProvidersFragment renders the providers/boxes dropdown list.
-func (s *Server) handleProvidersFragment(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
+// handleProviderOrderAction stores the drag-reordered provider ids.
+func (s *Server) handleProviderOrderAction(w http.ResponseWriter, r *http.Request) error {
+	ids := splitOrder(param(r, "order"))
+	if len(ids) == 0 {
+		return badRequest("empty order")
 	}
-	if !s.checkAuth(w, r) {
-		return
+	s.setUICookie(w, cookieProviderOrder, strings.Join(ids, "|"))
+	if err := s.persist(
+		func() error { return config.SaveDashboardProviderOrder(ids) },
+		func(cfg *config.Config) { cfg.Dashboard.ProviderOrder = ids },
+	); err != nil {
+		return err
 	}
-	env := s.envelopeOrError()
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	data := providerPanelData{Groups: s.providerPanelGroups(env, s.resolveProviderOrder(r))}
-	if err := executeTemplate(w, "providers", data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if param(r, "silent") == "1" {
+		return writeJSON(w, map[string]any{"status": "ok", "order": ids})
 	}
+	in := s.input(r, "Provider order saved")
+	in.ProviderOrder = ids
+	return s.writeApp(w, s.envelopeOrError(), in)
 }
 
 // handleProviderAction hides, shows, or removes one account and re-renders the
 // dashboard plus an out-of-band refresh of the open dropdown.
-func (s *Server) handleProviderAction(w http.ResponseWriter, r *http.Request) {
-	if !s.requireUIAction(w, r) {
-		return
+func (s *Server) handleProviderAction(w http.ResponseWriter, r *http.Request) error {
+	op, id := strings.ToLower(param(r, "op")), param(r, "account_id")
+	if id == "" {
+		return badRequest("account_id is required")
 	}
-	_ = r.ParseForm()
-	op := strings.ToLower(strings.TrimSpace(r.PostFormValue("op")))
-	if op == "" {
-		op = strings.ToLower(strings.TrimSpace(r.FormValue("op")))
-	}
-	accountID := strings.TrimSpace(r.PostFormValue("account_id"))
-	if accountID == "" {
-		accountID = strings.TrimSpace(r.FormValue("account_id"))
-	}
-	if accountID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account_id is required"})
-		return
-	}
-
 	var err error
-	toast := ""
+	var toast string
 	switch op {
 	case "hide":
-		err = s.setAccountVisibility(accountID, false)
-		toast = "Hidden: " + accountID
+		toast, err = "Hidden: "+id, s.setAccountVisibility(id, false)
 	case "show":
-		err = s.setAccountVisibility(accountID, true)
-		toast = "Visible: " + accountID
+		toast, err = "Visible: "+id, s.setAccountVisibility(id, true)
 	case "delete", "remove":
-		err = s.deleteAccount(accountID)
-		toast = "Removed: " + accountID
+		toast, err = "Removed: "+id, s.deleteAccount(id)
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown op " + op})
-		return
+		return badRequest("unknown op " + op)
 	}
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+		return err
 	}
 
+	has := func(env Envelope) bool {
+		return slices.ContainsFunc(env.Snapshots, func(snap core.UsageSnapshot) bool { return snap.AccountID == id })
+	}
 	env := s.envelopeOrError()
-	if op == "show" && !hasSnapshot(env, accountID) {
+	if op == "show" && !has(env) {
 		// Hidden accounts aren't collected, so fetch this one now instead of
 		// leaving it missing until the next poll.
-		if fresh, err := s.collector.envelopeRefresh(true, accountID); err == nil {
+		if fresh, err := s.collector.envelopeRefresh(true, id); err == nil {
 			env = fresh
 		}
-		if !hasSnapshot(env, accountID) {
+		if !has(env) {
 			toast += " — waiting for its first update"
 		}
 	}
-	in := pageInput{
-		Filter:        s.resolveFilter(r),
-		Account:       readUICookie(r, cookieAccount),
-		ProviderOrder: s.resolveProviderOrder(r),
-		Toast:         toast,
+	if err := s.writeApp(w, env, s.input(r, toast)); err != nil {
+		return err
 	}
-	model := s.appModel(env, in)
-	s.setAppCookies(w, model)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if err := executeTemplate(w, "app", model); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	data := providerPanelData{Groups: s.providerPanelGroups(env, s.resolveProviderOrder(r))}
-	if err := executeTemplate(w, "providers-oob", data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
+	return s.writePanel(w, r, "providers-oob", env)
 }
 
-func hasSnapshot(env Envelope, accountID string) bool {
-	for _, snap := range env.Snapshots {
-		if snap.AccountID == accountID {
-			return true
+// applyTheme sets the named theme (or cycles when target is empty), saves the
+// choice, and returns the re-rendered envelope.
+func (s *Server) applyTheme(target string, backward bool) (Envelope, error) {
+	switch target = strings.TrimSpace(target); {
+	case target != "":
+		for _, name := range theme.AvailableThemeNames() {
+			if themeSlug(name) == themeSlug(target) {
+				theme.SetThemeByName(name)
+			}
 		}
+	case backward:
+		theme.CycleThemeBackward()
+	default:
+		theme.CycleTheme()
 	}
-	return false
+	name := theme.ActiveTheme().Name
+	if err := s.persist(
+		func() error { return config.SaveTheme(name) },
+		func(cfg *config.Config) { cfg.Theme = name },
+	); err != nil {
+		return Envelope{}, err
+	}
+	return s.collector.envelope()
 }
 
-func (s *Server) renderApp(w http.ResponseWriter, r *http.Request, in pageInput, refresh bool, focus string) {
-	env, err := s.collector.envelopeRefresh(refresh, focus)
-	if err != nil {
-		env = Envelope{Error: err.Error()}
+// applyUsageMode sets the usage mode (or toggles it when requested is empty),
+// saves it, and returns the re-rendered envelope.
+func (s *Server) applyUsageMode(requested string) (Envelope, error) {
+	mode := normalizeUsageMode(requested)
+	if strings.TrimSpace(requested) == "" && s.collector.cfg.Load().Dashboard.UsageMode != config.UsageModeUsed {
+		mode = config.UsageModeUsed
 	}
-	s.writeApp(w, env, in)
-}
-
-func (s *Server) renderAppEnv(w http.ResponseWriter, r *http.Request, env Envelope, toast string) {
-	in := pageInput{
-		Filter:        s.resolveFilter(r),
-		Account:       readUICookie(r, cookieAccount),
-		ProviderOrder: s.resolveProviderOrder(r),
-		Toast:         toast,
+	if err := s.persist(
+		func() error { return config.SaveDashboardUsageMode(mode) },
+		func(cfg *config.Config) { cfg.Dashboard.UsageMode = mode },
+	); err != nil {
+		return Envelope{}, err
 	}
-	s.writeApp(w, env, in)
-}
-
-func (s *Server) writeApp(w http.ResponseWriter, env Envelope, in pageInput) {
-	model := s.appModel(env, in)
-	s.setAppCookies(w, model)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if err := executeTemplate(w, "app", model); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
-}
-
-// appModel builds the dashboard page model for one request.
-func (s *Server) appModel(env Envelope, in pageInput) pageModel {
-	in.Auth = s.AuthEnabled()
-	if in.Now.IsZero() {
-		in.Now = time.Now()
-	}
-	return buildPage(env, in)
-}
-
-// setAppCookies persists the dashboard UI state the request resolved to.
-func (s *Server) setAppCookies(w http.ResponseWriter, model pageModel) {
-	selected := ""
-	if model.Selected != nil {
-		selected = model.Selected.AccountID
-	}
-	s.setUICookie(w, cookieAccount, selected)
-	s.setUICookie(w, cookieFilter, model.Filter)
-}
-
-// pageInput is the per-request UI state (cookies and query parameters).
-type pageInput struct {
-	Filter        string
-	Account       string // selected account key or ID
-	Dir           string // "next" / "prev" keyboard navigation
-	ProviderOrder string // pipe-separated provider IDs
-	Toast         string
-	Auth          bool
-	Now           time.Time
+	return s.collector.envelope()
 }
 
 // pageModel is everything the "app" template renders.
@@ -469,16 +287,13 @@ type pageModel struct {
 	Env            Envelope
 	Groups         []rosterGroup
 	Selected       *view.Account
-	Count          int
 	Filter         string
 	Filtered       bool
 	HasData        bool
-	UsedMode       bool
 	UsageModeLabel string
 	RefreshSeconds int
 	FleetNote      string
 	StatusText     string
-	StatusToast    bool
 	EmptyTitle     string
 	EmptyHint      string
 	EmptyError     string
@@ -498,56 +313,48 @@ type rosterItem struct {
 }
 
 func buildPage(env Envelope, in pageInput) pageModel {
+	accounts := view.OrderByProvider(filterAccounts(env.Views, in.Filter), in.ProviderOrder)
 	m := pageModel{
 		Env:            env,
-		Filter:         strings.TrimSpace(in.Filter),
-		UsedMode:       env.UsageMode == config.UsageModeUsed,
-		RefreshSeconds: env.RefreshIntervalSeconds,
+		Filter:         in.Filter,
+		Filtered:       in.Filter != "",
+		HasData:        len(accounts) > 0,
+		UsageModeLabel: normalizeUsageMode(env.UsageMode),
+		RefreshSeconds: cmp.Or(env.RefreshIntervalSeconds, 30),
 		StatusText:     in.Toast,
-		StatusToast:    in.Toast != "",
+		EmptyTitle:     "No usage data yet",
+		EmptyHint:      "Start the agentUsage daemon (agentusage daemon install) or configure provider credentials.",
+		EmptyError:     env.Error,
 	}
-	if m.RefreshSeconds <= 0 {
-		m.RefreshSeconds = 30
-	}
-	m.UsageModeLabel = "remaining"
-	if m.UsedMode {
-		m.UsageModeLabel = "used"
-	}
-	accounts := filterAccounts(env.Views, m.Filter)
-	m.Filtered = m.Filter != ""
-	m.Count = len(accounts)
-	m.HasData = len(accounts) > 0
-	accounts = view.OrderByProvider(accounts, strings.Split(in.ProviderOrder, "|"))
-
-	sel := selectIndex(accounts, in.Account, in.Dir)
-	if sel >= 0 {
-		a := accounts[sel]
-		m.Selected = &a
-	}
+	sel, limited := selectIndex(accounts, in.Account, in.Dir), 0
 	for i, a := range accounts {
-		item := rosterItem{Account: a, Active: i == sel}
+		if i == sel {
+			m.Selected = &a
+		}
 		if n := len(m.Groups); n == 0 || m.Groups[n-1].ProviderID != a.ProviderID {
-			m.Groups = append(m.Groups, rosterGroup{ProviderID: a.ProviderID, ProviderName: a.ProviderName})
+			m.Groups = append(m.Groups, rosterGroup{ProviderID: a.ProviderID, ProviderName: a.ProviderName, Rollup: view.ToneOK, RollupLabel: "ALL OK"})
 		}
 		g := &m.Groups[len(m.Groups)-1]
-		g.Items = append(g.Items, item)
+		g.Items = append(g.Items, rosterItem{Account: a, Active: i == sel})
+		switch {
+		case a.Tone == view.ToneCrit:
+			limited++
+			g.Rollup, g.RollupLabel = view.ToneCrit, "ATTENTION"
+		case a.Tone == view.ToneWarn && g.Rollup == view.ToneOK:
+			g.Rollup, g.RollupLabel = view.ToneWarn, "WARNING"
+		}
 	}
-
-	for i := range m.Groups {
-		m.Groups[i].Rollup, m.Groups[i].RollupLabel = rollup(m.Groups[i].Items)
+	if m.HasData {
+		m.FleetNote = fmt.Sprintf("%d accounts", len(accounts))
 	}
-	m.FleetNote = fleetNote(accounts)
-	m.EmptyTitle = "No usage data yet"
-	m.EmptyHint = "Start the agentUsage daemon (agentusage daemon install) or configure provider credentials."
-	m.EmptyError = env.Error
+	if limited > 0 {
+		m.FleetNote += fmt.Sprintf(" · %d need attention", limited)
+	}
 	return m
 }
 
 func filterAccounts(all []view.Account, filter string) []view.Account {
-	q := strings.ToLower(strings.TrimSpace(filter))
-	if q == "" {
-		return all
-	}
+	q := strings.ToLower(filter)
 	var out []view.Account
 	for _, a := range all {
 		hay := strings.ToLower(a.AccountID + " " + a.ProviderID + " " + a.ProviderName + " " + a.Badge)
@@ -559,67 +366,20 @@ func filterAccounts(all []view.Account, filter string) []view.Account {
 }
 
 func selectIndex(accounts []view.Account, account, dir string) int {
-	if len(accounts) == 0 {
+	n := len(accounts)
+	if n == 0 {
 		return -1
 	}
-	idx := 0
-	account = strings.TrimSpace(account)
-	for i, a := range accounts {
-		if account != "" && (a.Key == account || a.AccountID == account) {
-			idx = i
-			break
-		}
-	}
+	idx := max(0, slices.IndexFunc(accounts, func(a view.Account) bool {
+		return account != "" && (a.Key == account || a.AccountID == account)
+	}))
 	switch dir {
 	case "next":
-		idx = (idx + 1) % len(accounts)
+		idx++
 	case "prev":
-		idx = (idx - 1 + len(accounts)) % len(accounts)
+		idx += n - 1
 	}
-	return idx
-}
-
-func rollup(items []rosterItem) (view.Tone, string) {
-	worst := view.ToneOK
-	for _, it := range items {
-		switch it.Tone {
-		case view.ToneCrit:
-			return view.ToneCrit, "ATTENTION"
-		case view.ToneWarn:
-			worst = view.ToneWarn
-		}
-	}
-	if worst == view.ToneWarn {
-		return worst, "WARNING"
-	}
-	return view.ToneOK, "ALL OK"
-}
-
-func fleetNote(accounts []view.Account) string {
-	if len(accounts) == 0 {
-		return ""
-	}
-	limited := 0
-	for _, a := range accounts {
-		if a.Tone == view.ToneCrit {
-			limited++
-		}
-	}
-	note := fmt.Sprintf("%d accounts", len(accounts))
-	if limited > 0 {
-		note += fmt.Sprintf(" · %d need attention", limited)
-	}
-	return note
-}
-
-// --- template helpers -------------------------------------------------------
-
-var templateFuncs = template.FuncMap{
-	"pct":       func(v float64) string { return strconv.FormatFloat(math.Max(0, math.Min(100, v)), 'f', 1, 64) },
-	"band":      band,
-	"bandTitle": bandTitle,
-	"pools":     pools,
-	"themeVars": themeVarsCSS,
+	return idx % n
 }
 
 // band is the short time-band pill for a gauge: "5h", "7d", "30d", or "Quota".
@@ -678,7 +438,7 @@ func pools(gauges []view.Gauge) []gaugePool {
 }
 
 // themeVarsCSS maps the active palette onto the stylesheet's CSS variables.
-func themeVarsCSS(t ThemeTokens) template.CSS {
+func themeVarsCSS(t theme.Theme) template.CSS {
 	if strings.TrimSpace(t.Base) == "" {
 		return ""
 	}
@@ -703,18 +463,15 @@ func themeVarsCSS(t ThemeTokens) template.CSS {
 	return template.CSS(b.String())
 }
 
-var hexColorRe = regexp.MustCompile(`^#?([0-9a-fA-F]{6})$`)
-
+// isLightColor reports whether a #rrggbb colour is bright.
 func isLightColor(hex string) bool {
-	m := hexColorRe.FindStringSubmatch(strings.TrimSpace(hex))
-	if m == nil {
-		return false
-	}
-	v, _ := strconv.ParseUint(m[1], 16, 32)
+	v, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimSpace(hex), "#"), 16, 24)
 	r, g, b := float64(v>>16&0xff), float64(v>>8&0xff), float64(v&0xff)
-	return 0.2126*r+0.7152*g+0.0722*b > 140
+	return err == nil && 0.2126*r+0.7152*g+0.0722*b > 140
 }
 
+var nonSlugRe = regexp.MustCompile(`[^a-z0-9]+`)
+
 func themeSlug(name string) string {
-	return strings.Trim(regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(strings.ToLower(name), "-"), "-")
+	return strings.Trim(nonSlugRe.ReplaceAllString(strings.ToLower(name), "-"), "-")
 }

@@ -2,8 +2,6 @@ package webserve
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -11,52 +9,31 @@ import (
 )
 
 func TestClaudeAuthStartReturnsAuthorizeURL(t *testing.T) {
-	s := &Server{}
-	req := httptest.NewRequest(http.MethodPost, "/actions/auth/claude/start", nil)
-	w := httptest.NewRecorder()
-	s.handleClaudeAuthStart(w, req)
+	s := testServer(t, Options{Demo: true})
+	w := postForm(t, s, "/actions/auth/claude/start", "")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "https://claude.ai/oauth/authorize") {
 		t.Fatalf("got %d %s", w.Code, w.Body.String())
 	}
-	if s.claudeLogin.take() == nil {
+	if s.claudeLogin == nil {
 		t.Fatal("expected pending login after start")
 	}
 }
 
-func TestClaudeAuthCompleteRejectsMissingOrUnstarted(t *testing.T) {
-	s := &Server{}
-	post := func(code string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/actions/auth/claude/complete", strings.NewReader(url.Values{"code": {code}}.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		w := httptest.NewRecorder()
-		s.handleClaudeAuthComplete(w, req)
-		return w
+func TestAuthActionsReject(t *testing.T) {
+	s := testServer(t, Options{Demo: true})
+	for _, tc := range []struct{ name, path, body, want string }{
+		{"empty code", "claude/complete", "code=", "paste the code"},
+		{"no pending login", "claude/complete", "code=abc%23def", "expired"},
+		{"key for unknown account", "key", "account_id=nope&key=k", "does not take an API key"},
+		{"cursor login for unknown account", "cursor/start", "account_id=nope", "not a Cursor account"},
+	} {
+		w := postForm(t, s, "/actions/auth/"+tc.path, tc.body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), tc.want) {
+			t.Errorf("%s: got %d %s", tc.name, w.Code, w.Body.String())
+		}
 	}
-	if w := post(""); w.Code != http.StatusBadRequest {
-		t.Fatalf("empty code: %d", w.Code)
-	}
-	if w := post("abc#def"); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "expired") {
-		t.Fatalf("no pending login: %d %s", w.Code, w.Body.String())
-	}
-}
-
-func TestClaudeAuthRejectsGet(t *testing.T) {
-	s := &Server{}
-	w := httptest.NewRecorder()
-	s.handleClaudeAuthStart(w, httptest.NewRequest(http.MethodGet, "/actions/auth/claude/start", nil))
-	if w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("got %d", w.Code)
-	}
-}
-
-func TestAuthKeyRejectsUnknownAccount(t *testing.T) {
-	s := &Server{collector: newCollector(Options{Demo: true})}
-	req := httptest.NewRequest(http.MethodPost, "/actions/auth/key", strings.NewReader(url.Values{"account_id": {"nope"}, "key": {"k"}}.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	s.handleAuthKey(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("got %d %s", w.Code, w.Body.String())
+	if w := getHTML(t, s, "/actions/auth/claude/start"); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET start: got %d", w.Code)
 	}
 }
 
@@ -83,17 +60,6 @@ func TestClaudeSignInNote(t *testing.T) {
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: note = %q, want %q", tc.name, got, tc.want)
 		}
-	}
-}
-
-func TestCursorAuthStartRejectsNonCursorAccount(t *testing.T) {
-	s := &Server{collector: newCollector(Options{Demo: true})}
-	req := httptest.NewRequest(http.MethodPost, "/actions/auth/cursor/start", strings.NewReader(url.Values{"account_id": {"nope"}}.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	s.handleCursorAuthStart(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("got %d %s", w.Code, w.Body.String())
 	}
 }
 

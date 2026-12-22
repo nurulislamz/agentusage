@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,8 +10,10 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -84,76 +87,243 @@ func ResolveBaseURL(acct core.AccountConfig, defaultURL string) string {
 
 const maxResponseBytes = 8 << 20
 
-// FetchJSON performs an authenticated GET request and decodes the JSON response
-// body into out. Returns the HTTP status code and response headers on success.
-// For non-200 responses, returns an error with the status code.
-// If client is nil a default client with a 30-second timeout is used.
-func FetchJSON(ctx context.Context, url, apiKey string, out any, client *http.Client) (int, http.Header, error) {
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, nil, fmt.Errorf("creating request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, nil, fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, resp.Header, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return resp.StatusCode, resp.Header, fmt.Errorf("reading body: %w", err)
-	}
-
-	if out != nil && len(body) > 0 {
-		if err := json.Unmarshal(body, out); err != nil {
-			return resp.StatusCode, resp.Header, fmt.Errorf("parsing response: %w", err)
-		}
-	}
-
-	return resp.StatusCode, resp.Header, nil
+// HTTPError is a non-200 response.
+type HTTPError struct {
+	StatusCode int
+	Header     http.Header
+	Body       string
 }
 
-// ProbeRateLimits performs a GET request to the given URL with Bearer auth,
-// copies redacted headers to snap.Raw, applies standard status code handling
-// (401/403 → StatusAuth, 429 → StatusLimited), and parses standard RPM/TPM
-// rate-limit headers. If client is nil a default client with a 30-second
-// timeout is used.
-func ProbeRateLimits(ctx context.Context, url, apiKey string, snap *core.UsageSnapshot, client *http.Client) error {
+func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d", e.StatusCode) }
+
+// Unauthorized reports a 401 or 403.
+func (e *HTTPError) Unauthorized() bool {
+	return e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden
+}
+
+// Request sends one HTTP request and decodes a 200 JSON response into out
+// (skipped when out is nil; a *[]byte receives the raw body). url.Values bodies are sent as a form and other
+// non-nil bodies as JSON; a non-empty token becomes the Bearer header. A
+// non-200 response is an *HTTPError. A nil client gets a 30-second timeout.
+// The response headers are returned whenever a response arrived.
+func Request(ctx context.Context, client *http.Client, method, url, token string, headers map[string]string, body, out any) (http.Header, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
+	var payload io.Reader
+	contentType := ""
+	switch b := body.(type) {
+	case nil:
+	case neturl.Values:
+		payload, contentType = strings.NewReader(b.Encode()), "application/x-www-form-urlencoded"
+	default:
+		data, err := json.Marshal(b)
+		if err != nil {
+			return nil, fmt.Errorf("encoding request: %w", err)
+		}
+		payload, contentType = bytes.NewReader(data), "application/json"
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
+	req, err := http.NewRequestWithContext(ctx, method, url, payload)
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
+		return nil, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
-
-	for k, v := range RedactHeaders(resp.Header) {
-		snap.Raw[k] = v
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if resp.StatusCode != http.StatusOK {
+		return resp.Header, &HTTPError{StatusCode: resp.StatusCode, Header: resp.Header, Body: string(data)}
 	}
+	if err != nil {
+		return resp.Header, fmt.Errorf("reading body: %w", err)
+	}
+	if raw, ok := out.(*[]byte); ok {
+		*raw = data
+	} else if out != nil && len(data) > 0 {
+		if err := json.Unmarshal(data, out); err != nil {
+			return resp.Header, fmt.Errorf("parsing response: %w", err)
+		}
+	}
+	return resp.Header, nil
+}
 
+// FetchJSON is an authenticated GET that also reports the HTTP status code
+// (0 when no response arrived).
+func FetchJSON(ctx context.Context, url, apiKey string, out any, client *http.Client) (int, http.Header, error) {
+	header, err := Request(ctx, client, http.MethodGet, url, apiKey, nil, nil, out)
+	var httpErr *HTTPError
+	switch {
+	case errors.As(err, &httpErr):
+		return httpErr.StatusCode, header, err
+	case header == nil:
+		return 0, nil, err
+	}
+	return http.StatusOK, header, err
+}
+
+// ProbeRateLimits GETs url, copies redacted headers to snap.Raw, maps 401/403
+// and 429 onto the status, and parses the standard RPM/TPM headers.
+func ProbeRateLimits(ctx context.Context, url, apiKey string, snap *core.UsageSnapshot, client *http.Client) error {
+	status, header, err := FetchJSON(ctx, url, apiKey, nil, client)
+	if status == 0 {
+		return err
+	}
+	maps.Copy(snap.Raw, RedactHeaders(header))
+	resp := &http.Response{StatusCode: status, Header: header}
 	ApplyStatusFromResponse(resp, snap)
-	if snap.Status == core.StatusAuth {
-		return nil
+	if snap.Status != core.StatusAuth {
+		ApplyStandardRateLimits(resp, snap)
 	}
-
-	ApplyStandardRateLimits(resp, snap)
 	return nil
+}
+
+// NearLimitFraction is the remaining share below which a quota is near its limit.
+const NearLimitFraction = 0.15
+
+// FractionStatus maps a remaining share (0-1) onto a status.
+func FractionStatus(remaining float64) core.Status {
+	switch {
+	case remaining <= 0:
+		return core.StatusLimited
+	case remaining < NearLimitFraction:
+		return core.StatusNearLimit
+	}
+	return core.StatusOK
+}
+
+// Percent is a 0-100 "%" gauge with the given percentage remaining.
+func Percent(remaining float64, window string) core.Metric {
+	used, limit := 100-remaining, 100.0
+	return core.Metric{Limit: &limit, Used: &used, Remaining: &remaining, Unit: "%", Window: window}
+}
+
+// Used is a metric that only counts up.
+func Used(v float64, unit, window string) core.Metric {
+	return core.Metric{Used: &v, Unit: unit, Window: window}
+}
+
+// Gauge is a used amount against a limit.
+func Gauge(used, limit float64, unit, window string) core.Metric {
+	return core.Metric{Used: &used, Limit: &limit, Unit: unit, Window: window}
+}
+
+// SetReset records a reset under key and key+"_reset", unless it is zero.
+func SetReset(snap *core.UsageSnapshot, key string, at time.Time) {
+	if !at.IsZero() {
+		snap.Resets[key], snap.Resets[key+"_reset"] = at, at
+	}
+}
+
+// Quota is one named quota bucket of a CLI status-line document.
+type Quota struct {
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	ResetTime         string   `json:"reset_time,omitempty"`
+	ResetInSeconds    *int64   `json:"reset_in_seconds,omitempty"`
+	Disabled          bool     `json:"disabled,omitempty"`
+}
+
+// UnmarshalJSON accepts the documented object form and a bare fraction.
+func (q *Quota) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) > 0 && data[0] != '{' {
+		return json.Unmarshal(data, &q.RemainingFraction)
+	}
+	type plain Quota
+	return json.Unmarshal(data, (*plain)(q))
+}
+
+// ResetAt is the bucket's next reset, or zero when unknown.
+func (q Quota) ResetAt(receivedAt time.Time) time.Time {
+	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(q.ResetTime)); err == nil {
+		return t.UTC()
+	}
+	if q.ResetInSeconds != nil && *q.ResetInSeconds > 0 {
+		return receivedAt.Add(time.Duration(*q.ResetInSeconds) * time.Second)
+	}
+	return time.Time{}
+}
+
+// WorstQuota is the lowest remaining share among enabled buckets whose name
+// contains one of the keywords (any bucket when none are given).
+func WorstQuota(quotas map[string]Quota, keywords ...string) (worst float64, found bool) {
+	worst = 1
+	for name, q := range quotas {
+		if q.RemainingFraction == nil || q.Disabled || (len(keywords) > 0 && !ContainsAny(SanitizeMetricName(name), keywords...)) {
+			continue
+		}
+		worst, found = min(worst, max(*q.RemainingFraction, 0)), true
+	}
+	return worst, found
+}
+
+// ApplyQuota records a bucket as quota_<name> with its reset and returns the
+// share remaining. A reset already in the past means the window has rolled
+// over: the quota is full again and the reset moves to the next boundary.
+func ApplyQuota(snap *core.UsageSnapshot, name string, q Quota, receivedAt, now time.Time) (key string, remaining float64, ok bool) {
+	if q.RemainingFraction == nil {
+		return "", 0, false
+	}
+	remaining = min(max(*q.RemainingFraction, 0), 1)
+	clean := SanitizeMetricName(name)
+	window, period := "quota", time.Duration(0)
+	if strings.Contains(clean, "5h") {
+		window, period = "5h", 5*time.Hour
+	} else if ContainsAny(clean, "weekly", "7d") {
+		window, period = "7d", 7*24*time.Hour
+	}
+	reset := q.ResetAt(receivedAt)
+	if !reset.IsZero() && period > 0 && reset.Before(now) {
+		for reset.Before(now) {
+			reset = reset.Add(period)
+		}
+		remaining = 1
+	}
+	key = "quota_" + clean
+	snap.Metrics[key] = Percent(remaining*100, window)
+	SetReset(snap, key, reset)
+	return key, remaining, true
+}
+
+// ContainsAny reports whether s contains any of the substrings.
+func ContainsAny(s string, subs ...string) bool {
+	return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })
+}
+
+// ConfigDir is the account's config_dir hint, or ~/<name>.
+func ConfigDir(acct core.AccountConfig, name string) string {
+	if dir := acct.Hint("config_dir", ""); dir != "" {
+		return dir
+	}
+	if home, _ := os.UserHomeDir(); home != "" {
+		return filepath.Join(home, name)
+	}
+	return ""
+}
+
+// ReadJSON decodes a JSON file into out and reports whether that worked.
+func ReadJSON(path string, out any) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && json.Unmarshal(data, out) == nil
+}
+
+// SetNonEmpty stores each non-empty value in m.
+func SetNonEmpty(m map[string]string, values map[string]string) {
+	for k, v := range values {
+		if v != "" {
+			m[k] = v
+		}
+	}
 }
 
 // AnyPathModifiedAfter returns true if any of the given paths, or any file
@@ -327,4 +497,11 @@ func Truncate(s string, maxLen int) string {
 		return "…"
 	}
 	return string(runes[:maxLen-1]) + "…"
+}
+
+// UsedPercent is a "percent" gauge that carries used and remaining but no
+// limit, floored at 0 remaining.
+func UsedPercent(used float64, window string) core.Metric {
+	remaining := max(100-used, 0)
+	return core.Metric{Used: &used, Remaining: &remaining, Unit: "percent", Window: window}
 }

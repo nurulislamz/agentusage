@@ -1,14 +1,17 @@
 package claude_code
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,10 +23,10 @@ import (
 
 type Provider struct {
 	shared.Base
-	mu                  sync.Mutex
-	usageAPICache       *usageResponse // last successful Usage API response
-	usageAPICachedAt    time.Time      // when usageAPICache was fetched
-	lastUsageAuthSource string         // name of the usageAuthSource that last succeeded; empty until a first success
+	mu         sync.Mutex     // held for the whole of readUsageAPI
+	lastUsage  *usageResponse // last successful Usage API response
+	lastAt     time.Time      // when lastUsage was fetched
+	lastSource string         // the usageAuthSource it came from; cleared when that source fails
 }
 
 func New() *Provider {
@@ -60,15 +63,21 @@ func New() *Provider {
 }
 
 type accountConfig struct {
-	HasAvailableSubscription bool                       `json:"hasAvailableSubscription"`
-	OAuthAccount             *oauthAcct                 `json:"oauthAccount"`
-	S1MAccessCache           map[string]s1mAccess       `json:"s1mAccessCache"`
-	ClaudeCodeFirstTokenDate string                     `json:"claudeCodeFirstTokenDate"`
-	PenguinModeOrgEnabled    bool                       `json:"penguinModeOrgEnabled"`
-	ClientDataCache          *clientDataCache           `json:"clientDataCache"`
-	SkillUsage               map[string]skillUsageEntry `json:"skillUsage"`
-	NumStartups              int                        `json:"numStartups"`
-	InstallMethod            string                     `json:"installMethod"`
+	HasAvailableSubscription bool       `json:"hasAvailableSubscription"`
+	OAuthAccount             *oauthAcct `json:"oauthAccount"`
+	S1MAccessCache           map[string]struct {
+		HasAccess bool `json:"hasAccess"`
+	} `json:"s1mAccessCache"`
+	ClaudeCodeFirstTokenDate string `json:"claudeCodeFirstTokenDate"`
+	PenguinModeOrgEnabled    bool   `json:"penguinModeOrgEnabled"`
+	ClientDataCache          struct {
+		Timestamp int64 `json:"timestamp"`
+	} `json:"clientDataCache"`
+	SkillUsage map[string]struct {
+		UsageCount int `json:"usageCount"`
+	} `json:"skillUsage"`
+	NumStartups   int    `json:"numStartups"`
+	InstallMethod string `json:"installMethod"`
 }
 
 type oauthAcct struct {
@@ -82,34 +91,21 @@ type oauthAcct struct {
 	OrganizationType      string `json:"organizationType"`
 }
 
-type s1mAccess struct {
-	HasAccess bool `json:"hasAccess"`
-}
-
-type clientDataCache struct {
-	Timestamp int64 `json:"timestamp"`
-}
-
-type skillUsageEntry struct {
-	UsageCount int `json:"usageCount"`
-}
-
 // usageAPIMaxStaleness bounds how old the live quota may get between polls.
 const usageAPIMaxStaleness = 60 * time.Second
+
+// localPaths returns ~/.claude.json and ~/.claude/.credentials.json, or their
+// equivalents beside the account's claude_dir.
+func localPaths(acct core.AccountConfig) (account, creds string) {
+	home, _ := os.UserHomeDir()
+	claudeDir := acct.Hint("claude_dir", filepath.Join(home, ".claude"))
+	return acct.Path("account_config", filepath.Join(filepath.Dir(claudeDir), ".claude.json")), filepath.Join(claudeDir, ".credentials.json")
+}
 
 // HasChanged reports whether the local account/credential files have been
 // modified since the given time, or the live quota is due for a refresh.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
-	home, _ := os.UserHomeDir()
-	claudeDir := filepath.Join(home, ".claude")
-	if override := acct.Hint("claude_dir", ""); override != "" {
-		claudeDir = override
-		home = filepath.Dir(claudeDir)
-	}
-
-	accountPath := acct.Path("account_config", filepath.Join(home, ".claude.json"))
-	credsPath := filepath.Join(claudeDir, ".credentials.json")
-
+	accountPath, credsPath := localPaths(acct)
 	// The 5h/7d quota is remote and moves whenever Claude is used anywhere
 	// (other machines, claude.ai), so cap how long local-file change
 	// detection may hold back a refresh once an account is configured.
@@ -118,423 +114,190 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 			return true, nil
 		}
 	}
-
-	return shared.AnyPathModifiedAfter([]string{
-		accountPath,
-		credsPath,
-	}, since), nil
+	return shared.AnyPathModifiedAfter([]string{accountPath, credsPath}, since), nil
 }
 
 func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
-	if strings.TrimSpace(acct.Provider) == "" {
-		acct.Provider = p.ID()
-	}
-	snap := core.UsageSnapshot{
-		ProviderID: p.ID(),
-		AccountID:  acct.ID,
-		Timestamp:  time.Now(),
-		Status:     core.StatusOK,
-		Metrics:    make(map[string]core.Metric),
-		Raw:        make(map[string]string),
-		Resets:     make(map[string]time.Time),
-	}
-
-	home, _ := os.UserHomeDir()
-	if override := acct.Hint("claude_dir", ""); override != "" {
-		home = filepath.Dir(override) // derive "home" from the override
-	}
-
-	accountPath := acct.Path("account_config", "")
-	if accountPath == "" {
-		accountPath = filepath.Join(home, ".claude.json")
-	}
-
-	var hasData bool
-
-	if err := p.readAccount(accountPath, &snap); err != nil {
+	snap := core.NewUsageSnapshot(p.ID(), acct.ID)
+	accountPath, _ := localPaths(acct)
+	if err := readAccount(accountPath, &snap); err != nil {
 		snap.Raw["account_error"] = err.Error()
-	} else {
-		hasData = true
-	}
-
-	if orgUUID, ok := snap.Raw["organization_uuid"]; ok && orgUUID != "" {
-		if err := p.readUsageAPI(ctx, orgUUID, &snap); err != nil {
-			snap.Raw["usage_api_error"] = err.Error()
-		} else {
-			hasData = true
-		}
-	}
-
-	if !hasData {
 		snap.Status = core.StatusError
 		snap.Message = "No Claude Code stats data accessible"
 		return snap, nil
 	}
-
+	snap.Status = core.StatusOK
 	snap.Message = "Claude Code CLI"
-	if snap.Raw["usage_api_ok"] != "true" && needsAgentLogin(snap.Raw["usage_api_error"]+snap.Raw["usage_api_stale_reason"]) {
-		snap.Message = "Claude Code CLI · live 5h/7d quota unavailable — run `agentusage login claude`"
+	if snap.Raw["organization_uuid"] == "" {
+		return snap, nil
+	}
+	err := p.readUsageAPI(ctx, &snap)
+	if errors.Is(err, ErrAgentOAuthNotSignedIn) || errors.Is(err, ErrAgentOAuthSignInExpired) {
+		snap.Message += " · live 5h/7d quota unavailable — run `agentusage login claude`"
 	}
 	return snap, nil
 }
 
-// needsAgentLogin reports whether a usage-API failure is one that
-// `agentusage login claude` would fix: no stored sign-in, or a dead one.
-// Rate limits and outages don't qualify.
-func needsAgentLogin(reason string) bool {
-	return strings.Contains(reason, ErrAgentOAuthNotSignedIn.Error()) ||
-		strings.Contains(reason, ErrAgentOAuthSignInExpired.Error())
-}
-
-// usageAuthSource is one way of authenticating against the usage API.
-// prepare resolves credentials and, on success, returns the URL to call and
-// a closure that applies auth headers to the request; it errs without
-// making a request if the OAuth token isn't available.
+// usageAuthSource is one way of authenticating against the usage API. token
+// resolves its credential; renew asks for a new one after the API refused it.
 type usageAuthSource struct {
-	name    string
-	prepare func() (url string, setAuth func(*http.Request), err error)
-	// reauth, when set, renews the credential after the API refuses it (401)
-	// and returns fresh auth headers for a single retry.
-	reauth func() (setAuth func(*http.Request), err error)
+	name  string
+	token func(ctx context.Context, renew bool) (string, error)
 }
 
 // usageAuthSources lists the auth sources in priority order: agentusage's own
 // Claude sign-in first (it renews itself), then the Claude Code CLI's OAuth
 // token.
-func (p *Provider) usageAuthSources(ctx context.Context) []usageAuthSource {
-	return []usageAuthSource{
-		{
-			name: "agent-oauth",
-			prepare: func() (string, func(*http.Request), error) {
-				token, err := agentOAuthAccessToken(ctx, false)
-				if err != nil {
-					return "", nil, err
-				}
-				return oauthUsageURL, oauthAuthHeaders(token), nil
-			},
-			reauth: func() (func(*http.Request), error) {
-				token, err := agentOAuthAccessToken(ctx, true)
-				if err != nil {
-					return nil, err
-				}
-				return oauthAuthHeaders(token), nil
-			},
-		},
-		{
-			name: "oauth",
-			prepare: func() (string, func(*http.Request), error) {
-				token, err := readClaudeCodeOAuthToken()
-				if err != nil {
-					return "", nil, err
-				}
-				return oauthUsageURL, oauthAuthHeaders(token), nil
-			},
-			reauth: func() (func(*http.Request), error) {
-				if refreshClaudeCLIFunc != nil {
-					if err := refreshClaudeCLIFunc(ctx); err != nil {
-						return nil, err
-					}
-					token, err := readClaudeCodeOAuthToken()
-					if err != nil {
-						return nil, err
-					}
-					return oauthAuthHeaders(token), nil
-				}
-				return nil, errors.New("no claude CLI refresh helper")
-			},
-		},
-	}
-}
-
-// oauthAuthHeaders builds the auth closure for the OAuth usage source: the
-// Claude Code CLI's own bearer token. Kept separate from
-// readClaudeCodeOAuthToken so the header scheme can be tested without a
-// credentials file on disk.
-func oauthAuthHeaders(token string) func(*http.Request) {
-	return func(req *http.Request) {
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("anthropic-beta", "oauth-2025-04-20")
-	}
-}
-
-// isFatalOAuthError returns true if the OAuth failure is a network error or
-// rate limit (429), in which case trying another auth source is skipped.
-func isFatalOAuthError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "API returned 429") ||
-		strings.Contains(msg, "API request failed") ||
-		strings.Contains(msg, "connection refused") ||
-		strings.Contains(msg, "timeout") ||
-		strings.Contains(msg, "deadline exceeded")
-}
-
-// readUsageAPI resolves usage data through one of usageAuthSources. Once a
-// source has succeeded, it's pinned (p.lastUsageAuthSource) and later calls
-// go straight to it instead of re-probing every source on every poll; if the
-// pinned source stops working, the pin is cleared so the next call re-scans
-// all sources from scratch.
-func (p *Provider) readUsageAPI(ctx context.Context, orgUUID string, snap *core.UsageSnapshot) error {
-	sources := p.usageAuthSources(ctx)
-
-	if pinned := p.getLastUsageAuthSource(); pinned != "" {
-		reason := fmt.Sprintf("%s auth source (previously successful) failed", pinned)
-		src, ok := findUsageAuthSource(sources, pinned)
-		if ok {
-			err := p.tryUsageAuthSource(ctx, src, snap)
-			if err == nil {
-				return nil
+var usageAuthSources = []usageAuthSource{
+	{"agent-oauth", agentOAuthAccessToken},
+	{"oauth", func(ctx context.Context, renew bool) (string, error) {
+		if renew {
+			if err := refreshClaudeCLIFunc(ctx); err != nil {
+				return "", err
 			}
-			reason += ": " + err.Error()
-			p.setLastUsageAuthSource("")
 		}
-		if p.applyCachedUsage(snap) {
-			snap.Raw["usage_api_stale_reason"] = reason
-			return nil
-		}
-		return fmt.Errorf("%s and no cached usage available", reason)
-	}
+		return readClaudeCodeOAuthToken(ctx)
+	}},
+}
 
-	var errs []string
-	for _, src := range sources {
-		err := p.tryUsageAuthSource(ctx, src, snap)
+// isFatalUsageError reports a network failure or rate limit (429), after
+// which another auth source would fare no better.
+func isFatalUsageError(err error) bool {
+	var httpErr *shared.HTTPError
+	var netErr *url.Error
+	return errors.As(err, &netErr) || (errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusTooManyRequests)
+}
+
+// readUsageAPI applies the live quota to snap. A source that has succeeded is
+// used alone from then on; if it fails, the next call tries all of them
+// again. When nothing works the last response is applied, marked as stale,
+// and the failure is returned either way.
+func (p *Provider) readUsageAPI(ctx context.Context, snap *core.UsageSnapshot) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var errs []error
+	for _, src := range usageAuthSources {
+		if p.lastSource != "" && p.lastSource != src.name {
+			continue
+		}
+		usage, err := src.fetch(ctx)
 		if err == nil {
+			p.lastUsage, p.lastAt, p.lastSource = usage, time.Now(), src.name
+			applyUsageResponse(usage, snap, time.Now())
+			snap.Raw["usage_api_ok"] = "true"
+			snap.Raw["usage_api_source"] = src.name
 			return nil
 		}
-		errs = append(errs, fmt.Sprintf("%s: %v", src.name, err))
-		if (src.name == "oauth" || src.name == "agent-oauth") && isFatalOAuthError(err) {
+		errs = append(errs, fmt.Errorf("%s: %w", src.name, err))
+		if isFatalUsageError(err) {
 			break
 		}
 	}
-
-	reason := "all usage API sources failed: " + strings.Join(errs, "; ")
-	if p.applyCachedUsage(snap) {
-		snap.Raw["usage_api_stale_reason"] = reason
-		return nil
-	}
-	return errors.New(reason)
-}
-
-func findUsageAuthSource(sources []usageAuthSource, name string) (usageAuthSource, bool) {
-	for _, src := range sources {
-		if src.name == name {
-			return src, true
-		}
-	}
-	return usageAuthSource{}, false
-}
-
-// tryUsageAuthSource attempts a single auth source. On success it applies
-// the fetched usage to snap and pins the source for subsequent calls.
-func (p *Provider) tryUsageAuthSource(ctx context.Context, src usageAuthSource, snap *core.UsageSnapshot) error {
-	url, setAuth, err := src.prepare()
-	if err != nil {
+	p.lastSource = ""
+	err := errors.Join(errs...)
+	reason := "all usage API sources failed: " + strings.ReplaceAll(err.Error(), "\n", "; ")
+	if p.lastUsage == nil {
+		snap.Raw["usage_api_error"] = reason
 		return err
 	}
-	usage, err := fetchUsageAPIWithAuth(ctx, url, setAuth)
-	if err != nil && src.reauth != nil && strings.Contains(err.Error(), "API returned 401") {
-		rejected := err
-		setAuth, err = src.reauth()
-		if err != nil {
-			return fmt.Errorf("%w (renewal failed: %v)", rejected, err)
-		}
-		usage, err = fetchUsageAPIWithAuth(ctx, url, setAuth)
-	}
-	if err != nil {
-		return err
-	}
-	p.applyFetchedUsage(usage, snap, src.name)
-	p.setLastUsageAuthSource(src.name)
-	return nil
-}
-
-// applyFetchedUsage records a freshly fetched usage response as the shared
-// cache and applies it to snap. source names which auth source produced it
-// (e.g. "cookie", "oauth").
-func (p *Provider) applyFetchedUsage(usage *usageResponse, snap *core.UsageSnapshot, source string) {
-	p.setCachedUsage(usage)
-	applyUsageResponse(usage, snap, time.Now())
-	cacheFiveHourFromSnapshot(snap)
-	snap.Raw["usage_api_ok"] = "true"
-	snap.Raw["usage_api_source"] = source
-}
-
-// applyCachedUsage applies the last cached usage response to snap, if any,
-// reporting whether a cached value was available.
-func (p *Provider) applyCachedUsage(snap *core.UsageSnapshot) bool {
-	cached, fetchedAt := p.getCachedUsage()
-	if cached == nil {
-		return false
-	}
-	applyUsageResponse(cached, snap, time.Now())
+	applyUsageResponse(p.lastUsage, snap, time.Now())
 	snap.Raw["usage_api_cached"] = "true"
-	if snap.Diagnostics == nil {
-		snap.Diagnostics = make(map[string]string)
+	snap.Raw["usage_api_stale_reason"] = reason
+	snap.SetDiagnostic(core.DiagnosticQuotaAsOf, p.lastAt.UTC().Format(time.RFC3339))
+	return err
+}
+
+// fetch gets the usage, renewing the credential once if the API refuses it.
+func (src usageAuthSource) fetch(ctx context.Context) (*usageResponse, error) {
+	token, err := src.token(ctx, false)
+	if err != nil {
+		return nil, err
 	}
-	snap.Diagnostics[core.DiagnosticQuotaAsOf] = fetchedAt.UTC().Format(time.RFC3339)
-	return true
-}
-
-// cacheFiveHourFromSnapshot persists the freshly-resolved 5h usage % to the
-// shared disk cache. Surfaces that render under a tight time budget (the tmux
-// status bar, the statusline) cannot afford the slow live usage fetch, so any
-// full fetch — most importantly the daemon's 30s poll — warms this fallback
-// for them. Best-effort: a missing metric or unwritable cache is ignored.
-func cacheFiveHourFromSnapshot(snap *core.UsageSnapshot) {
-	if snap == nil {
-		return
+	usage, err := fetchUsageAPI(ctx, token)
+	var httpErr *shared.HTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized {
+		token, renewErr := src.token(ctx, true)
+		if renewErr != nil {
+			return nil, fmt.Errorf("%w (renewal failed: %w)", err, renewErr)
+		}
+		return fetchUsageAPI(ctx, token)
 	}
-	if m, ok := snap.Metrics["usage_five_hour"]; ok && m.Used != nil {
-		WriteFiveHourCache(*m.Used)
-	}
-}
-
-func (p *Provider) getCachedUsage() (*usageResponse, time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.usageAPICache, p.usageAPICachedAt
-}
-
-func (p *Provider) setCachedUsage(u *usageResponse) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.usageAPICache, p.usageAPICachedAt = u, time.Now()
-}
-
-func (p *Provider) getLastUsageAuthSource() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.lastUsageAuthSource
-}
-
-func (p *Provider) setLastUsageAuthSource(name string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.lastUsageAuthSource = name
+	return usage, err
 }
 
 func applyUsageResponse(usage *usageResponse, snap *core.UsageSnapshot, now time.Time) {
-	applyUsageBucket := func(metricKey, window, resetKey string, bucket *usageBucket) {
-		if bucket == nil {
-			return
+	for _, b := range []struct {
+		key, window string
+		showReset   bool
+		bucket      *usageBucket
+	}{
+		{"usage_five_hour", "5h", true, usage.FiveHour},
+		{"usage_seven_day", "7d", true, usage.SevenDay},
+		{"usage_seven_day_sonnet", "7d-sonnet", false, usage.SevenDaySonnet},
+		{"usage_seven_day_opus", "7d-opus", false, usage.SevenDayOpus},
+		{"usage_seven_day_cowork", "7d-cowork", false, usage.SevenDayCowork},
+	} {
+		if b.bucket == nil {
+			continue
 		}
-
-		util := bucket.Utilization
-		limit := float64(100)
-		if t, ok := parseReset(bucket.ResetsAt); ok {
+		used := b.bucket.Utilization
+		if t, err := time.Parse(time.RFC3339, b.bucket.ResetsAt); err == nil {
 			if !t.After(now) {
 				// The window already rolled over (typically a cached
 				// response that outlived its reset): report it as reset
 				// rather than surfacing a timer that reads "expired".
-				util = 0
-			} else if resetKey != "" {
-				snap.Resets[resetKey] = t
+				used = 0
+			} else if b.showReset {
+				snap.Resets[b.key] = t
 			}
 		}
-
-		snap.Metrics[metricKey] = core.Metric{
-			Used:   &util,
-			Limit:  &limit,
-			Unit:   "%",
-			Window: window,
-		}
+		snap.Metrics[b.key] = shared.Gauge(used, 100, "%", b.window)
 	}
-
-	applyUsageBucket("usage_five_hour", "5h", "usage_five_hour", usage.FiveHour)
-	applyUsageBucket("usage_seven_day", "7d", "usage_seven_day", usage.SevenDay)
-	applyUsageBucket("usage_seven_day_sonnet", "7d-sonnet", "", usage.SevenDaySonnet)
-	applyUsageBucket("usage_seven_day_opus", "7d-opus", "", usage.SevenDayOpus)
-	applyUsageBucket("usage_seven_day_cowork", "7d-cowork", "", usage.SevenDayCowork)
 }
 
-func parseReset(raw string) (time.Time, bool) {
-	if raw == "" {
-		return time.Time{}, false
-	}
-	t, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return t, true
-}
-
-func (p *Provider) readAccount(path string, snap *core.UsageSnapshot) error {
+func readAccount(path string, snap *core.UsageSnapshot) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("reading account config: %w", err)
 	}
-
 	var acct accountConfig
 	if err := json.Unmarshal(data, &acct); err != nil {
 		return fmt.Errorf("parsing account config: %w", err)
 	}
 
-	if acct.OAuthAccount != nil {
-		if acct.OAuthAccount.EmailAddress != "" {
-			snap.Raw["account_email"] = acct.OAuthAccount.EmailAddress
-		}
-		if acct.OAuthAccount.DisplayName != "" {
-			snap.Raw["account_name"] = acct.OAuthAccount.DisplayName
-		}
-		if acct.OAuthAccount.BillingType != "" {
-			snap.Raw["billing_type"] = acct.OAuthAccount.BillingType
-		}
-		if acct.OAuthAccount.HasExtraUsageEnabled {
-			snap.Raw["extra_usage_enabled"] = "true"
-		}
-		if acct.OAuthAccount.AccountCreatedAt != "" {
-			snap.Raw["account_created_at"] = acct.OAuthAccount.AccountCreatedAt
-		}
-		if acct.OAuthAccount.SubscriptionCreatedAt != "" {
-			snap.Raw["subscription_created_at"] = acct.OAuthAccount.SubscriptionCreatedAt
-		}
-		if acct.OAuthAccount.OrganizationUUID != "" {
-			snap.Raw["organization_uuid"] = acct.OAuthAccount.OrganizationUUID
-		}
-	}
-
-	if plan := subscriptionPlan(acct); plan != "" {
-		snap.Raw["subscription"] = "active"
-		snap.Raw["plan_type"] = plan
-	} else {
+	oauth := cmp.Or(acct.OAuthAccount, &oauthAcct{})
+	plan := subscriptionPlan(acct)
+	shared.SetNonEmpty(snap.Raw, map[string]string{
+		"account_email":                oauth.EmailAddress,
+		"account_name":                 oauth.DisplayName,
+		"billing_type":                 oauth.BillingType,
+		"account_created_at":           oauth.AccountCreatedAt,
+		"subscription_created_at":      oauth.SubscriptionCreatedAt,
+		"organization_uuid":            oauth.OrganizationUUID,
+		"plan_type":                    plan,
+		"claude_code_first_token_date": acct.ClaudeCodeFirstTokenDate,
+		"install_method":               acct.InstallMethod,
+		"skill_usage":                  summarizeSkills(acct),
+	})
+	snap.Raw["subscription"] = "active"
+	if plan == "" {
 		snap.Raw["subscription"] = "none"
 	}
-
-	if acct.ClaudeCodeFirstTokenDate != "" {
-		snap.Raw["claude_code_first_token_date"] = acct.ClaudeCodeFirstTokenDate
+	snap.Raw["num_startups"] = strconv.Itoa(acct.NumStartups)
+	if oauth.HasExtraUsageEnabled {
+		snap.Raw["extra_usage_enabled"] = "true"
 	}
-
 	if acct.PenguinModeOrgEnabled {
 		snap.Raw["penguin_mode_enabled"] = "true"
 	}
-
 	for orgID, access := range acct.S1MAccessCache {
 		if access.HasAccess {
-			shortID := orgID
-			if len(shortID) > 8 {
-				shortID = shortID[:8]
-			}
-			snap.Raw[fmt.Sprintf("s1m_access_%s", shortID)] = "true"
+			snap.Raw["s1m_access_"+orgID[:min(len(orgID), 8)]] = "true"
 		}
 	}
-
-	snap.Raw["num_startups"] = fmt.Sprintf("%d", acct.NumStartups)
-	if acct.InstallMethod != "" {
-		snap.Raw["install_method"] = acct.InstallMethod
+	if ts := acct.ClientDataCache.Timestamp; ts > 0 {
+		snap.Raw["client_data_cache_ts"] = strconv.FormatInt(ts, 10)
 	}
-	if acct.ClientDataCache != nil && acct.ClientDataCache.Timestamp > 0 {
-		snap.Raw["client_data_cache_ts"] = strconv.FormatInt(acct.ClientDataCache.Timestamp, 10)
-	}
-	if len(acct.SkillUsage) > 0 {
-		counts := make(map[string]int, len(acct.SkillUsage))
-		for skill, usage := range acct.SkillUsage {
-			counts[sanitizeModelName(skill)] = usage.UsageCount
-		}
-		snap.Raw["skill_usage"] = summarizeCountMap(counts, 6)
-	}
-
 	return nil
 }
 
@@ -561,59 +324,18 @@ func subscriptionPlan(acct accountConfig) string {
 	return ""
 }
 
-func sanitizeModelName(model string) string {
-	model = strings.ToLower(strings.TrimSpace(model))
-	if model == "" {
-		return "unknown"
-	}
-
-	result := make([]byte, 0, len(model))
-	for _, c := range model {
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
-			result = append(result, byte(c))
-		} else {
-			result = append(result, '_')
-		}
-	}
-
-	out := strings.Trim(string(result), "_")
-	if out == "" {
-		return "unknown"
-	}
-	return out
-}
-
-func summarizeCountMap(values map[string]int, limit int) string {
-	type entry struct {
-		name  string
-		value int
-	}
-	entries := make([]entry, 0, len(values))
-	for name, value := range values {
-		if value <= 0 {
-			continue
-		}
-		entries = append(entries, entry{name: name, value: value})
-	}
-	if len(entries) == 0 {
-		return ""
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].value == entries[j].value {
-			return entries[i].name < entries[j].name
-		}
-		return entries[i].value > entries[j].value
+// summarizeSkills lists the six most used skills, e.g. "review 9, run 4, +3 more".
+func summarizeSkills(acct accountConfig) string {
+	names := slices.DeleteFunc(slices.Collect(maps.Keys(acct.SkillUsage)), func(name string) bool { return acct.SkillUsage[name].UsageCount <= 0 })
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(acct.SkillUsage[b].UsageCount, acct.SkillUsage[a].UsageCount), cmp.Compare(a, b))
 	})
-	if limit <= 0 || limit > len(entries) {
-		limit = len(entries)
+	var parts []string
+	for _, name := range names[:min(len(names), 6)] {
+		parts = append(parts, fmt.Sprintf("%s %d", strings.ReplaceAll(shared.SanitizeMetricName(name), "_", "-"), acct.SkillUsage[name].UsageCount))
 	}
-	parts := make([]string, 0, limit+1)
-	for i := 0; i < limit; i++ {
-		name := strings.ReplaceAll(entries[i].name, "_", "-")
-		parts = append(parts, fmt.Sprintf("%s %d", name, entries[i].value))
-	}
-	if len(entries) > limit {
-		parts = append(parts, fmt.Sprintf("+%d more", len(entries)-limit))
+	if len(names) > 6 {
+		parts = append(parts, fmt.Sprintf("+%d more", len(names)-6))
 	}
 	return strings.Join(parts, ", ")
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/muesli/termenv"
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/daemon"
 	"github.com/nurulislamz/agentusage/internal/theme"
 	"github.com/nurulislamz/agentusage/internal/view"
 )
@@ -32,24 +33,6 @@ type SnapshotsMsg struct {
 // account.
 type RefreshRequest struct {
 	AccountID string
-}
-
-type DaemonStatus string
-
-const (
-	DaemonConnecting   DaemonStatus = "connecting"
-	DaemonNotInstalled DaemonStatus = "not_installed"
-	DaemonStarting     DaemonStatus = "starting"
-	DaemonRunning      DaemonStatus = "running"
-	DaemonOutdated     DaemonStatus = "outdated"
-	DaemonError        DaemonStatus = "error"
-)
-
-// DaemonStatusMsg reports the telemetry daemon's state.
-type DaemonStatusMsg struct {
-	Status      DaemonStatus
-	Message     string
-	InstallHint string
 }
 
 // AppUpdateMsg announces a newer agentusage release.
@@ -75,7 +58,7 @@ type Model struct {
 	filter    string
 	filtering bool
 
-	daemon     DaemonStatusMsg
+	daemon     daemon.DaemonState
 	update     *AppUpdateMsg
 	updatedAt  time.Time
 	refreshing bool
@@ -91,7 +74,7 @@ func NewModel(cfg config.Config) Model {
 		cfg:    cfg,
 		opts:   view.OptionsFromConfig(cfg),
 		snaps:  map[string]core.UsageSnapshot{},
-		daemon: DaemonStatusMsg{Status: DaemonConnecting},
+		daemon: daemon.DaemonState{Status: daemon.DaemonConnecting},
 	}
 }
 
@@ -117,7 +100,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updatedAt = time.Now()
 		m.refreshing = false
 		m.rebuild()
-	case DaemonStatusMsg:
+	case daemon.DaemonState:
 		m.daemon = msg
 	case AppUpdateMsg:
 		m.update = &msg
@@ -342,9 +325,9 @@ func (m Model) headerView(st styles) string {
 	}
 	var right string
 	switch m.daemon.Status {
-	case DaemonRunning:
+	case daemon.DaemonRunning:
 		right = st.tone[view.ToneOK].Render("●") + st.dim.Render(" daemon")
-	case DaemonConnecting, DaemonStarting:
+	case daemon.DaemonConnecting:
 		right = st.tone[view.ToneWarn].Render("●") + st.dim.Render(" daemon "+string(m.daemon.Status))
 	default:
 		right = st.tone[view.ToneCrit].Render("●") + st.dim.Render(" "+core.FirstNonEmpty(m.daemon.Message, "daemon "+string(m.daemon.Status)))
@@ -385,11 +368,8 @@ func (m Model) emptyView(st styles) string {
 	switch {
 	case m.filter != "":
 		lines[1] = "  " + st.bold.Render("No accounts match “"+m.filter+"”") + st.dim.Render("  (esc to clear)")
-	case m.daemon.Status == DaemonNotInstalled || m.daemon.Status == DaemonError || m.daemon.Status == DaemonOutdated:
+	case m.daemon.Status == daemon.DaemonError || m.daemon.Status == daemon.DaemonOutdated:
 		lines = append(lines, "  "+st.dim.Render(core.FirstNonEmpty(m.daemon.Message, string(m.daemon.Status))))
-		if m.daemon.InstallHint != "" {
-			lines = append(lines, "  "+st.accent.Render(m.daemon.InstallHint))
-		}
 	default:
 		lines = append(lines, "  "+st.dim.Render("Waiting for the agentUsage daemon…"))
 	}

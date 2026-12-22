@@ -40,24 +40,14 @@ func TestDetectInstallMethod(t *testing.T) {
 		want InstallMethod
 	}{
 		{
-			name: "homebrew cellar",
-			path: "/opt/homebrew/Cellar/agentusage/1.2.3/bin/agentusage",
-			want: InstallMethodHomebrew,
-		},
-		{
 			name: "go install default",
-			path: "/Users/test/go/bin/agentusage",
+			path: "/home/test/go/bin/agentusage",
 			want: InstallMethodGoInstall,
 		},
 		{
 			name: "install script default",
 			path: "/usr/local/bin/agentusage",
 			want: InstallMethodInstallScript,
-		},
-		{
-			name: "scoop",
-			path: "C:/Users/test/scoop/apps/agentusage/current/agentusage.exe",
-			want: InstallMethodScoop,
 		},
 		{
 			name: "unknown",
@@ -85,7 +75,7 @@ func TestCheckUpdateAvailable(t *testing.T) {
 
 	result, err := Check(context.Background(), CheckOptions{
 		CurrentVersion:   "v1.2.0",
-		ExecutablePath:   "/opt/homebrew/Cellar/agentusage/1.2.0/bin/agentusage",
+		ExecutablePath:   "/home/test/go/bin/agentusage",
 		LatestReleaseURL: server.URL,
 		HTTPClient:       server.Client(),
 		Timeout:          time.Second,
@@ -99,7 +89,7 @@ func TestCheckUpdateAvailable(t *testing.T) {
 	if result.LatestVersion != "v1.3.0" {
 		t.Fatalf("LatestVersion = %q, want v1.3.0", result.LatestVersion)
 	}
-	if result.UpgradeHint != "brew upgrade nurulislamz/tap/agentusage" {
+	if result.UpgradeHint != "go install github.com/nurulislamz/agentusage@latest" {
 		t.Fatalf("UpgradeHint = %q", result.UpgradeHint)
 	}
 }

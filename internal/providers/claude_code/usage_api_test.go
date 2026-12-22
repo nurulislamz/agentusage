@@ -14,13 +14,11 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
-// setTempHome points os.UserHomeDir at a fresh temp dir. HOME covers
-// Unix-likes; USERPROFILE is what os.UserHomeDir reads on Windows.
+// setTempHome points os.UserHomeDir at a fresh temp dir.
 func setTempHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
 	return home
 }
 
@@ -78,7 +76,7 @@ func TestReadClaudeCodeOAuthToken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			writeCredentials(t, tt.body)
-			got, err := readClaudeCodeOAuthToken()
+			got, err := readClaudeCodeOAuthToken(context.Background())
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got token %q", got)
@@ -97,7 +95,7 @@ func TestReadClaudeCodeOAuthToken(t *testing.T) {
 
 func TestReadClaudeCodeOAuthToken_MissingFile(t *testing.T) {
 	setTempHome(t) // no .claude/.credentials.json
-	if _, err := readClaudeCodeOAuthToken(); err == nil {
+	if _, err := readClaudeCodeOAuthToken(context.Background()); err == nil {
 		t.Fatal("expected error for missing credentials file")
 	}
 }
@@ -124,7 +122,7 @@ func TestReadClaudeCodeOAuthToken_RefreshesExpiredToken(t *testing.T) {
 		return os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"tok-refreshed","expiresAt":`+future+`}}`), 0o600)
 	}
 
-	tok, err := readClaudeCodeOAuthToken()
+	tok, err := readClaudeCodeOAuthToken(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -146,7 +144,11 @@ func TestFetchUsageAPIWithAuth_OAuth(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	usage, err := fetchUsageAPIWithAuth(context.Background(), srv.URL, oauthAuthHeaders("tok-xyz"))
+	old := oauthUsageURL
+	oauthUsageURL = srv.URL
+	defer func() { oauthUsageURL = old }()
+
+	usage, err := fetchUsageAPI(context.Background(), "tok-xyz")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -171,94 +173,12 @@ func TestFetchUsageAPIWithAuth_NonOKStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := fetchUsageAPIWithAuth(context.Background(), srv.URL, oauthAuthHeaders("tok")); err == nil {
+	old := oauthUsageURL
+	oauthUsageURL = srv.URL
+	defer func() { oauthUsageURL = old }()
+
+	if _, err := fetchUsageAPI(context.Background(), "tok"); err == nil {
 		t.Fatal("expected error on 401 response")
-	}
-}
-
-// TestOAuthAuthHeaders verifies the OAuth source's scheme: a bearer token
-// plus the oauth-beta header.
-func TestOAuthAuthHeaders(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "https://api.anthropic.com/api/oauth/usage", nil)
-	oauthAuthHeaders("tok-xyz")(req)
-
-	if got := req.Header.Get("Authorization"); got != "Bearer tok-xyz" {
-		t.Errorf("Authorization = %q, want %q", got, "Bearer tok-xyz")
-	}
-	if got := req.Header.Get("anthropic-beta"); got != "oauth-2025-04-20" {
-		t.Errorf("anthropic-beta = %q, want %q", got, "oauth-2025-04-20")
-	}
-	if got := req.Header.Get("Cookie"); got != "" {
-		t.Errorf("Cookie header should not be set on the oauth scheme, got %q", got)
-	}
-	if got := req.Header.Get("Referer"); got != "" {
-		t.Errorf("Referer header should not be set on the oauth scheme, got %q", got)
-	}
-	if got := req.Header.Get("anthropic-client-platform"); got != "" {
-		t.Errorf("anthropic-client-platform header should not be set on the oauth scheme, got %q", got)
-	}
-}
-
-// TestUsageAuthSources_NamesAndOrder pins down the fixture list itself:
-// agentusage's own sign-in is tried first, then the Claude Code CLI's oauth
-// token.
-func TestUsageAuthSources_NamesAndOrder(t *testing.T) {
-	p := &Provider{}
-	sources := p.usageAuthSources(context.Background())
-	want := []string{"agent-oauth", "oauth"}
-	if len(sources) != len(want) {
-		t.Fatalf("len(sources) = %d, want %d", len(sources), len(want))
-	}
-	for i, name := range want {
-		if sources[i].name != name {
-			t.Errorf("sources[%d].name = %q, want %q", i, sources[i].name, name)
-		}
-	}
-}
-
-// TestUsageAuthSources_OAuthPrepare_UsesOAuthSchemeAndURL exercises the real
-// "oauth" fixture's prepare() end to end: it should resolve to oauthUsageURL
-// and a setAuth closure using the bearer scheme, never the cookie scheme.
-func TestUsageAuthSources_OAuthPrepare_UsesOAuthSchemeAndURL(t *testing.T) {
-	futureMs := strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)
-	writeCredentials(t, `{"claudeAiOauth":{"accessToken":"tok-fixture","expiresAt":`+futureMs+`}}`)
-
-	p := &Provider{}
-	sources := p.usageAuthSources(context.Background())
-	src, ok := findUsageAuthSource(sources, "oauth")
-	if !ok {
-		t.Fatal(`findUsageAuthSource(sources, "oauth") = false`)
-	}
-
-	url, setAuth, err := src.prepare()
-	if err != nil {
-		t.Fatalf("prepare: unexpected error: %v", err)
-	}
-	if url != oauthUsageURL {
-		t.Errorf("url = %q, want oauthUsageURL %q", url, oauthUsageURL)
-	}
-
-	req := httptest.NewRequest(http.MethodGet, url, nil)
-	setAuth(req)
-	if got := req.Header.Get("Authorization"); got != "Bearer tok-fixture" {
-		t.Errorf("Authorization = %q, want %q", got, "Bearer tok-fixture")
-	}
-	if got := req.Header.Get("Cookie"); got != "" {
-		t.Errorf("Cookie header should not be set by the oauth fixture, got %q", got)
-	}
-}
-
-// TestFindUsageAuthSource covers the pin-lookup helper readUsageAPI relies on
-// to resume the previously successful source.
-func TestFindUsageAuthSource(t *testing.T) {
-	p := &Provider{}
-	sources := p.usageAuthSources(context.Background())
-
-	if _, ok := findUsageAuthSource(sources, "oauth"); !ok {
-		t.Error(`findUsageAuthSource(sources, "oauth") = false, want true`)
-	}
-	if _, ok := findUsageAuthSource(sources, "does-not-exist"); ok {
-		t.Error(`findUsageAuthSource(sources, "does-not-exist") = true, want false`)
 	}
 }
 
@@ -287,10 +207,10 @@ func TestReadUsageAPI_PinsSuccessfulAuthSource(t *testing.T) {
 	p := &Provider{}
 
 	snap := core.NewUsageSnapshot("claude_code", "acct")
-	if err := p.readUsageAPI(context.Background(), "org-uuid", &snap); err != nil {
+	if err := p.readUsageAPI(context.Background(), &snap); err != nil {
 		t.Fatalf("first call: unexpected error: %v", err)
 	}
-	if got := p.getLastUsageAuthSource(); got != "oauth" {
+	if got := p.lastSource; got != "oauth" {
 		t.Fatalf("pinned source after first success = %q, want %q", got, "oauth")
 	}
 	if oauthCalls != 1 {
@@ -298,10 +218,10 @@ func TestReadUsageAPI_PinsSuccessfulAuthSource(t *testing.T) {
 	}
 
 	snap2 := core.NewUsageSnapshot("claude_code", "acct")
-	if err := p.readUsageAPI(context.Background(), "org-uuid", &snap2); err != nil {
+	if err := p.readUsageAPI(context.Background(), &snap2); err != nil {
 		t.Fatalf("second call: unexpected error: %v", err)
 	}
-	if got := p.getLastUsageAuthSource(); got != "oauth" {
+	if got := p.lastSource; got != "oauth" {
 		t.Fatalf("pinned source after second success = %q, want %q", got, "oauth")
 	}
 	if oauthCalls != 2 {
@@ -313,8 +233,8 @@ func TestReadUsageAPI_PinsSuccessfulAuthSource(t *testing.T) {
 	setTempHome(t)
 
 	snap3 := core.NewUsageSnapshot("claude_code", "acct")
-	if err := p.readUsageAPI(context.Background(), "org-uuid", &snap3); err != nil {
-		t.Fatalf("third call: expected cache fallback, got error: %v", err)
+	if err := p.readUsageAPI(context.Background(), &snap3); err == nil {
+		t.Fatal("third call: expected the source's failure to be returned")
 	}
 	if snap3.Raw["usage_api_cached"] != "true" {
 		t.Fatalf("third call: expected cached fallback, got Raw=%v", snap3.Raw)
@@ -325,7 +245,7 @@ func TestReadUsageAPI_PinsSuccessfulAuthSource(t *testing.T) {
 	if _, ok := snap2.Diagnostics[core.DiagnosticQuotaAsOf]; ok {
 		t.Fatal("live fetch must not be marked with quota_as_of")
 	}
-	if got := p.getLastUsageAuthSource(); got != "" {
+	if got := p.lastSource; got != "" {
 		t.Fatalf("pin should clear once the pinned source fails, got %q", got)
 	}
 	if oauthCalls != 2 {
@@ -337,7 +257,7 @@ func TestReadUsageAPI_FallbackOnMissingOAuth(t *testing.T) {
 	setTempHome(t) // no credentials file -> missing OAuth
 	p := &Provider{}
 	snap := core.NewUsageSnapshot("claude_code", "acct")
-	err := p.readUsageAPI(context.Background(), "org-uuid", &snap)
+	err := p.readUsageAPI(context.Background(), &snap)
 	if err == nil {
 		t.Fatal("expected error when both sources fail")
 	}
@@ -362,11 +282,11 @@ func TestReadUsageAPI_FallbackOnRejectedOAuth(t *testing.T) {
 
 	p := &Provider{}
 	snap := core.NewUsageSnapshot("claude_code", "acct")
-	err := p.readUsageAPI(context.Background(), "org-uuid", &snap)
+	err := p.readUsageAPI(context.Background(), &snap)
 	if err == nil {
 		t.Fatal("expected error when rejected OAuth")
 	}
-	if !strings.Contains(err.Error(), "oauth: API returned 401") {
+	if !strings.Contains(err.Error(), "oauth: HTTP 401") {
 		t.Fatalf("expected 401 oauth in error, got %v", err)
 	}
 }
@@ -387,11 +307,11 @@ func TestReadUsageAPI_StopsOn429(t *testing.T) {
 
 	p := &Provider{}
 	snap := core.NewUsageSnapshot("claude_code", "acct")
-	err := p.readUsageAPI(context.Background(), "org-uuid", &snap)
+	err := p.readUsageAPI(context.Background(), &snap)
 	if err == nil {
 		t.Fatal("expected error on 429")
 	}
-	if !strings.Contains(err.Error(), "oauth: API returned 429") {
+	if !strings.Contains(err.Error(), "oauth: HTTP 429") {
 		t.Fatalf("expected 429 in error, got %v", err)
 	}
 }
@@ -410,7 +330,7 @@ func TestReadUsageAPI_StopsOnNetworkError(t *testing.T) {
 
 	p := &Provider{}
 	snap := core.NewUsageSnapshot("claude_code", "acct")
-	err := p.readUsageAPI(context.Background(), "org-uuid", &snap)
+	err := p.readUsageAPI(context.Background(), &snap)
 	if err == nil {
 		t.Fatal("expected error on network failure")
 	}
