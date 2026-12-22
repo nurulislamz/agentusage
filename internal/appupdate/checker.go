@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/nurulislamz/agentusage/internal/version"
 )
 
@@ -71,7 +73,7 @@ func Check(ctx context.Context, opts CheckOptions) (Result, error) {
 	}
 
 	result.LatestVersion = latestVersion
-	result.UpdateAvailable = version.CompareRelease(latestVersion, currentVersion) > 0
+	result.UpdateAvailable = semver.Compare(latestVersion, currentVersion) > 0
 	return result, nil
 }
 

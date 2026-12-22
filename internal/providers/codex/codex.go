@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
@@ -28,14 +27,14 @@ const (
 var errLiveUsageAuth = errors.New("live usage auth failed")
 
 type Provider struct {
-	providerbase.Base
+	shared.Base
 	creditHistoryMu sync.Mutex
 	creditHistory   map[string][]creditUsageObservation
 }
 
 func New() *Provider {
 	return &Provider{
-		Base: providerbase.New(core.ProviderSpec{
+		Base: shared.NewBase(core.ProviderSpec{
 			ID: "codex",
 			Info: core.ProviderInfo{
 				Name:         "Codex",
@@ -51,7 +50,21 @@ func New() *Provider {
 					"Ensure local Codex history/config paths are readable.",
 				},
 			},
-			Dashboard: dashboardWidget(),
+			Dashboard: shared.Dashboard([]string{"codex_credit_percent_used", "rate_limit_primary", "rate_limit_secondary", "rate_limit_code_review_primary"}, map[string]string{
+				"rate_limit_primary":               "5-Hour Quota",
+				"rate_limit_secondary":             "Weekly Quota",
+				"rate_limit_code_review_primary":   "Code Review Limit",
+				"rate_limit_code_review_secondary": "Code Review Secondary",
+				"plan_percent_used":                "Plan Used",
+				"plan_auto_percent_used":           "Auto Used",
+				"plan_api_percent_used":            "API Used",
+				"composer_requests":                "Composer Req",
+				"composer_context_pct":             "Avg Context",
+				"codex_credit_limit":               "Credits Used",
+				"codex_credit_percent_used":        "Credits Used %",
+				"codex_credit_burn_rate":           "Credit Burn Rate",
+				"codex_credit_runout_hours":        "Credit Runout",
+			}),
 		}),
 		creditHistory: make(map[string][]creditUsageObservation),
 	}
@@ -122,7 +135,6 @@ func (c *creditInfo) UnmarshalJSON(data []byte) error {
 
 type versionInfo struct {
 	LatestVersion string `json:"latest_version"`
-	LastCheckedAt string `json:"last_checked_at"`
 }
 
 type authFile struct {
@@ -136,7 +148,6 @@ type authTokens struct {
 }
 
 type usagePayload struct {
-	UserID               string                 `json:"user_id,omitempty"`
 	AccountID            string                 `json:"account_id,omitempty"`
 	Email                string                 `json:"email,omitempty"`
 	PlanType             string                 `json:"plan_type,omitempty"`
@@ -160,8 +171,6 @@ type usageRateLimitStatus struct {
 }
 
 type usageLimitDetails struct {
-	Allowed         bool             `json:"allowed"`
-	LimitReached    bool             `json:"limit_reached"`
 	PrimaryWindow   *usageWindowInfo `json:"primary_window,omitempty"`
 	SecondaryWindow *usageWindowInfo `json:"secondary_window,omitempty"`
 	Primary         *usageWindowInfo `json:"primary,omitempty"`

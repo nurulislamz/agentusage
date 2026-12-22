@@ -7,13 +7,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/parsers"
 )
 
 // ApplyStatusFromResponse sets snap.Status and snap.Message based on the HTTP
@@ -50,9 +52,9 @@ func ApplyStatusFromCode(statusCode int, snap *core.UsageSnapshot, keyHint strin
 }
 
 func ApplyStandardRateLimits(resp *http.Response, snap *core.UsageSnapshot) {
-	parsers.ApplyRateLimitGroup(resp.Header, snap, "rpm", "requests", "1m",
+	ApplyRateLimitGroup(resp.Header, snap, "rpm", "requests", "1m",
 		"x-ratelimit-limit-requests", "x-ratelimit-remaining-requests", "x-ratelimit-reset-requests")
-	parsers.ApplyRateLimitGroup(resp.Header, snap, "tpm", "tokens", "1m",
+	ApplyRateLimitGroup(resp.Header, snap, "tpm", "tokens", "1m",
 		"x-ratelimit-limit-tokens", "x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens")
 }
 
@@ -141,7 +143,7 @@ func ProbeRateLimits(ctx context.Context, url, apiKey string, snap *core.UsageSn
 	}
 	defer resp.Body.Close()
 
-	for k, v := range parsers.RedactHeaders(resp.Header) {
+	for k, v := range RedactHeaders(resp.Header) {
 		snap.Raw[k] = v
 	}
 
@@ -189,4 +191,140 @@ func AnyPathModifiedAfter(paths []string, since time.Time) bool {
 		}
 	}
 	return false
+}
+
+// Base centralizes provider metadata and dashboard configuration. Provider
+// packages embed it and implement only Fetch.
+type Base struct {
+	spec       core.ProviderSpec
+	HTTPClient *http.Client
+}
+
+// NewBase fills spec defaults: ID "unknown", Name from ID, DocsURL from DocURL.
+func NewBase(spec core.ProviderSpec) Base {
+	if spec.ID == "" {
+		spec.ID = "unknown"
+	}
+	if spec.Info.Name == "" {
+		spec.Info.Name = spec.ID
+	}
+	if spec.Setup.DocsURL == "" {
+		spec.Setup.DocsURL = spec.Info.DocURL
+	}
+	return Base{spec: spec}
+}
+
+// Client returns the configured HTTP client, or one with a 30-second timeout.
+func (b Base) Client() *http.Client {
+	if b.HTTPClient != nil {
+		return b.HTTPClient
+	}
+	return &http.Client{Timeout: 30 * time.Second}
+}
+
+func (b Base) ID() string                  { return b.spec.ID }
+func (b Base) Describe() core.ProviderInfo { return b.spec.Info }
+func (b Base) Spec() core.ProviderSpec     { return b.spec }
+
+// DashboardWidget falls back to the default widget when the spec sets none.
+func (b Base) DashboardWidget() core.DashboardWidget {
+	if b.spec.Dashboard.IsZero() {
+		return core.DefaultDashboardWidget()
+	}
+	return b.spec.Dashboard
+}
+
+// Dashboard is the default widget with a provider's gauge order and labels.
+func Dashboard(priority []string, labels map[string]string) core.DashboardWidget {
+	w := core.DefaultDashboardWidget()
+	w.GaugePriority = priority
+	maps.Copy(w.MetricLabelOverrides, labels)
+	return w
+}
+
+// SanitizeMetricName lowercases name and joins its alphanumeric runs with
+// single underscores, for use in metric keys.
+func SanitizeMetricName(name string) string {
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastUnderscore = false
+		} else if !lastUnderscore && b.Len() > 0 {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	return strings.TrimSuffix(b.String(), "_")
+}
+
+// ApplyRateLimitGroup records one limit/remaining/reset header triple as the
+// metric key (and its reset as key+"_reset") when either count is present.
+func ApplyRateLimitGroup(h http.Header, snap *core.UsageSnapshot, key, unit, window, limitH, remainH, resetH string) {
+	limit, remaining := parseFloat(h.Get(limitH)), parseFloat(h.Get(remainH))
+	if snap == nil || (limit == nil && remaining == nil) {
+		return
+	}
+	snap.EnsureMaps()
+	snap.Metrics[key] = core.Metric{Limit: limit, Remaining: remaining, Unit: unit, Window: window}
+	if t := parseResetTime(h.Get(resetH)); t != nil {
+		snap.Resets[key+"_reset"] = *t
+	}
+}
+
+func parseFloat(val string) *float64 {
+	f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+	if err != nil {
+		return nil
+	}
+	return &f
+}
+
+// parseResetTime accepts a unix timestamp, an RFC 3339 time or a duration
+// from now.
+func parseResetTime(val string) *time.Time {
+	val = strings.TrimSpace(val)
+	if ts, err := strconv.ParseFloat(val, 64); err == nil && ts > 1_000_000_000 {
+		t := time.Unix(int64(ts), 0)
+		return &t
+	}
+	if t, err := time.Parse(time.RFC3339, val); err == nil {
+		return &t
+	}
+	if d, err := time.ParseDuration(val); err == nil {
+		t := time.Now().Add(d)
+		return &t
+	}
+	return nil
+}
+
+// RedactHeaders flattens headers, masking credential-bearing ones.
+func RedactHeaders(headers http.Header) map[string]string {
+	out := make(map[string]string, len(headers))
+	for k, vals := range headers {
+		val := strings.Join(vals, ", ")
+		switch strings.ToLower(k) {
+		case "authorization", "x-api-key", "cookie":
+			if len(val) > 8 {
+				val = val[:4] + "..." + val[len(val)-4:]
+			} else {
+				val = "****"
+			}
+		}
+		out[k] = val
+	}
+	return out
+}
+
+// Truncate shortens s to maxLen runes, appending "…" if truncated.
+func Truncate(s string, maxLen int) string {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	if maxLen <= 1 {
+		return "…"
+	}
+	return string(runes[:maxLen-1]) + "…"
 }

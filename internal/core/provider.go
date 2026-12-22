@@ -10,13 +10,12 @@ import (
 )
 
 type AccountConfig struct {
-	ID         string `json:"id"`
-	Provider   string `json:"provider"`
-	Auth       string `json:"auth,omitempty"`        // "api_key", "oauth", "cli", "local", "token", "browser_session"
-	APIKeyEnv  string `json:"api_key_env,omitempty"` // env var name holding the API key
-	APIKey     string `json:"api_key,omitempty"`     // direct inline API key
-	Cookie     string `json:"cookie,omitempty"`      // direct inline session cookie (e.g. for web console enrichment)
-	ProbeModel string `json:"probe_model,omitempty"` // model to use for probe requests
+	ID        string `json:"id"`
+	Provider  string `json:"provider"`
+	Auth      string `json:"auth,omitempty"`        // "api_key", "oauth", "cli", "local", "token", "browser_session"
+	APIKeyEnv string `json:"api_key_env,omitempty"` // env var name holding the API key
+	APIKey    string `json:"api_key,omitempty"`     // direct inline API key
+	Cookie    string `json:"cookie,omitempty"`      // direct inline session cookie (e.g. for web console enrichment)
 
 	// BrowserCookie identifies the (domain, cookie_name, source_browser)
 	// triple used for browser-session-auth providers. Persisted alongside
@@ -180,8 +179,7 @@ func resolveOpenCodeAuthKey(accountID string) string {
 			continue
 		}
 		var payload map[string]struct {
-			Type string `json:"type"`
-			Key  string `json:"key"`
+			Key string `json:"key"`
 		}
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			continue
@@ -257,4 +255,105 @@ type UsageProvider interface {
 // On error, callers assume changed=true (safe fallback).
 type ChangeDetector interface {
 	HasChanged(acct AccountConfig, since time.Time) (bool, error)
+}
+
+type ProviderAuthType string
+
+const (
+	ProviderAuthTypeAPIKey ProviderAuthType = "api_key"
+	ProviderAuthTypeOAuth  ProviderAuthType = "oauth"
+	ProviderAuthTypeCLI    ProviderAuthType = "cli"
+	ProviderAuthTypeLocal  ProviderAuthType = "local"
+	ProviderAuthTypeToken  ProviderAuthType = "token"
+	// ProviderAuthTypeBrowserSession means the provider authenticates via a
+	// session cookie extracted from the user's logged-in browser. Used for
+	// dashboard-gated providers that don't accept bearer tokens for billing /
+	// usage / account endpoints (OpenAI platform, Anthropic console, OpenCode
+	// console, Perplexity console, Google AI Studio).
+	ProviderAuthTypeBrowserSession ProviderAuthType = "browser_session"
+)
+
+// BrowserCookieRef points at the (domain, cookie name) pair agentUsage should
+// extract from the user's browser to authenticate console-API requests for a
+// provider. The actual cookie value is never persisted in this struct — it
+// lives in the credentials store and is re-extracted from the browser on
+// every poll.
+type BrowserCookieRef struct {
+	// Domain the cookie is set on (e.g. ".opencode.ai", ".perplexity.ai").
+	// Leading dot is optional; matchers normalize.
+	Domain string `json:"domain,omitempty"`
+	// CookieName is the literal cookie name (e.g. "auth",
+	// "__Secure-next-auth.session-token").
+	CookieName string `json:"cookie_name,omitempty"`
+	// SourceBrowser is the browser the cookie was last extracted from
+	// ("chrome", "firefox", "safari", "edge", "brave"). Auto-discovered on
+	// first connect; persisted so subsequent polls go straight to that
+	// browser instead of probing all.
+	SourceBrowser string `json:"source_browser,omitempty"`
+}
+
+// ProviderAuthSpec defines how a provider authenticates and how users configure it.
+type ProviderAuthSpec struct {
+	Type             ProviderAuthType
+	APIKeyEnv        string
+	DefaultAccountID string
+
+	// SupplementalTypes lists additional auth methods the provider can use
+	// alongside Type. Most providers leave this nil — only relevant when a
+	// provider supports multiple credential paths (e.g. OpenCode supports
+	// both API-key probe of the Zen surface AND a richer browser-session
+	// probe of its console RPCs).
+	SupplementalTypes []ProviderAuthType
+
+	// BrowserCookieDomain / BrowserCookieName describe the cookie the
+	// provider's browser-session auth path reads. Required when Type or
+	// SupplementalTypes contain ProviderAuthTypeBrowserSession.
+	BrowserCookieDomain string
+	BrowserCookieName   string
+
+	// BrowserConsoleURL is the URL agentUsage opens in the user's default
+	// browser when they click "Connect via browser" for this provider.
+	// Optional — falls back to "https://" + BrowserCookieDomain if empty.
+	BrowserConsoleURL string
+}
+
+// ProviderSetupSpec describes setup entry points and quickstart instructions.
+type ProviderSetupSpec struct {
+	DocsURL    string
+	Quickstart []string
+}
+
+// ProviderSpec is the canonical provider definition used for registration and UI metadata.
+type ProviderSpec struct {
+	ID        string
+	Info      ProviderInfo
+	Auth      ProviderAuthSpec
+	Setup     ProviderSetupSpec
+	Dashboard DashboardWidget
+}
+
+// DashboardWidget says which of a provider's metrics the dashboards show.
+type DashboardWidget struct {
+	// GaugePriority lists the quota metrics to show, in display order.
+	GaugePriority []string
+	// MetricLabelOverrides maps metric keys to display names.
+	MetricLabelOverrides map[string]string
+}
+
+// IsZero reports whether the widget was left unset.
+func (w DashboardWidget) IsZero() bool {
+	return len(w.GaugePriority) == 0 && len(w.MetricLabelOverrides) == 0
+}
+
+// DefaultDashboardWidget is used by providers that don't define their own.
+func DefaultDashboardWidget() DashboardWidget {
+	return DashboardWidget{
+		GaugePriority: []string{"spend_limit", "plan_spend", "credits", "credit_balance"},
+		MetricLabelOverrides: map[string]string{
+			"plan_percent_used":    "Plan Used",
+			"plan_total_spend_usd": "Total Plan Spend",
+			"spend_limit":          "Spend Limit",
+			"individual_spend":     "Individual Spend",
+		},
+	}
 }

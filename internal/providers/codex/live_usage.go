@@ -2,12 +2,14 @@ package codex
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -72,7 +74,7 @@ func (p *Provider) fetchLiveUsage(ctx context.Context, acct core.AccountConfig, 
 		return false, fmt.Errorf("%w: HTTP %d", errLiveUsageAuth, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("codex: live usage HTTP %d: %s", resp.StatusCode, truncateForError(string(body), maxHTTPErrorBodySize))
+		return false, fmt.Errorf("codex: live usage HTTP %d: %s", resp.StatusCode, shared.Truncate(strings.TrimSpace(string(body)), maxHTTPErrorBodySize))
 	}
 
 	var payload usagePayload
@@ -134,7 +136,7 @@ func applyUsagePayload(payload *usagePayload, snap *core.UsageSnapshot) usageApp
 func applyUsageAdditionalLimits(additional []usageAdditionalLimit, snap *core.UsageSnapshot) int {
 	applied := 0
 	for _, extra := range additional {
-		limitID := sanitizeMetricName(core.FirstNonEmpty(extra.MeteredFeature, extra.LimitName))
+		limitID := cmp.Or(shared.SanitizeMetricName(core.FirstNonEmpty(extra.MeteredFeature, extra.LimitName)), "unknown")
 		if limitID == "" || limitID == "codex" {
 			continue
 		}
@@ -246,10 +248,10 @@ func resolveWindowUsedPercent(window *usageWindowInfo) (float64, bool) {
 		return 0, false
 	}
 	if window.UsedPercent != nil {
-		return clampPercent(*window.UsedPercent), true
+		return min(max(*window.UsedPercent, 0), 100), true
 	}
 	if window.RemainingPercent != nil {
-		return clampPercent(100 - *window.RemainingPercent), true
+		return min(max(100-*window.RemainingPercent, 0), 100), true
 	}
 	return 0, false
 }
@@ -294,16 +296,6 @@ func clearRateLimitMetrics(snap *core.UsageSnapshot) {
 			delete(snap.Resets, key)
 		}
 	}
-}
-
-func clampPercent(v float64) float64 {
-	if v < 0 {
-		return 0
-	}
-	if v > 100 {
-		return 100
-	}
-	return v
 }
 
 func secondsToMinutes(seconds int) int {
@@ -381,37 +373,176 @@ func usageURLForBase(baseURL string) string {
 	return baseURL + "/api/codex/usage"
 }
 
-func truncateForError(value string, max int) string {
-	return shared.Truncate(strings.TrimSpace(value), max)
+type codexCLIRateLimitsSnapshot struct {
+	Credits           *usageCredits       `json:"credits,omitempty"`
+	IndividualLimit   *creditLimitDetails `json:"individual_limit,omitempty"`
+	IndividualLimitV2 *creditLimitDetails `json:"individualLimit,omitempty"`
+	PlanType          string              `json:"plan_type,omitempty"`
+	PlanTypeV2        string              `json:"planType,omitempty"`
 }
 
-func sanitizeMetricName(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
-	if name == "" {
-		return "unknown"
+type codexCLIRateLimitsResult struct {
+	RateLimits            *codexCLIRateLimitsSnapshot           `json:"rate_limits,omitempty"`
+	RateLimitsV2          *codexCLIRateLimitsSnapshot           `json:"rateLimits,omitempty"`
+	RateLimitsByLimitID   map[string]codexCLIRateLimitsSnapshot `json:"rate_limits_by_limit_id,omitempty"`
+	RateLimitsByLimitIDV2 map[string]codexCLIRateLimitsSnapshot `json:"rateLimitsByLimitId,omitempty"`
+}
+
+type codexRPCMessage struct {
+	ID     json.RawMessage `json:"id,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  json.RawMessage `json:"error,omitempty"`
+}
+
+var fetchCodexRateLimitsRPC = fetchCodexRateLimitsRPCProcess
+
+func (p *Provider) fetchCLIRateLimits(ctx context.Context, acct core.AccountConfig, configDir string, snap *core.UsageSnapshot) (bool, error) {
+	authPath := filepath.Join(configDir, "auth.json")
+	if override := acct.Hint("auth_file", ""); override != "" {
+		authPath = override
+	}
+	if _, err := os.Stat(authPath); err != nil {
+		return false, nil
 	}
 
-	var b strings.Builder
-	lastUnderscore := false
-	for _, r := range name {
-		switch {
-		case r >= 'a' && r <= 'z':
-			b.WriteRune(r)
-			lastUnderscore = false
-		case r >= '0' && r <= '9':
-			b.WriteRune(r)
-			lastUnderscore = false
-		default:
-			if !lastUnderscore {
-				b.WriteByte('_')
-				lastUnderscore = true
+	result, err := fetchCodexRateLimitsRPC(ctx, acct, configDir)
+	if err != nil {
+		return false, err
+	}
+	return applyCodexCLIRateLimits(result, snap), nil
+}
+
+func applyCodexCLIRateLimits(result codexCLIRateLimitsResult, snap *core.UsageSnapshot) bool {
+	if snap == nil {
+		return false
+	}
+
+	candidates := make([]codexCLIRateLimitsSnapshot, 0, 1+len(result.RateLimitsByLimitID)+len(result.RateLimitsByLimitIDV2))
+	if result.RateLimitsV2 != nil {
+		candidates = append(candidates, *result.RateLimitsV2)
+	}
+	if result.RateLimits != nil {
+		candidates = append(candidates, *result.RateLimits)
+	}
+	for _, candidate := range result.RateLimitsByLimitIDV2 {
+		candidates = append(candidates, candidate)
+	}
+	for _, candidate := range result.RateLimitsByLimitID {
+		candidates = append(candidates, candidate)
+	}
+
+	applied := false
+	creditLimitApplied := false
+	for _, candidate := range candidates {
+		planType := core.FirstNonEmpty(candidate.PlanTypeV2, candidate.PlanType)
+		if planType != "" {
+			snap.Raw["plan_type"] = planType
+			applied = true
+		}
+		if candidate.Credits != nil {
+			applyUsageCredits(candidate.Credits, snap)
+			applied = true
+		}
+		if !creditLimitApplied {
+			details := firstCreditLimit(candidate.IndividualLimitV2, candidate.IndividualLimit)
+			if applyCreditLimitDetails(details, snap, "cli") {
+				creditLimitApplied = true
+				applied = true
 			}
 		}
 	}
-
-	out := strings.Trim(b.String(), "_")
-	if out == "" {
-		return "unknown"
+	if applied {
+		snap.Raw["quota_api"] = "cli_rpc"
 	}
-	return out
+	return applied
+}
+
+func fetchCodexRateLimitsRPCProcess(ctx context.Context, acct core.AccountConfig, configDir string) (codexCLIRateLimitsResult, error) {
+	binary := acct.Binary
+	if binary == "" {
+		binary = acct.Hint("codex_binary", "codex")
+	}
+	if strings.TrimSpace(binary) == "" {
+		binary = "codex"
+	}
+
+	rpcCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(rpcCtx, binary, "-s", "read-only", "-a", "never", "app-server")
+	cmd.Stderr = io.Discard
+	if configDir != "" {
+		cmd.Env = append(os.Environ(), "CODEX_HOME="+configDir)
+	}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: creating app-server stdin: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: creating app-server stdout: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: starting app-server: %w", err)
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 4*1024), 512*1024)
+
+	if err := writeCodexRPCRequest(stdin, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentusage","version":"dev"}}}`); err != nil {
+		return codexCLIRateLimitsResult{}, err
+	}
+	if _, err := readCodexRPCResponse(scanner, 1); err != nil {
+		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: app-server initialize failed: %w", err)
+	}
+	if err := writeCodexRPCRequest(stdin, `{"method":"initialized","params":{}}`); err != nil {
+		return codexCLIRateLimitsResult{}, err
+	}
+	if err := writeCodexRPCRequest(stdin, `{"id":2,"method":"account/rateLimits/read","params":{}}`); err != nil {
+		return codexCLIRateLimitsResult{}, err
+	}
+	message, err := readCodexRPCResponse(scanner, 2)
+	if err != nil {
+		if rpcCtx.Err() != nil {
+			return codexCLIRateLimitsResult{}, fmt.Errorf("codex: app-server rate limits timed out: %w", rpcCtx.Err())
+		}
+		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: reading app-server rate limits: %w", err)
+	}
+	if len(message.Error) > 0 && string(message.Error) != "null" {
+		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: app-server rate limits error: %s", string(message.Error))
+	}
+	var result codexCLIRateLimitsResult
+	if err := json.Unmarshal(message.Result, &result); err != nil {
+		return codexCLIRateLimitsResult{}, fmt.Errorf("codex: parsing app-server rate limits: %w", err)
+	}
+	return result, nil
+}
+
+func writeCodexRPCRequest(stdin io.Writer, request string) error {
+	if _, err := io.WriteString(stdin, request+"\n"); err != nil {
+		return fmt.Errorf("codex: writing app-server request: %w", err)
+	}
+	return nil
+}
+
+func readCodexRPCResponse(scanner *bufio.Scanner, id int) (codexRPCMessage, error) {
+	for scanner.Scan() {
+		var message codexRPCMessage
+		if err := json.Unmarshal(scanner.Bytes(), &message); err != nil {
+			continue
+		}
+		if strings.TrimSpace(string(message.ID)) == fmt.Sprintf("%d", id) {
+			return message, nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return codexRPCMessage{}, fmt.Errorf("reading app-server response: %w", err)
+	}
+	return codexRPCMessage{}, fmt.Errorf("app-server returned no response for request %d", id)
 }

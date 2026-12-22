@@ -47,22 +47,16 @@ func (e *APIError) IsRateLimited() bool {
 }
 
 type quotaSummaryResponse struct {
-	Groups      []quotaGroup `json:"groups"`
-	Description string       `json:"description,omitempty"`
+	Groups []quotaGroup `json:"groups"`
 }
 
 type quotaGroup struct {
-	Buckets     []quotaBucket `json:"buckets"`
-	DisplayName string        `json:"displayName,omitempty"`
-	Description string        `json:"description,omitempty"`
+	Buckets []quotaBucket `json:"buckets"`
 }
 
 type quotaBucket struct {
 	BucketID          string   `json:"bucketId"`
-	DisplayName       string   `json:"displayName,omitempty"`
-	Window            string   `json:"window,omitempty"`
 	ResetTime         string   `json:"resetTime,omitempty"`
-	Description       string   `json:"description,omitempty"`
 	RemainingFraction *float64 `json:"remainingFraction"`
 }
 
@@ -135,8 +129,7 @@ type availableModelsResponse struct {
 }
 
 type availableModel struct {
-	DisplayName string `json:"displayName,omitempty"`
-	QuotaInfo   *struct {
+	QuotaInfo *struct {
 		RemainingFraction *float64 `json:"remainingFraction"`
 		ResetTime         string   `json:"resetTime,omitempty"`
 	} `json:"quotaInfo,omitempty"`
@@ -201,4 +194,26 @@ func geminiBuckets(resp availableModelsResponse, now time.Time) map[string]quota
 		out[bucket] = quotaBucketState{RemainingFraction: &frac, ResetTime: reset.UTC().Format(time.RFC3339)}
 	}
 	return out
+}
+
+// Internal projection types shared by the API parser and quota metrics.
+type quotaPayload struct {
+	Model      quotaModel                  `json:"model"`
+	Quota      map[string]quotaBucketState `json:"quota"`
+	Product    string                      `json:"product"`
+	PlanTier   string                      `json:"plan_tier"`
+	Email      string                      `json:"email"`
+	ReceivedAt time.Time                   `json:"received_at"`
+}
+
+type quotaModel struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+}
+
+type quotaBucketState struct {
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	ResetTime         string   `json:"reset_time"`
+	ResetInSeconds    *int64   `json:"reset_in_seconds"`
+	Disabled          bool     `json:"disabled"`
 }

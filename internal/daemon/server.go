@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,6 +23,7 @@ import (
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers"
+	"github.com/nurulislamz/agentusage/internal/version"
 )
 
 type Service struct {
@@ -258,4 +263,226 @@ func providersByID() map[string]core.UsageProvider {
 		out[provider.ID()] = provider
 	}
 	return out
+}
+
+// socketFileLooksLikeSocket reports whether an existing path could be a unix
+// domain socket. Windows materializes AF_UNIX sockets as regular files that
+// never report os.ModeSocket, so there any non-directory may be a (stale)
+// socket and the dial-probe in EnsureSocketPathAvailable decides.
+func socketFileLooksLikeSocket(info os.FileInfo) bool {
+	if runtime.GOOS == "windows" {
+		return !info.IsDir()
+	}
+	return info.Mode()&os.ModeSocket != 0
+}
+
+func (s *Service) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":                 "ok",
+		"daemon_version":         strings.TrimSpace(version.Version),
+		"api_version":            APIVersion,
+		"provider_registry_hash": ProviderRegistryHash(),
+	})
+}
+
+func (s *Service) handlePoll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	wait := r.URL.Query().Get("wait") == "1"
+	force := r.URL.Query().Get("force") == "1"
+	accountID := strings.TrimSpace(r.URL.Query().Get("account_id"))
+	if wait {
+		s.pollProvidersTargeted(r.Context(), accountID, true, force)
+		writeJSON(w, http.StatusOK, map[string]any{"status": "polled"})
+		return
+	}
+	s.RequestPoll()
+	writeJSON(w, http.StatusOK, map[string]any{"status": "kicked"})
+}
+
+func (s *Service) handleReadModel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req ReadModelRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("decode read-model request: %v", err))
+		return
+	}
+
+	if len(req.Accounts) == 0 {
+		configReq, configErr := buildReadModelRequestFromConfigFunc()
+		if configErr != nil || len(configReq.Accounts) == 0 {
+			writeJSON(w, http.StatusOK, ReadModelResponse{Snapshots: map[string]core.UsageSnapshot{}})
+			return
+		}
+		configReq.Refresh = req.Refresh
+		req = configReq
+	}
+
+	snapshots := s.computeReadModel(req)
+	writeJSON(w, http.StatusOK, ReadModelResponse{Snapshots: snapshots})
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func (s *Service) infof(event, format string, args ...any) {
+	if s == nil || !s.cfg.Verbose {
+		return
+	}
+	if strings.TrimSpace(format) == "" {
+		log.Printf("daemon level=info event=%s", event)
+		return
+	}
+	log.Printf("daemon level=info event=%s %s", event, fmt.Sprintf(format, args...))
+}
+
+func (s *Service) warnf(event, format string, args ...any) {
+	if s == nil || !s.cfg.Verbose {
+		return
+	}
+	if strings.TrimSpace(format) == "" {
+		log.Printf("daemon level=warn event=%s", event)
+		return
+	}
+	log.Printf("daemon level=warn event=%s %s", event, fmt.Sprintf(format, args...))
+}
+
+func (s *Service) shouldLog(key string, interval time.Duration) bool {
+	if s == nil {
+		return false
+	}
+	return s.logThrottle.Allow(key, interval, time.Now())
+}
+
+func (s *Service) computeReadModel(req ReadModelRequest) map[string]core.UsageSnapshot {
+	templates := ReadModelTemplatesFromRequest(req, disabledAccountsFromConfigFunc())
+	if len(templates) == 0 {
+		return map[string]core.UsageSnapshot{}
+	}
+
+	s.pollStateMu.Lock()
+	defer s.pollStateMu.Unlock()
+
+	for accountID := range templates {
+		state := s.pollState[accountID]
+		if state == nil || !state.hasSnap {
+			continue
+		}
+		templates[accountID] = state.lastSnap.DeepClone()
+	}
+	return templates
+}
+
+// ProviderRegistryHash returns a stable fingerprint for the set of registered providers.
+func ProviderRegistryHash() string {
+	all := providers.AllProviders()
+	if len(all) == 0 {
+		return ""
+	}
+
+	rawIDs := make([]string, 0, len(all))
+	for _, provider := range all {
+		id := strings.TrimSpace(provider.ID())
+		if id == "" {
+			id = strings.TrimSpace(provider.Spec().ID)
+		}
+		rawIDs = append(rawIDs, id)
+	}
+	ids := core.SortedCompactStrings(rawIDs)
+	if len(ids) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strings.Join(ids, ",")))
+	return hex.EncodeToString(sum[:])
+}
+
+const snapshotStoreVersion = 1
+
+type snapshotFile struct {
+	Version   int                           `json:"version"`
+	UpdatedAt time.Time                     `json:"updated_at"`
+	Snapshots map[string]core.UsageSnapshot `json:"snapshots"`
+}
+
+// SnapshotStore persists the latest UsageSnapshot per account in a single JSON file.
+type SnapshotStore struct {
+	path string
+	mu   sync.Mutex
+}
+
+func NewSnapshotStore(path string) *SnapshotStore {
+	return &SnapshotStore{path: path}
+}
+
+// Load reads the latest snapshots from disk. A missing file returns an empty map
+// and nil error.
+func (s *SnapshotStore) Load() (map[string]core.UsageSnapshot, error) {
+	if s == nil || s.path == "" {
+		return map[string]core.UsageSnapshot{}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]core.UsageSnapshot{}, nil
+		}
+		return nil, fmt.Errorf("read snapshots file %s: %w", s.path, err)
+	}
+	var file snapshotFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, fmt.Errorf("parse snapshots file %s: %w", s.path, err)
+	}
+	if file.Snapshots == nil {
+		return map[string]core.UsageSnapshot{}, nil
+	}
+	return file.Snapshots, nil
+}
+
+// Save atomically writes the full snapshot map to disk with mode 0600.
+func (s *SnapshotStore) Save(snapshots map[string]core.UsageSnapshot, updatedAt time.Time) error {
+	if s == nil || s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if snapshots == nil {
+		snapshots = map[string]core.UsageSnapshot{}
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	payload, err := json.MarshalIndent(snapshotFile{
+		Version:   snapshotStoreVersion,
+		UpdatedAt: updatedAt.UTC(),
+		Snapshots: snapshots,
+	}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal snapshots file: %w", err)
+	}
+	payload = append(payload, '\n')
+
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create snapshots dir %s: %w", dir, err)
+	}
+	if err := core.WriteFileAtomic(s.path, payload); err != nil {
+		return fmt.Errorf("write snapshots file %s: %w", s.path, err)
+	}
+	return nil
 }

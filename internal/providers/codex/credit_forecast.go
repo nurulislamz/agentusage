@@ -84,7 +84,7 @@ func applyCreditLimitDetails(details *creditLimitDetails, snap *core.UsageSnapsh
 		if !hasRemainingPercent {
 			return false
 		}
-		used = limit * (100 - clampPercent(remainingPercent)) / 100
+		used = limit * (100 - min(max(remainingPercent, 0), 100)) / 100
 	}
 
 	if used < 0 {

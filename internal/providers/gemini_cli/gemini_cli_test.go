@@ -18,16 +18,13 @@ func TestFetch_ReadsLocalData(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	creds := oauthCreds{
-		AccessToken: "ya29.test",
-		Scope:       "openid https://www.googleapis.com/auth/cloud-platform",
-		TokenType:   "Bearer",
-		ExpiryDate:  4102444800000, // 2100-01-01 in millis
+		Scope:      "openid https://www.googleapis.com/auth/cloud-platform",
+		ExpiryDate: 4102444800000, // 2100-01-01 in millis
 	}
 	writeJSON(t, filepath.Join(tmpDir, "oauth_creds.json"), creds)
 
 	accounts := googleAccounts{
 		Active: "test@example.com",
-		Old:    []string{"old@example.com"},
 	}
 	writeJSON(t, filepath.Join(tmpDir, "google_accounts.json"), accounts)
 
@@ -75,8 +72,7 @@ func TestFetch_ExpiredOAuth(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	creds := oauthCreds{
-		AccessToken: "ya29.expired",
-		ExpiryDate:  1000000000000, // 2001 — long expired
+		ExpiryDate: 1000000000000, // 2001 — long expired
 	}
 	writeJSON(t, filepath.Join(tmpDir, "oauth_creds.json"), creds)
 
@@ -142,7 +138,6 @@ func TestFetch_UsageAPI(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	creds := oauthCreds{
-		AccessToken:  "ya29.expired",
 		ExpiryDate:   1000000000000, // 2001 — expired
 		RefreshToken: "1//refresh-token-test",
 	}
@@ -231,8 +226,7 @@ func TestFetch_QuotaLimitMessageFallback(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	writeJSON(t, filepath.Join(tmpDir, "oauth_creds.json"), oauthCreds{
-		AccessToken: "ya29.test",
-		ExpiryDate:  4102444800000,
+		ExpiryDate: 4102444800000,
 		// No refresh token to force local-only mode.
 	})
 	writeJSON(t, filepath.Join(tmpDir, "google_accounts.json"), googleAccounts{Active: "test@example.com"})
@@ -379,4 +373,70 @@ func writeJSON(t *testing.T, path string, v interface{}) {
 
 func float64Ptr(v float64) *float64 {
 	return &v
+}
+
+func testGeminiCLIAccount(id, configDir string) core.AccountConfig {
+	acct := core.AccountConfig{
+		ID:       id,
+		Provider: "gemini_cli",
+		// A missing binary keeps Fetch from running the machine's real
+		// `gemini --version`.
+		Binary:       filepath.Join(configDir, "no-gemini-binary"),
+		RuntimeHints: map[string]string{"config_dir": configDir},
+	}
+	acct.SetHint("config_dir", configDir)
+	return acct
+}
+
+// stubOAuthClient makes token refreshes use a fake client for the test.
+func stubOAuthClient(t *testing.T) {
+	t.Helper()
+	orig := loadOAuthClient
+	loadOAuthClient = func() (oauthClient, error) {
+		return oauthClient{id: "123-test.apps.googleusercontent.com", secret: "GOCSPX-test"}, nil
+	}
+	t.Cleanup(func() { loadOAuthClient = orig })
+}
+
+func TestFindOAuthClientIn(t *testing.T) {
+	const (
+		id     = "123456789-abcdef.apps.googleusercontent.com"
+		secret = "GOCSPX-fake_Secret-value"
+	)
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("bundle", func(t *testing.T) {
+		pkg := t.TempDir()
+		write(filepath.Join(pkg, "bundle", "chunk-A.js"), `var OTHER_SECRET = "GOCSPX-unrelated";`)
+		write(filepath.Join(pkg, "bundle", "chunk-B.js"),
+			`var OAUTH_CLIENT_ID = "`+id+`";`+"\n"+`var OAUTH_CLIENT_SECRET = "`+secret+`";`)
+		got, ok := findOAuthClientIn(pkg)
+		if !ok || got.id != id || got.secret != secret {
+			t.Fatalf("got %+v ok=%v", got, ok)
+		}
+	})
+
+	t.Run("legacy core package", func(t *testing.T) {
+		pkg := t.TempDir()
+		write(filepath.Join(pkg, "node_modules", "@google", "gemini-cli-core", "dist", "src", "code_assist", "oauth2.js"),
+			`const OAUTH_CLIENT_ID = '`+id+`';`+"\n"+`const OAUTH_CLIENT_SECRET = '`+secret+`';`)
+		got, ok := findOAuthClientIn(pkg)
+		if !ok || got.id != id || got.secret != secret {
+			t.Fatalf("got %+v ok=%v", got, ok)
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		if _, ok := findOAuthClientIn(t.TempDir()); ok {
+			t.Fatal("expected not found")
+		}
+	})
 }

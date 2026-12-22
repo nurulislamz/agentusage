@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
@@ -189,21 +191,20 @@ func getPathMutex(canonicalPath string) *sync.Mutex {
 	return m
 }
 
-func lockTokenFile(path string) (func(), error) {
+// lockTokenFile serializes refreshes of one token file: a mutex per path
+// within this process and a best-effort file lock across processes, since a
+// refresh token can be single-use. If the file lock can't be taken, the
+// caller proceeds holding only the in-process mutex.
+func lockTokenFile(path string) func() {
 	canonical := filepath.Clean(path)
 	memLock := getPathMutex(canonical)
 	memLock.Lock()
-
-	flockUnlock, err := lockCredentialFile(canonical)
-	if err != nil {
-		memLock.Unlock()
-		return nil, err
-	}
-
+	fl := flock.New(canonical + ".lock")
+	_ = fl.Lock()
 	return func() {
-		flockUnlock()
+		_ = fl.Unlock()
 		memLock.Unlock()
-	}, nil
+	}
 }
 
 func configDir(acct core.AccountConfig) string {
@@ -228,6 +229,38 @@ func configDir(acct core.AccountConfig) string {
 		return filepath.Join(home, ".gemini", "antigravity-cli")
 	}
 	return ""
+}
+
+// BoxStatus reports how far the agy-box profile ~/.agy-containers/<box> is
+// set up: "Ready", "Authenticated" or "Initialized".
+func BoxStatus(box string) string {
+	home, _ := os.UserHomeDir()
+	return boxStatus(filepath.Join(home, ".agy-containers", box))
+}
+
+func boxStatus(profileDir string) string {
+	isFile := func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && !info.IsDir()
+	}
+	gemini := filepath.Join(profileDir, ".gemini")
+	if token := filepath.Join(gemini, "antigravity-cli", oauthTokenFile); isFile(token) {
+		var p struct {
+			Token struct {
+				AccessToken string `json:"access_token"`
+			} `json:"token"`
+			AccessToken string `json:"access_token"`
+		}
+		if data, err := os.ReadFile(token); err == nil && json.Unmarshal(data, &p) == nil &&
+			strings.TrimSpace(p.Token.AccessToken+p.AccessToken) != "" {
+			return "Ready"
+		}
+		return "Authenticated"
+	}
+	if isFile(filepath.Join(gemini, "oauth_creds.json")) || isFile(filepath.Join(gemini, "gemini-credentials.json")) {
+		return "Authenticated"
+	}
+	return "Initialized"
 }
 
 func tokenFilePath(acct core.AccountConfig) string {
@@ -363,25 +396,7 @@ func writeOAuthToken(path string, payload oauthTokenFilePayload) error {
 		return err
 	}
 
-	tmp, err := os.CreateTemp(dir, ".antigravity-oauth-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, path)
+	return core.WriteFileAtomic(path, data)
 }
 
 func tokenExpired(tok oauthToken, now time.Time) bool {
@@ -532,8 +547,7 @@ func doTokenRefreshRequest(ctx context.Context, refreshToken string, client *htt
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 			var errPayload struct {
-				Error            string `json:"error"`
-				ErrorDescription string `json:"error_description"`
+				Error string `json:"error"`
 			}
 			_ = json.Unmarshal(body, &errPayload)
 			reason := errPayload.Error
@@ -607,11 +621,7 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 	}
 
 	// Token expired or forced: coordinate per canonical path
-	unlock, lockErr := lockTokenFile(path)
-	if lockErr != nil {
-		return "", path, false, fmt.Errorf("lock token file: %w", lockErr)
-	}
-	defer unlock()
+	defer lockTokenFile(path)()
 
 	// Re-read under lock in case another caller or process already refreshed it
 	reloaded, err := loadOAuthToken(path)

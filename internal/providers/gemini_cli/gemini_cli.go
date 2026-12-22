@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
@@ -27,12 +26,12 @@ const (
 )
 
 type Provider struct {
-	providerbase.Base
+	shared.Base
 }
 
 func New() *Provider {
 	return &Provider{
-		Base: providerbase.New(core.ProviderSpec{
+		Base: shared.NewBase(core.ProviderSpec{
 			ID: "gemini_cli",
 			Info: core.ProviderInfo{
 				Name:         "Gemini CLI",
@@ -48,23 +47,26 @@ func New() *Provider {
 					"Verify OAuth credentials are available in the Gemini CLI config directory.",
 				},
 			},
-			Dashboard: dashboardWidget(),
+			Dashboard: shared.Dashboard([]string{"quota", "quota_pro", "quota_flash"}, map[string]string{
+				"quota":                  "Usage (Worst Model)",
+				"quota_pro":              "Pro Usage",
+				"quota_flash":            "Flash Usage",
+				"quota_models_tracked":   "Tracked Usage Models",
+				"quota_models_low":       "Low Usage Models",
+				"quota_models_exhausted": "Exhausted Usage Models",
+			}),
 		}),
 	}
 }
 
 type oauthCreds struct {
-	AccessToken  string `json:"access_token"`
 	Scope        string `json:"scope"`
-	TokenType    string `json:"token_type"`
-	IDToken      string `json:"id_token"`
 	ExpiryDate   int64  `json:"expiry_date"` // Unix millis
 	RefreshToken string `json:"refresh_token"`
 }
 
 type googleAccounts struct {
-	Active string   `json:"active"`
-	Old    []string `json:"old"`
+	Active string `json:"active"`
 }
 
 type geminiSettings struct {
@@ -74,8 +76,7 @@ type geminiSettings struct {
 		} `json:"auth"`
 	} `json:"security"`
 	General struct {
-		PreviewFeatures  bool `json:"previewFeatures"`
-		EnableAutoUpdate bool `json:"enableAutoUpdate"`
+		PreviewFeatures bool `json:"previewFeatures"`
 	} `json:"general"`
 	Experimental struct {
 		Plan bool `json:"plan"`
@@ -84,9 +85,6 @@ type geminiSettings struct {
 
 type tokenRefreshResponse struct {
 	AccessToken string `json:"access_token"`
-	ExpiresIn   int    `json:"expires_in"`
-	TokenType   string `json:"token_type"`
-	Scope       string `json:"scope"`
 }
 
 type loadCodeAssistRequest struct {
@@ -102,15 +100,13 @@ type clientMetadata struct {
 }
 
 type loadCodeAssistResponse struct {
-	CurrentTier             *geminiTierInfo            `json:"currentTier,omitempty"`
-	AllowedTiers            []geminiTierInfo           `json:"allowedTiers,omitempty"`
-	IneligibleTiers         []geminiIneligibleTier     `json:"ineligibleTiers,omitempty"`
-	CloudAICompanionProject string                     `json:"cloudaicompanionProject,omitempty"`
-	GCPManaged              bool                       `json:"gcpManaged,omitempty"`
-	UpgradeSubscriptionURI  string                     `json:"upgradeSubscriptionUri,omitempty"`
-	UpgradeSubscriptionText string                     `json:"upgradeSubscriptionText,omitempty"`
-	UpgradeSubscriptionType string                     `json:"upgradeSubscriptionType,omitempty"`
-	Diagnostics             map[string]json.RawMessage `json:"-"`
+	CurrentTier             *geminiTierInfo        `json:"currentTier,omitempty"`
+	AllowedTiers            []geminiTierInfo       `json:"allowedTiers,omitempty"`
+	IneligibleTiers         []geminiIneligibleTier `json:"ineligibleTiers,omitempty"`
+	CloudAICompanionProject string                 `json:"cloudaicompanionProject,omitempty"`
+	GCPManaged              bool                   `json:"gcpManaged,omitempty"`
+	UpgradeSubscriptionURI  string                 `json:"upgradeSubscriptionUri,omitempty"`
+	UpgradeSubscriptionType string                 `json:"upgradeSubscriptionType,omitempty"`
 }
 
 type geminiTierInfo struct {
@@ -118,15 +114,12 @@ type geminiTierInfo struct {
 	Name                               string `json:"name,omitempty"`
 	Description                        string `json:"description,omitempty"`
 	UserDefinedCloudAICompanionProject bool   `json:"userDefinedCloudaicompanionProject,omitempty"`
-	IsDefault                          bool   `json:"isDefault,omitempty"`
 	UsesGCPTOS                         bool   `json:"usesGcpTos,omitempty"`
 }
 
 type geminiIneligibleTier struct {
 	ReasonCode    string `json:"reasonCode,omitempty"`
 	ReasonMessage string `json:"reasonMessage,omitempty"`
-	TierID        string `json:"tierId,omitempty"`
-	TierName      string `json:"tierName,omitempty"`
 }
 
 type retrieveUserQuotaRequest struct {
@@ -154,21 +147,8 @@ type geminiChatFile struct {
 }
 
 type geminiChatMessage struct {
-	ID        string              `json:"id,omitempty"`
-	Type      string              `json:"type"`
-	Timestamp string              `json:"timestamp"`
-	Model     string              `json:"model"`
-	Content   json.RawMessage     `json:"content,omitempty"`
-	Tokens    *geminiMessageToken `json:"tokens,omitempty"`
-}
-
-type geminiMessageToken struct {
-	Input    int `json:"input"`
-	Output   int `json:"output"`
-	Cached   int `json:"cached"`
-	Thoughts int `json:"thoughts"`
-	Tool     int `json:"tool"`
-	Total    int `json:"total"`
+	ID      string          `json:"id,omitempty"`
+	Content json.RawMessage `json:"content,omitempty"`
 }
 
 // HasChanged reports whether Gemini CLI's local data files have been modified since the given time.

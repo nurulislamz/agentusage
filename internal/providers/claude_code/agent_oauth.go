@@ -16,7 +16,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/nurulislamz/agentusage/internal/config"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 // agentusage's own Claude sign-in. Borrowing the Claude Code CLI's token from
@@ -200,7 +203,7 @@ func postClaudeToken(ctx context.Context, fields map[string]string) (config.OAut
 		if fields["grant_type"] == "refresh_token" && signInExpiredCodes[code] {
 			return config.OAuthToken{}, ErrAgentOAuthSignInExpired
 		}
-		return config.OAuthToken{}, fmt.Errorf("claude_code: token endpoint returned %d: %s", resp.StatusCode, truncateBody(respBody, 300))
+		return config.OAuthToken{}, fmt.Errorf("claude_code: token endpoint returned %d: %s", resp.StatusCode, shared.Truncate(strings.TrimSpace(string(respBody)), 300))
 	}
 
 	var tr claudeTokenResponse
@@ -218,14 +221,6 @@ func postClaudeToken(ctx context.Context, fields map[string]string) (config.OAut
 	return token, nil
 }
 
-func truncateBody(b []byte, n int) string {
-	s := strings.TrimSpace(string(b))
-	if len(s) > n {
-		return s[:n] + "…"
-	}
-	return s
-}
-
 // agentOAuthNeedsRefresh reports whether the token is expired or about to be.
 // A token with no recorded expiry is used until the API refuses it.
 func agentOAuthNeedsRefresh(t config.OAuthToken, now time.Time) bool {
@@ -239,8 +234,8 @@ func agentOAuthNeedsRefresh(t config.OAuthToken, now time.Time) bool {
 	return !exp.After(now.Add(agentOAuthRefreshMargin))
 }
 
-// agentOAuthMu serializes renewals within this process; lockAgentOAuthFile
-// does the same across processes (daemon, `agentusage get`, the TUI), since
+// agentOAuthMu serializes renewals within this process; a best-effort file
+// lock beside the credentials file does the same across processes (daemon, `agentusage get`, the TUI), since
 // a refresh token is single-use and two concurrent renewals would kill it.
 var agentOAuthMu sync.Mutex
 
@@ -262,8 +257,9 @@ func agentOAuthAccessToken(ctx context.Context, force bool) (string, error) {
 
 	agentOAuthMu.Lock()
 	defer agentOAuthMu.Unlock()
-	unlock := lockAgentOAuthFile(path)
-	defer unlock()
+	fl := flock.New(path + ".claude-oauth.lock")
+	_ = fl.Lock() // if the file lock can't be taken, proceed unlocked
+	defer fl.Unlock()
 
 	// Re-read under the lock: another process may have renewed it already.
 	current, ok, err := config.LoadOAuthTokenFrom(path, AgentOAuthAccountID)

@@ -570,3 +570,358 @@ func (r Result) Summary() string {
 	}
 	return sb.String()
 }
+
+// MaskKey returns a redacted form of a secret suitable for logging:
+// "first4...last4" for keys longer than 12 characters, "****" otherwise.
+// Whitespace around the input is trimmed before measuring length so that
+// values pulled from rc files (which may have trailing newlines) mask the
+// same way as values pulled from env vars.
+//
+// This is the single source of truth for credential redaction across both
+// the internal/detect package and the cmd doctor --detect report.
+func MaskKey(key string) string {
+	key = strings.TrimSpace(key)
+	if len(key) <= 12 {
+		return "****"
+	}
+	return key[:4] + "..." + key[len(key)-4:]
+}
+
+// maskKey is a package-private alias kept for terse use inside the detect
+// package's own logging. New code may use either.
+func maskKey(key string) string { return MaskKey(key) }
+
+// detectCredentialFiles probes a small set of well-known credential files
+// that AI CLIs and adjacent tools write outside our existing tool detectors:
+//
+//   - Claude Code CLI on Linux/Windows: ~/.claude/.credentials.json (JSON
+//     with accessToken/refreshToken) — the file equivalent of the macOS
+//     "Claude Code-credentials" keychain entry, used on platforms without a
+//     local keychain daemon. Confirmed via Anthropic's authentication docs.
+//   - GitHub CLI: ~/.config/gh/hosts.yml (Linux/macOS) or
+//     %APPDATA%/GitHub CLI/hosts.yml (Windows). Plaintext fallback when the
+//     system keychain is unavailable; contains a usable OAuth token.
+//   - Google Cloud ADC: ~/.config/gcloud/application_default_credentials.json
+//     (or %APPDATA%/gcloud/...) — refresh token usable for Gemini / Vertex.
+//
+// We never extract OAuth refresh values into Token here — those need a
+// provider-specific refresh exchange before they're usable. We surface
+// presence with a credential_source hint so the user can see "yes, agentUsage
+// found your credential" via `agentusage detect`.
+func detectCredentialFiles(result *Result) {
+	probeClaudeCodeCredentialsFile(result)
+	probeGHHostsFile(result)
+	probeGcloudADCFile(result)
+}
+
+// probeClaudeCodeCredentialsFile annotates / creates a claude-code account
+// when the OAuth credentials file is present. Skipped on macOS — the
+// keychain probe in detectMacOSKeychainCredentials covers that platform.
+func probeClaudeCodeCredentialsFile(result *Result) {
+	if runtime.GOOS == "darwin" {
+		return
+	}
+	home := homeDir()
+	if home == "" {
+		return
+	}
+	path := filepath.Join(home, ".claude", ".credentials.json")
+	if !fileExists(path) {
+		return
+	}
+
+	// Quick parse to confirm it has an accessToken — avoids annotating on a
+	// truncated / aborted-login file. We don't expose the value.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("[detect] claude code credentials read error: %v", err)
+		return
+	}
+	var creds struct {
+		AccessToken string `json:"accessToken"`
+	}
+	if err := json.Unmarshal(data, &creds); err != nil || creds.AccessToken == "" {
+		return
+	}
+
+	source := "file:" + path
+	annotateOrCreateAccount(result, "claude-code", "claude_code", "local", source,
+		filepath.Join(home, ".claude"))
+	log.Printf("[detect] claude code credentials present at %s", path)
+}
+
+// probeGHHostsFile annotates / creates a copilot account when the gh CLI
+// stored an OAuth token in plaintext (no system keychain available, e.g.
+// CI / SSH boxes).
+func probeGHHostsFile(result *Result) {
+	home := homeDir()
+	if home == "" {
+		return
+	}
+	path := ghHostsPath(home)
+	if path == "" || !fileExists(path) {
+		return
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("[detect] gh hosts.yml read error: %v", err)
+		return
+	}
+	// hosts.yml is keyed by hostname; we only care about github.com having
+	// an oauth_token. Top-level structure is `<host>: { oauth_token: ..., user: ... }`.
+	token := githubOAuthTokenFromHostsYML(data)
+	if token == "" {
+		return
+	}
+
+	source := "file:" + path
+	annotateOrCreateAccount(result, "copilot", "copilot", "cli", source, "")
+	log.Printf("[detect] gh hosts.yml github.com oauth_token present (%s)", MaskKey(token))
+}
+
+func githubOAuthTokenFromHostsYML(data []byte) string {
+	inGitHub := false
+	for _, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimRight(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indented := line[0] == ' ' || line[0] == '\t'
+		if !indented {
+			host, _, ok := strings.Cut(trimmed, ":")
+			inGitHub = ok && strings.EqualFold(strings.TrimSpace(host), "github.com")
+			continue
+		}
+		if !inGitHub {
+			continue
+		}
+		key, value, ok := strings.Cut(trimmed, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "oauth_token") {
+			continue
+		}
+		return unquoteYAMLScalar(strings.TrimSpace(value))
+	}
+	return ""
+}
+
+func unquoteYAMLScalar(value string) string {
+	if len(value) >= 2 {
+		if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
+			return value[1 : len(value)-1]
+		}
+	}
+	if i := strings.Index(value, " #"); i >= 0 {
+		return strings.TrimSpace(value[:i])
+	}
+	return value
+}
+
+// probeGcloudADCFile surfaces presence of Application Default Credentials
+// (refresh token usable for Gemini / Vertex). We don't currently auto-create
+// a Vertex provider account — the file's mere presence is informational.
+// When the gemini_api or gemini_cli account is already registered we
+// annotate it with "you also have ADC" so users can see the relationship in
+// `agentusage detect`.
+func probeGcloudADCFile(result *Result) {
+	home := homeDir()
+	if home == "" {
+		return
+	}
+	path := gcloudADCPath(home)
+	if path == "" || !fileExists(path) {
+		return
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("[detect] gcloud ADC read error: %v", err)
+		return
+	}
+	var creds struct {
+		Type         string `json:"type"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(data, &creds); err != nil {
+		log.Printf("[detect] gcloud ADC parse error: %v", err)
+		return
+	}
+	if creds.Type != "authorized_user" || creds.RefreshToken == "" {
+		// Service-account JSON or partial file; skip.
+		return
+	}
+
+	hint := "file:" + path
+	annotated := false
+	for i := range result.Accounts {
+		if result.Accounts[i].Provider == "gemini_api" || result.Accounts[i].Provider == "gemini_cli" {
+			result.Accounts[i].SetHint("gcloud_adc", hint)
+			annotated = true
+		}
+	}
+	if annotated {
+		log.Printf("[detect] gcloud ADC present at %s (annotated existing gemini account)", path)
+	} else {
+		log.Printf("[detect] gcloud ADC present at %s (no gemini account to annotate)", path)
+	}
+}
+
+// ghHostsPath returns the platform-specific path to gh CLI's hosts.yml.
+func ghHostsPath(home string) string {
+	switch runtime.GOOS {
+	case "windows":
+		if v := os.Getenv("APPDATA"); v != "" {
+			return filepath.Join(v, "GitHub CLI", "hosts.yml")
+		}
+		return filepath.Join(home, "AppData", "Roaming", "GitHub CLI", "hosts.yml")
+	default:
+		return filepath.Join(home, ".config", "gh", "hosts.yml")
+	}
+}
+
+// gcloudADCPath returns the platform-specific path to the gcloud ADC file.
+func gcloudADCPath(home string) string {
+	switch runtime.GOOS {
+	case "windows":
+		if v := os.Getenv("APPDATA"); v != "" {
+			return filepath.Join(v, "gcloud", "application_default_credentials.json")
+		}
+		return filepath.Join(home, "AppData", "Roaming", "gcloud", "application_default_credentials.json")
+	default:
+		return filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
+	}
+}
+
+// annotateOrCreateAccount sets credential_source on an existing account with
+// the given ID, or registers a minimal new account if none exists. Used by
+// file-based and keychain-style detectors that surface presence without a
+// directly-usable Token.
+func annotateOrCreateAccount(result *Result, accountID, provider, auth, source, defaultConfigDir string) {
+	for i := range result.Accounts {
+		if result.Accounts[i].ID == accountID {
+			result.Accounts[i].SetHint("credential_source", source)
+			return
+		}
+	}
+	acct := core.AccountConfig{
+		ID:       accountID,
+		Provider: provider,
+		Auth:     auth,
+	}
+	acct.SetHint("credential_source", source)
+	if defaultConfigDir != "" {
+		acct.SetPath("config_dir", defaultConfigDir)
+	}
+	addAccount(result, acct)
+}
+
+// detectMacOSKeychainCredentials probes well-known macOS keychain entries
+// produced by AI CLIs and ensures we surface any account they imply.
+//
+// We do NOT extract the secret value here. Each consuming provider already
+// knows how to read its own keychain entry at fetch time (claude_code does
+// this in usage_api.go). This detector exists so:
+//
+//  1. Auto-detect picks up the account even if file-based detection missed
+//     it — for example when the CLI's binary isn't on $PATH but its
+//     keychain entry is present (SSH/devcontainer scenarios).
+//  2. The `agentusage detect` debug command can show the user which keychain
+//     entries are populated and where each credential comes from.
+//
+// The probe uses /usr/bin/security with a short timeout. The user gets a
+// keychain unlock prompt the first time; subsequent calls within the same
+// session are silent.
+// keychainProbe describes one well-known credential entry in the macOS
+// keychain. Adding a new AI CLI's keychain integration is a one-liner here.
+type keychainProbe struct {
+	Service          string // keychain item service name
+	AccountID        string // account ID we annotate or create
+	Provider         string // provider ID for new-account path
+	Auth             string // auth mode for new-account path
+	ProvenanceSource string // value written to the credential_source hint
+	DefaultConfigDir string // optional: relative-to-home dir set on new accounts
+}
+
+var keychainProbes = []keychainProbe{
+	// Anthropic Claude Code CLI on macOS. Service name confirmed via
+	// anthropics/claude-code issues #9403, #37512, #44089.
+	{
+		Service:          "Claude Code-credentials",
+		AccountID:        "claude-code",
+		Provider:         "claude_code",
+		Auth:             "local",
+		ProvenanceSource: "keychain:Claude Code-credentials",
+		DefaultConfigDir: ".claude",
+	},
+	// Codex CLI when cli_auth_credentials_store=keyring (the default
+	// on macOS when keychain is reachable). The stored value is an OpenAI
+	// OAuth access token; the codex provider reads its own auth.json and
+	// can refresh as needed. We annotate so users can see where the secret
+	// is held. Service confirmed via openai/codex issue #16728.
+	{
+		Service:          "Codex Auth",
+		AccountID:        "codex-cli",
+		Provider:         "codex",
+		Auth:             "local",
+		ProvenanceSource: "keychain:Codex Auth",
+		DefaultConfigDir: ".codex",
+	},
+}
+
+func detectMacOSKeychainCredentials(result *Result) {
+	// macOS only: the supported CLIs keep nothing in Linux's Secret Service
+	// or Windows' Credential Manager.
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	for _, p := range keychainProbes {
+		if !keychainGenericPasswordExists(p.Service) {
+			continue
+		}
+		log.Printf("[detect] macOS keychain entry present: %s", p.Service)
+
+		// Annotate the existing account if file-based detection already
+		// registered it.
+		annotated := false
+		for i := range result.Accounts {
+			if result.Accounts[i].ID == p.AccountID {
+				result.Accounts[i].SetHint("credential_source", p.ProvenanceSource)
+				annotated = true
+				break
+			}
+		}
+		if annotated {
+			continue
+		}
+
+		// File-based detection didn't fire (binary off PATH, config dir
+		// missing, etc). Register a minimal account so the provider has
+		// something to bind to.
+		acct := core.AccountConfig{
+			ID:       p.AccountID,
+			Provider: p.Provider,
+			Auth:     p.Auth,
+		}
+		acct.SetHint("credential_source", p.ProvenanceSource)
+		if home := homeDir(); home != "" && p.DefaultConfigDir != "" {
+			acct.SetPath("config_dir", filepath.Join(home, p.DefaultConfigDir))
+		}
+		addAccount(result, acct)
+	}
+}
+
+// keychainGenericPasswordExists returns true if `security find-generic-password
+// -s <service>` succeeds (i.e. an item with that service name exists). We
+// don't request -g (the password) so this probe doesn't show the secret in
+// stdout, doesn't decrypt anything, and triggers a quieter UX.
+func keychainGenericPasswordExists(service string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", service)
+	if err := cmd.Run(); err != nil {
+		return false
+	}
+	return true
+}

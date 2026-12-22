@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -230,38 +229,5 @@ func TestCommandCode_Fetch_WeeklyWindowExceeded(t *testing.T) {
 	}
 	if !strings.Contains(snap.Message, "Weekly Limit Reached") {
 		t.Errorf("message = %q, want weekly limit reached", snap.Message)
-	}
-}
-
-func TestCommandCode_LiveFetch(t *testing.T) {
-	key := os.Getenv("COMMAND_CODE_API_KEY")
-	if key == "" {
-		t.Skip("skipping live test; COMMAND_CODE_API_KEY not set")
-	}
-	p := New()
-	snap, err := p.Fetch(context.Background(), core.AccountConfig{
-		ID:        "command_code",
-		Provider:  "command_code",
-		APIKeyEnv: "COMMAND_CODE_API_KEY",
-		Token:     key,
-	})
-	if err != nil {
-		t.Fatalf("Fetch() failed: %v", err)
-	}
-	if snap.Status == core.StatusAuth {
-		t.Fatalf("Fetch() returned StatusAuth: %s", snap.Message)
-	}
-	t.Logf("Live status: %s", snap.Status)
-	t.Logf("Plan: %s (%s)", snap.Attributes["plan_name"], snap.Attributes["plan_id"])
-	t.Logf("Monthly Cap: %s, Used: %s, Remaining: %s", snap.Attributes["monthly_cap"], snap.Attributes["monthly_used"], snap.Attributes["monthly_remaining"])
-	if sub, ok := snap.Metrics["monthly_subscription"]; ok {
-		t.Logf("Monthly Subscription Metric: Used=%.1f%%, Remaining=%.1f%%", *sub.Used, *sub.Remaining)
-	} else {
-		t.Errorf("missing monthly_subscription metric")
-	}
-	if reset, ok := snap.Resets["monthly_subscription"]; ok {
-		t.Logf("Monthly Reset: %v", reset)
-	} else {
-		t.Errorf("missing monthly_subscription reset time")
 	}
 }

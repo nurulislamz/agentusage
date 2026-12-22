@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nurulislamz/agentusage/internal/core"
 )
 
 const (
@@ -50,13 +54,9 @@ type planUsageBlock struct {
 	AutoPercentUsed  *float64 `json:"autoPercentUsed"`
 	APIPercentUsed   *float64 `json:"apiPercentUsed"`
 	TotalPercentUsed *float64 `json:"totalPercentUsed"`
-	TotalSpend       *float64 `json:"totalSpend"`
-	Limit            *float64 `json:"limit"`
-	IncludedSpend    *float64 `json:"includedSpend"`
 }
 
 type periodUsageResponse struct {
-	BillingCycleStart   json.RawMessage `json:"billingCycleStart"`
 	BillingCycleEnd     json.RawMessage `json:"billingCycleEnd"`
 	PlanUsage           *planUsageBlock `json:"planUsage"`
 	PlanPercentUsed     float64         `json:"planPercentUsed"`
@@ -233,4 +233,65 @@ func unixMaybeMillis(n int64) time.Time {
 		return time.UnixMilli(n).UTC()
 	}
 	return time.Unix(n, 0).UTC()
+}
+
+// LocalAuthInfo is leftover metadata from a Cursor login. Live plan fetches
+// fill email and membership from the dashboard API when this is empty.
+type LocalAuthInfo struct {
+	Email          string
+	MembershipType string
+}
+
+type authJSONFile struct {
+	AccessToken string `json:"accessToken"`
+}
+
+func resolveCursorAccessToken(acct core.AccountConfig) (string, LocalAuthInfo) {
+	var auth LocalAuthInfo
+	token := strings.TrimSpace(acct.Token)
+	if token == "" {
+		token = strings.TrimSpace(acct.Path("token", ""))
+	}
+	if token == "" {
+		for _, path := range authFileCandidates(acct) {
+			if t := readAuthJSONToken(path); t != "" {
+				token = t
+				break
+			}
+		}
+	}
+	return token, auth
+}
+
+func authFileCandidates(acct core.AccountConfig) []string {
+	var out []string
+	if path := strings.TrimSpace(acct.Path("auth_file", "")); path != "" {
+		out = append(out, path)
+	}
+	configDir := strings.TrimSpace(acct.Path("config_dir", ""))
+	if configDir != "" {
+		out = append(out, filepath.Join(filepath.Dir(configDir), ".config", "cursor", "auth.json"))
+	}
+	if len(out) == 0 {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			out = append(out, filepath.Join(home, ".config", "cursor", "auth.json"))
+		}
+	}
+	return out
+}
+
+func readAuthJSONToken(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var file authJSONFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(file.AccessToken)
 }

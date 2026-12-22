@@ -23,7 +23,6 @@ func snap(provider, id string, usedPct float64) core.UsageSnapshot {
 func newTestModel(t *testing.T) Model {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir()) // keep config saves out of the real config
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m := NewModel(config.DefaultConfig())
 	var tm tea.Model = m
 	tm, _ = tm.Update(tea.WindowSizeMsg{Width: 120, Height: 40})

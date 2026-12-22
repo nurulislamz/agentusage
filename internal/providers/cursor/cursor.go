@@ -1,40 +1,40 @@
 package cursor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 const (
 	providerID           = "cursor"
 	defaultAccountID     = "cursor"
-	defaultUsageWindow   = "session"
 	quotaNearLimitRatio  = 0.15
 	statusFilePathEnvVar = "AGENTUSAGE_CURSOR_STATUS_FILE"
 )
 
 // Provider exposes Cursor usage from the local status line plus DashboardService plan buckets.
 type Provider struct {
-	providerbase.Base
-	clock  core.Clock
-	client *Client
+	shared.Base
+	clock core.Clock
 }
 
 // New returns the Cursor provider.
 func New() *Provider {
 	return &Provider{
-		Base: providerbase.New(core.ProviderSpec{
+		Base: shared.NewBase(core.ProviderSpec{
 			ID: providerID,
 			Info: core.ProviderInfo{
 				Name:         "Cursor IDE",
@@ -52,16 +52,23 @@ func New() *Provider {
 					"Sign in with `agent login` so agentusage can read your plan usage.",
 				},
 			},
-			Dashboard: dashboardWidget(),
+			Dashboard: shared.Dashboard([]string{
+				"plan_percent_used",
+				"plan_auto_percent_used",
+				"plan_api_percent_used",
+				"quota",
+				"team_budget",
+			}, map[string]string{
+				"context_window":         "Context Window",
+				"quota":                  "Cursor Quota",
+				"total_input_tokens":     "Session Input",
+				"plan_percent_used":      "Included",
+				"plan_auto_percent_used": "Auto",
+				"plan_api_percent_used":  "API",
+			}),
 		}),
 		clock: core.SystemClock{},
 	}
-}
-
-// WithClient injects a DashboardService client (tests / custom base URL).
-func (p *Provider) WithClient(c *Client) *Provider {
-	p.client = c
-	return p
 }
 
 // DefaultStatusFilePath returns the path written by the installed Cursor status-line command.
@@ -135,7 +142,6 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 						AuthInfo struct {
 							Email       string `json:"email"`
 							DisplayName string `json:"displayName"`
-							UserID      any    `json:"userId"`
 							AuthID      string `json:"authId"`
 						} `json:"authInfo"`
 					}
@@ -199,11 +205,7 @@ func (p *Provider) applyLivePlanUsage(ctx context.Context, acct core.AccountConf
 	if token == "" {
 		return
 	}
-	client := p.client
-	if client == nil {
-		client = NewClient(acct.BaseURL, nil)
-	}
-	live, err := client.fetchLivePlanUsage(ctx, token)
+	live, err := NewClient(acct.BaseURL, nil).fetchLivePlanUsage(ctx, token)
 	if err != nil {
 		snap.SetDiagnostic("plan_api_error", err.Error())
 		if errors.Is(err, errSessionExpired) && snap.Status != core.StatusError {
@@ -239,7 +241,7 @@ func applyLivePlanToSnapshot(snap *core.UsageSnapshot, live livePlanUsage, auth 
 		if used == nil {
 			return
 		}
-		pct := clamp(*used, 0, 100)
+		pct := min(max(*used, 0), 100)
 		metric := core.Metric{
 			Limit:     core.Float64Ptr(100),
 			Used:      core.Float64Ptr(pct),
@@ -391,11 +393,7 @@ func projectQuotaMetrics(snap *core.UsageSnapshot, payload statusLinePayload) {
 	if len(payload.Quota) == 0 {
 		return
 	}
-	keys := make([]string, 0, len(payload.Quota))
-	for key := range payload.Quota {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(payload.Quota))
 
 	now := time.Now().UTC()
 	receivedAt := payloadReceivedAt(payload)
@@ -408,8 +406,8 @@ func projectQuotaMetrics(snap *core.UsageSnapshot, payload statusLinePayload) {
 		if quota.RemainingFraction == nil {
 			continue
 		}
-		remaining := clamp(*quota.RemainingFraction, 0, 1)
-		cleanName := sanitizeMetricName(name)
+		remaining := min(max(*quota.RemainingFraction, 0), 1)
+		cleanName := shared.SanitizeMetricName(name)
 
 		window := "quota"
 		var period time.Duration
@@ -508,7 +506,7 @@ func worstQuotaFraction(payload statusLinePayload) (float64, bool) {
 		if quota.RemainingFraction == nil || quota.Disabled {
 			continue
 		}
-		fraction := clamp(*quota.RemainingFraction, 0, 1)
+		fraction := min(max(*quota.RemainingFraction, 0), 1)
 		if !found || fraction < worst {
 			worst = fraction
 			found = true
@@ -546,29 +544,86 @@ func quotaResetTime(quota statusLineQuota, receivedAt time.Time) time.Time {
 	return time.Time{}
 }
 
-func clamp(value, min, max float64) float64 {
-	if value < min {
-		return min
-	}
-	if value > max {
-		return max
-	}
-	return value
+type statusLinePayload struct {
+	SessionID     string                     `json:"session_id"`
+	SessionName   string                     `json:"session_name,omitempty"`
+	CWD           string                     `json:"cwd"`
+	Model         statusLineModel            `json:"model"`
+	Workspace     statusLineWorkspace        `json:"workspace"`
+	Version       string                     `json:"version"`
+	ContextWindow statusLineContextWindow    `json:"context_window"`
+	Worktree      *statusLineWorktree        `json:"worktree,omitempty"`
+	Quota         map[string]statusLineQuota `json:"quota,omitempty"`
+	AgentState    string                     `json:"agent_state,omitempty"`
+	PlanTier      string                     `json:"plan_tier,omitempty"`
+	Email         string                     `json:"email,omitempty"`
+	AuthInfo      *statusLineAuthInfo        `json:"auth_info,omitempty"`
+	ReceivedAt    time.Time                  `json:"received_at"`
 }
 
-func sanitizeMetricName(name string) string {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	var b strings.Builder
-	for _, r := range lower {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else {
-			b.WriteRune('_')
+type statusLineModel struct {
+	ID           string `json:"id"`
+	DisplayName  string `json:"display_name"`
+	ParamSummary string `json:"param_summary,omitempty"`
+}
+
+type statusLineWorkspace struct {
+	CurrentDir string `json:"current_dir"`
+	ProjectDir string `json:"project_dir"`
+}
+
+type statusLineContextWindow struct {
+	UsedPercentage *float64 `json:"used_percentage,omitempty"`
+}
+
+type statusLineQuota struct {
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	ResetTime         string   `json:"reset_time,omitempty"`
+	ResetInSeconds    *int64   `json:"reset_in_seconds,omitempty"`
+	Disabled          bool     `json:"disabled,omitempty"`
+}
+
+// UnmarshalJSON accepts the documented object form and numeric fraction forms.
+func (q *statusLineQuota) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) || len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] == '{' {
+		type quotaAlias statusLineQuota
+		var decoded quotaAlias
+		if err := json.Unmarshal(trimmed, &decoded); err != nil {
+			return err
 		}
+		*q = statusLineQuota(decoded)
+		return nil
 	}
-	res := b.String()
-	for strings.Contains(res, "__") {
-		res = strings.ReplaceAll(res, "__", "_")
+	var fraction float64
+	if err := json.Unmarshal(trimmed, &fraction); err != nil {
+		return err
 	}
-	return strings.Trim(res, "_")
+	q.RemainingFraction = &fraction
+	return nil
+}
+
+type statusLineWorktree struct {
+	Name string `json:"name"`
+}
+
+type statusLineAuthInfo struct {
+	Email string `json:"email"`
+}
+
+func parseStatusLinePayload(data []byte) (statusLinePayload, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return statusLinePayload{}, fmt.Errorf("empty status-line payload")
+	}
+	var payload statusLinePayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return statusLinePayload{}, fmt.Errorf("parse status-line JSON: %w", err)
+	}
+	if payload.Quota == nil {
+		payload.Quota = make(map[string]statusLineQuota)
+	}
+	return payload, nil
 }

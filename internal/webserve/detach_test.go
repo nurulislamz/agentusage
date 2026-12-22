@@ -22,7 +22,20 @@ func TestMain(m *testing.M) {
 		<-c
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	// Keep every test away from the real config, credentials and daemon
+	// socket, which resolve from HOME (USERPROFILE on Windows), APPDATA and
+	// XDG_STATE_HOME.
+	home, err := os.MkdirTemp("", "agentusage-webserve-test-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
+	os.Setenv("APPDATA", home)
+	os.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
 }
 
 func TestChildServeArgsStripsDetachAndAddsNoOpen(t *testing.T) {

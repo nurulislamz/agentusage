@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
@@ -131,12 +130,12 @@ func fetchCommandCodeJSON(ctx context.Context, url, apiKey string, out any, clie
 }
 
 type Provider struct {
-	providerbase.Base
+	shared.Base
 }
 
 func New() *Provider {
 	return &Provider{
-		Base: providerbase.New(core.ProviderSpec{
+		Base: shared.NewBase(core.ProviderSpec{
 			ID: "command_code",
 			Info: core.ProviderInfo{
 				Name:         "Command Code",
@@ -146,18 +145,15 @@ func New() *Provider {
 			Auth: core.ProviderAuthSpec{
 				Type: core.ProviderAuthTypeAPIKey,
 			},
-			Dashboard: providerbase.DefaultDashboard(
-				providerbase.WithGaugePriority("five_hour_usage", "weekly_usage", "monthly_subscription", "balance"),
-				providerbase.WithMetricLabels(map[string]string{
-					"monthly_subscription": "Monthly Subscription",
-					"monthly_credits":      "Monthly Credits",
-					"five_hour_usage":      "5h Limit",
-					"weekly_usage":         "Weekly Limit",
-					"balance":              "Balance",
-					"total_cost":           "Period Spend",
-					"total_tokens":         "Period Tokens",
-				}),
-			),
+			Dashboard: shared.Dashboard([]string{"five_hour_usage", "weekly_usage", "monthly_subscription", "balance"}, map[string]string{
+				"monthly_subscription": "Monthly Subscription",
+				"monthly_credits":      "Monthly Credits",
+				"five_hour_usage":      "5h Limit",
+				"weekly_usage":         "Weekly Limit",
+				"balance":              "Balance",
+				"total_cost":           "Period Spend",
+				"total_tokens":         "Period Tokens",
+			}),
 		}),
 	}
 }
@@ -169,7 +165,6 @@ type creditsResponse struct {
 		FreeCredits      float64 `json:"freeCredits"`
 	} `json:"credits"`
 	WindowLimits struct {
-		Limited  bool   `json:"limited"`
 		Exceeded string `json:"exceeded"`
 		FiveHour struct {
 			Used     float64 `json:"used"`
@@ -189,7 +184,6 @@ type creditsResponse struct {
 type subscriptionResponse struct {
 	Success bool `json:"success"`
 	Data    struct {
-		ID                 string `json:"id"`
 		PlanID             string `json:"planId"`
 		Status             string `json:"status"`
 		CurrentPeriodStart string `json:"currentPeriodStart"`
@@ -200,22 +194,18 @@ type subscriptionResponse struct {
 type whoamiResponse struct {
 	Success bool `json:"success"`
 	User    struct {
-		ID       string `json:"id"`
 		Name     string `json:"name"`
 		UserName string `json:"userName"`
 		Email    string `json:"email"`
 	} `json:"user"`
 	Org *struct {
-		ID    string `json:"id"`
-		Name  string `json:"name"`
-		Login string `json:"login"`
+		ID string `json:"id"`
 	} `json:"org"`
 }
 
 type summaryResponse struct {
 	TotalCost   float64 `json:"totalCost"`
 	TotalTokens int64   `json:"totalTokens"`
-	TotalCount  int64   `json:"totalCount"`
 }
 
 func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {

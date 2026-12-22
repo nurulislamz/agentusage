@@ -2,11 +2,14 @@ package webserve
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/export"
 )
 
 func TestCollectorCache(t *testing.T) {
@@ -147,29 +150,6 @@ func TestProviderCatalogIncludesKnownIDs(t *testing.T) {
 	}
 }
 
-func TestCollectorViewRuntimeMaintained(t *testing.T) {
-	c := newCollector(Options{
-		RefreshSeconds: 30,
-	})
-	if c.rt == nil {
-		t.Fatal("expected collector to initialize ViewRuntime")
-	}
-	savedRT := c.rt
-	// Verify rt is maintained across fetch
-	if c.rt != savedRT {
-		t.Fatal("expected collector to reuse the same ViewRuntime instance")
-	}
-}
-
-func TestCollectorNoProviderEnrichmentClosures(t *testing.T) {
-	c := newCollector(Options{
-		RefreshSeconds: 30,
-	})
-	if c.enrich != nil {
-		t.Fatal("expected enrich closure to be nil (presentation consumes shared daemon snapshots directly)")
-	}
-}
-
 func TestCollectorDefaultFetchTimeoutLeavesRoomToWrite(t *testing.T) {
 	c := newCollector(Options{Demo: true, RefreshSeconds: 30})
 	if c.fetchTimeout != 12*time.Second {
@@ -179,7 +159,7 @@ func TestCollectorDefaultFetchTimeoutLeavesRoomToWrite(t *testing.T) {
 
 func TestCollectorFetchTimesOutWhenSnapshotsHang(t *testing.T) {
 	c := newCollector(Options{
-		Source:         string(export.SourceDirect),
+		Source:         "direct",
 		RefreshSeconds: 30,
 		Now:            func() time.Time { return time.Date(2026, 9, 3, 15, 0, 0, 0, time.UTC) },
 	})
@@ -255,42 +235,109 @@ func TestCollectorServesCacheWhileRefreshIsStuck(t *testing.T) {
 	}
 }
 
-func TestCollectorFetchSnapshotsEnrichment(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+type ctxIgnoringProvider struct {
+	id   string
+	wait time.Duration
+}
+
+func (p ctxIgnoringProvider) ID() string                  { return p.id }
+func (p ctxIgnoringProvider) Describe() core.ProviderInfo { return core.ProviderInfo{Name: p.id} }
+func (p ctxIgnoringProvider) Spec() core.ProviderSpec     { return core.ProviderSpec{} }
+func (p ctxIgnoringProvider) DashboardWidget() core.DashboardWidget {
+	return core.DashboardWidget{}
+}
+
+func (p ctxIgnoringProvider) Fetch(_ context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
+	time.Sleep(p.wait)
+	snap := core.NewUsageSnapshot(acct.Provider, acct.ID)
+	snap.Status = core.StatusOK
+	return snap, nil
+}
+
+type fastProvider struct{ id string }
+
+func (p fastProvider) ID() string                  { return p.id }
+func (p fastProvider) Describe() core.ProviderInfo { return core.ProviderInfo{Name: p.id} }
+func (p fastProvider) Spec() core.ProviderSpec     { return core.ProviderSpec{} }
+func (p fastProvider) DashboardWidget() core.DashboardWidget {
+	return core.DashboardWidget{}
+}
+
+func (p fastProvider) Fetch(_ context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
+	snap := core.NewUsageSnapshot(acct.Provider, acct.ID)
+	snap.Status = core.StatusOK
+	snap.Message = "ok"
+	return snap, nil
+}
+
+func TestFetchAllReturnsWhenContextCancels(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
 
-	c := newCollector(Options{
-		Source:         string(export.SourceDirect),
-		RefreshSeconds: 30,
-	})
-
-	var calledWithAccountID string
-	var enrichCalled bool
-	c.enrich = func(ctx context.Context, snaps map[string]core.UsageSnapshot, accountID string) {
-		enrichCalled = true
-		calledWithAccountID = accountID
-		snaps["cursor-mock"] = core.NewUsageSnapshot("cursor", "cursor-mock")
+	accounts := []core.AccountConfig{
+		{ID: "fast-1", Provider: "openai"},
+		{ID: "stuck-1", Provider: "cursor"},
+	}
+	providers := map[string]core.UsageProvider{
+		"openai": fastProvider{id: "openai"},
+		"cursor": ctxIgnoringProvider{id: "cursor", wait: 8 * time.Second},
 	}
 
-	snaps, _, err := c.fetchSnapshots(ctx, true, "cursor-mock")
-	if err != nil {
-		t.Fatalf("fetchSnapshots: %v", err)
+	start := time.Now()
+	done := make(chan []core.UsageSnapshot, 1)
+	go func() {
+		done <- fetchAll(ctx, accounts, providers)
+	}()
+
+	var snaps []core.UsageSnapshot
+	select {
+	case snaps = <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("fetchAll ignored context cancel and kept waiting on Fetch")
 	}
-	if !enrichCalled {
-		t.Fatal("expected enrich to be called during fetchSnapshots")
+	if elapsed := time.Since(start); elapsed > 400*time.Millisecond {
+		t.Fatalf("fetchAll took %v, want return shortly after cancel", elapsed)
 	}
-	if calledWithAccountID != "cursor-mock" {
-		t.Errorf("calledWithAccountID = %q, want cursor-mock", calledWithAccountID)
-	}
-	found := false
+
+	byID := make(map[string]core.UsageSnapshot, len(snaps))
 	for _, snap := range snaps {
-		if snap.AccountID == "cursor-mock" {
-			found = true
-			break
-		}
+		byID[snap.AccountID] = snap
 	}
-	if !found {
-		t.Error("expected mock snapshot in returned ordered snapshots")
+	if snap, ok := byID["fast-1"]; !ok || snap.Status != core.StatusOK {
+		t.Fatalf("fast-1 = %+v, want completed OK snapshot", snap)
+	}
+	stuck, ok := byID["stuck-1"]
+	if !ok {
+		t.Fatal("missing timeout snapshot for stuck-1")
+	}
+	if stuck.Status != core.StatusError {
+		t.Fatalf("stuck-1 status = %q, want ERROR", stuck.Status)
+	}
+	if !strings.Contains(stuck.Message, "timed out") {
+		t.Fatalf("stuck-1 message = %q, want timed out", stuck.Message)
+	}
+}
+
+func TestSnapshotsIncludeProjectedViews(t *testing.T) {
+	srv := testServer(t, Options{Demo: true})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots", nil)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	var env Envelope
+	if err := json.NewDecoder(w.Body).Decode(&env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Views) == 0 {
+		t.Fatal("expected projected views")
+	}
+	if env.ThemeTokens.Base == "" {
+		t.Fatal("expected theme tokens")
+	}
+	v := env.Views[0]
+	if v.Key == "" || v.Badge == "" || v.ProviderName == "" {
+		t.Fatalf("incomplete view: %+v", v)
 	}
 }

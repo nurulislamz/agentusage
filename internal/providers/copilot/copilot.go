@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
@@ -50,7 +49,7 @@ type copilotAPICache struct {
 }
 
 type Provider struct {
-	providerbase.Base
+	shared.Base
 
 	cacheMu  sync.Mutex
 	apiCache *copilotAPICache
@@ -58,7 +57,7 @@ type Provider struct {
 
 func New() *Provider {
 	return &Provider{
-		Base: providerbase.New(core.ProviderSpec{
+		Base: shared.NewBase(core.ProviderSpec{
 			ID: "copilot",
 			Info: core.ProviderInfo{
 				Name: "GitHub Copilot",
@@ -77,7 +76,9 @@ func New() *Provider {
 					"Ensure Copilot entitlement is enabled for the authenticated account.",
 				},
 			},
-			Dashboard: dashboardWidget(),
+			Dashboard: shared.Dashboard([]string{"chat_quota", "completions_quota", "premium_interactions_quota"}, map[string]string{
+				"premium_interactions_quota": "Premium Interactions",
+			}),
 		}),
 	}
 }
@@ -91,34 +92,22 @@ type ghUser struct {
 }
 
 type copilotInternalUser struct {
-	Login                    string            `json:"login"`
-	AccessTypeSKU            string            `json:"access_type_sku"`
-	CopilotPlan              string            `json:"copilot_plan"`
-	AssignedDate             string            `json:"assigned_date"`
-	ChatEnabled              bool              `json:"chat_enabled"`
-	MCPEnabled               bool              `json:"is_mcp_enabled"`
-	CopilotIgnoreEnabled     bool              `json:"copilotignore_enabled"`
-	CodexAgentEnabled        bool              `json:"codex_agent_enabled"`
-	RestrictedTelemetry      bool              `json:"restricted_telemetry"`
-	CanSignupForLimited      bool              `json:"can_signup_for_limited"`
-	LimitedUserSubscribedDay int               `json:"limited_user_subscribed_day"`
-	LimitedUserResetDate     string            `json:"limited_user_reset_date"`
-	UsageResetDate           string            `json:"quota_reset_date"`
-	UsageResetDateUTC        string            `json:"quota_reset_date_utc"`
-	AnalyticsTrackingID      string            `json:"analytics_tracking_id"`
-	Endpoints                map[string]string `json:"endpoints"`
-	OrganizationLoginList    []string          `json:"organization_login_list"`
+	AccessTypeSKU         string            `json:"access_type_sku"`
+	CopilotPlan           string            `json:"copilot_plan"`
+	AssignedDate          string            `json:"assigned_date"`
+	ChatEnabled           bool              `json:"chat_enabled"`
+	MCPEnabled            bool              `json:"is_mcp_enabled"`
+	CopilotIgnoreEnabled  bool              `json:"copilotignore_enabled"`
+	CodexAgentEnabled     bool              `json:"codex_agent_enabled"`
+	LimitedUserResetDate  string            `json:"limited_user_reset_date"`
+	UsageResetDate        string            `json:"quota_reset_date"`
+	UsageResetDateUTC     string            `json:"quota_reset_date_utc"`
+	Endpoints             map[string]string `json:"endpoints"`
+	OrganizationLoginList []string          `json:"organization_login_list"`
 
-	LimitedUserUsage *copilotUsageLimits    `json:"limited_user_quotas"`
-	MonthlyUsage     *copilotUsageLimits    `json:"monthly_quotas"`
-	UsageSnapshots   *copilotUsageSnapshots `json:"quota_snapshots"`
+	UsageSnapshots *copilotUsageSnapshots `json:"quota_snapshots"`
 
 	OrganizationList []copilotOrgEntry `json:"organization_list"`
-}
-
-type copilotUsageLimits struct {
-	Chat        *int `json:"chat"`
-	Completions *int `json:"completions"`
 }
 
 type copilotUsageSnapshots struct {
@@ -129,7 +118,6 @@ type copilotUsageSnapshots struct {
 
 type copilotUsageSnapshot struct {
 	Entitlement      *float64 `json:"entitlement"`
-	OverageCount     *float64 `json:"overage_count"`
 	OveragePermitted *bool    `json:"overage_permitted"`
 	PercentRemaining *float64 `json:"percent_remaining"`
 	UsageID          string   `json:"quota_id"`
@@ -140,10 +128,9 @@ type copilotUsageSnapshot struct {
 }
 
 type copilotOrgEntry struct {
-	Login              string `json:"login"`
-	IsEnterprise       bool   `json:"is_enterprise"`
-	CopilotPlan        string `json:"copilot_plan"`
-	CopilotSeatManager string `json:"copilot_seat_manager"`
+	Login        string `json:"login"`
+	IsEnterprise bool   `json:"is_enterprise"`
+	CopilotPlan  string `json:"copilot_plan"`
 }
 
 type ghRateLimit struct {
@@ -159,12 +146,8 @@ type ghRateLimitResource struct {
 
 type orgBilling struct {
 	SeatBreakdown struct {
-		Total               int `json:"total"`
-		AddedThisCycle      int `json:"added_this_cycle"`
-		PendingCancellation int `json:"pending_cancellation"`
-		PendingInvitation   int `json:"pending_invitation"`
-		ActiveThisCycle     int `json:"active_this_cycle"`
-		InactiveThisCycle   int `json:"inactive_this_cycle"`
+		Total           int `json:"total"`
+		ActiveThisCycle int `json:"active_this_cycle"`
 	} `json:"seat_breakdown"`
 	PlanType              string `json:"plan_type"`
 	SeatManagementSetting string `json:"seat_management_setting"`
@@ -175,10 +158,8 @@ type orgBilling struct {
 }
 
 type sessionEvent struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id"`
-	Timestamp string          `json:"timestamp"`
-	Data      json.RawMessage `json:"data"`
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data"`
 }
 
 // HasChanged reports whether Copilot's local session files have been modified since the given time.
@@ -520,4 +501,67 @@ func clampPercent(v float64) float64 {
 		return 100
 	}
 	return v
+}
+
+func (p *Provider) readLocalQuotaFallback(copilotDir string, snap *core.UsageSnapshot) {
+	if _, exists := snap.Metrics["premium_interactions_quota"]; exists {
+		return
+	}
+
+	sessionDir := filepath.Join(copilotDir, "session-state")
+	entries, err := os.ReadDir(sessionDir)
+	if err != nil {
+		return
+	}
+
+	var latestQuotaSnapshots map[string]quotaSnapshotEntry
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		evtData, err := os.ReadFile(filepath.Join(sessionDir, entry.Name(), "events.jsonl"))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(evtData), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var evt sessionEvent
+			if json.Unmarshal([]byte(line), &evt) != nil || evt.Type != "assistant.usage" {
+				continue
+			}
+			var usage assistantUsageData
+			if json.Unmarshal(evt.Data, &usage) == nil && len(usage.QuotaSnapshots) > 0 {
+				latestQuotaSnapshots = usage.QuotaSnapshots
+			}
+		}
+	}
+
+	if qs, ok := latestQuotaSnapshots["premium_interactions"]; ok {
+		entitlement := float64(qs.EntitlementRequests)
+		used := float64(qs.UsedRequests)
+		remaining := entitlement - used
+		if remaining < 0 {
+			remaining = 0
+		}
+		snap.Metrics["premium_interactions_quota"] = core.Metric{
+			Limit:     &entitlement,
+			Used:      core.Float64Ptr(used),
+			Remaining: core.Float64Ptr(remaining),
+			Unit:      "requests",
+			Window:    "billing-cycle",
+		}
+	}
+}
+
+type quotaSnapshotEntry struct {
+	EntitlementRequests int `json:"entitlementRequests"`
+	UsedRequests        int `json:"usedRequests"`
+}
+
+type assistantUsageData struct {
+	QuotaSnapshots map[string]quotaSnapshotEntry `json:"quotaSnapshots"`
 }

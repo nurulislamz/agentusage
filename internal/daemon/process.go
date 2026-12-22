@@ -158,7 +158,7 @@ func HealthVersion(health HealthResponse) string {
 
 func HealthCurrent(health HealthResponse) bool {
 	expected := strings.TrimSpace(version.Version)
-	if expected == "" || strings.EqualFold(expected, "dev") || !IsReleaseSemver(expected) {
+	if expected == "" || strings.EqualFold(expected, "dev") || !version.IsRelease(expected) {
 		return HealthAPICompatible(health) && HealthProviderRegistryCompatible(health)
 	}
 	return strings.TrimSpace(health.DaemonVersion) == expected &&
@@ -181,16 +181,12 @@ func HealthProviderRegistryCompatible(health HealthResponse) bool {
 		current := strings.TrimSpace(version.Version)
 		// Backward-compatible for local/dev snapshots so `go run` workflows don't
 		// force service reinstalls against transient executable paths.
-		if current == "" || strings.EqualFold(current, "dev") || !IsReleaseSemver(current) {
+		if current == "" || strings.EqualFold(current, "dev") || !version.IsRelease(current) {
 			return true
 		}
 		return false
 	}
 	return strings.EqualFold(got, expected)
-}
-
-func IsReleaseSemver(value string) bool {
-	return version.IsRelease(value)
 }
 
 func WaitForHealth(ctx context.Context, client *Client, timeout time.Duration) error {

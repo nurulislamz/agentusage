@@ -21,7 +21,7 @@ func newLoginCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:       "login claude",
 		Short:     "Sign agentusage in to Claude for live 5h/7d quota",
-		Args:      cobra.ExactValidArgs(1),
+		Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
 		ValidArgs: []string{"claude"},
 		Long: `Signs agentusage in to your Claude account with its own OAuth token
 (scope user:profile, read-only usage access). The token is stored in
@@ -40,7 +40,7 @@ func newLogoutCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:       "logout claude",
 		Short:     "Remove agentusage's Claude sign-in",
-		Args:      cobra.ExactValidArgs(1),
+		Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
 		ValidArgs: []string{"claude"},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := config.DeleteOAuthToken(claude_code.AgentOAuthAccountID); err != nil {

@@ -3,39 +3,42 @@
 package antigravity
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
+	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 const (
 	providerID          = "antigravity"
 	defaultAccountID    = "antigravity"
-	defaultUsageWindow  = "session"
 	quotaNearLimitRatio = 0.15
 )
 
 // Provider exposes Antigravity quota via retrieveUserQuotaSummary.
 type Provider struct {
-	providerbase.Base
+	shared.Base
 }
 
 // New returns the Antigravity provider.
 func New() *Provider {
 	return &Provider{
-		Base: providerbase.New(core.ProviderSpec{
+		Base: shared.NewBase(core.ProviderSpec{
 			ID: providerID,
 			Info: core.ProviderInfo{
 				Name:         "Antigravity CLI",
@@ -54,7 +57,35 @@ func New() *Provider {
 					"OpenUsage reads antigravity-oauth-token and polls retrieveUserQuotaSummary.",
 				},
 			},
-			Dashboard: dashboardWidget(),
+			Dashboard: shared.Dashboard([]string{
+				"quota_gemini_5h",
+				"quota_gemini_weekly",
+				"quota_claude_5h",
+				"quota_claude_weekly",
+				"quota_opus_sonnet_5h",
+				"quota_opus_sonnet_weekly",
+				"quota_gemini",
+				"quota_claude",
+				"quota_opus_sonnet",
+				"quota_gemini_flash",
+				"quota_gemini_pro",
+			}, map[string]string{
+				"quota_gemini_5h":          "Gemini (5h Limit)",
+				"quota_gemini_weekly":      "Gemini (Weekly)",
+				"quota_gemini":             "Gemini Quota",
+				"quota_gemini_flash":       "Gemini Flash",
+				"quota_gemini_pro":         "Gemini Pro",
+				"quota_claude_5h":          "Claude/Opus (5h Limit)",
+				"quota_claude_weekly":      "Claude/Opus (Weekly)",
+				"quota_3p_5h":              "Claude/3P (5h Limit)",
+				"quota_3p_weekly":          "Claude/3P (Weekly)",
+				"quota_3p":                 "Claude/3P Quota",
+				"quota_opus_sonnet_5h":     "Opus/Sonnet (5h Limit)",
+				"quota_opus_sonnet_weekly": "Opus/Sonnet (Weekly)",
+				"quota_claude":             "Claude Quota",
+				"quota_opus_sonnet":        "Opus/Sonnet Quota",
+				"quota":                    "Overall Quota",
+			}),
 		}),
 	}
 }
@@ -305,11 +336,7 @@ func projectSnapshot(snap *core.UsageSnapshot, payload quotaPayload) {
 }
 
 func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload) {
-	keys := make([]string, 0, len(payload.Quota))
-	for key := range payload.Quota {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(payload.Quota))
 
 	now := time.Now().UTC()
 	receivedAt := payloadReceivedAt(payload)
@@ -352,8 +379,8 @@ func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload) {
 		if quota.RemainingFraction == nil {
 			continue
 		}
-		remaining := clamp(*quota.RemainingFraction, 0, 1)
-		cleanName := sanitizeMetricName(name)
+		remaining := min(max(*quota.RemainingFraction, 0), 1)
+		cleanName := shared.SanitizeMetricName(name)
 
 		window := "quota"
 		var period time.Duration
@@ -519,7 +546,7 @@ func getPoolRemainingFraction(payload quotaPayload, poolKeywords ...string) (flo
 		if quota.RemainingFraction == nil || quota.Disabled {
 			continue
 		}
-		cleanName := strings.ToLower(sanitizeMetricName(name))
+		cleanName := shared.SanitizeMetricName(name)
 		matches := false
 		for _, kw := range poolKeywords {
 			if strings.Contains(cleanName, kw) {
@@ -530,7 +557,7 @@ func getPoolRemainingFraction(payload quotaPayload, poolKeywords ...string) (flo
 		if !matches {
 			continue
 		}
-		fraction := clamp(*quota.RemainingFraction, 0, 1)
+		fraction := min(max(*quota.RemainingFraction, 0), 1)
 		if !found || fraction < worst {
 			worst = fraction
 			found = true
@@ -611,7 +638,7 @@ func worstQuotaFraction(payload quotaPayload) (float64, bool) {
 		if quota.RemainingFraction == nil || quota.Disabled {
 			continue
 		}
-		fraction := clamp(*quota.RemainingFraction, 0, 1)
+		fraction := min(max(*quota.RemainingFraction, 0), 1)
 		if !found || fraction < worst {
 			worst = fraction
 			found = true
@@ -642,30 +669,215 @@ func quotaResetTime(quota quotaBucketState, receivedAt time.Time) time.Time {
 	return time.Time{}
 }
 
-func clamp(value, min, max float64) float64 {
-	if value < min {
-		return min
-	}
-	if value > max {
-		return max
-	}
-	return value
+// fetchAvailableModels reports only each model's binding limit, so while the
+// Gemini 5h window binds the weekly reset time is not returned at all. We
+// remember the last weekly reset seen for each account and reuse it while it
+// is still in the future.
+
+type weeklyResetCache struct {
+	GeminiWeeklyReset time.Time `json:"gemini_weekly_reset"`
 }
 
-func sanitizeMetricName(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	var b strings.Builder
-	lastUnderscore := false
-	for _, r := range value {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-			lastUnderscore = false
+func weeklyResetCachePath(acctID string) string {
+	stateDir, err := config.DefaultStateDir()
+	if err != nil || strings.TrimSpace(stateDir) == "" || strings.TrimSpace(acctID) == "" {
+		return ""
+	}
+	name := strings.NewReplacer("/", "_", "\\", "_").Replace(acctID)
+	return filepath.Join(stateDir, fmt.Sprintf("%s-weekly-reset.json", name))
+}
+
+func loadWeeklyResetCache(path string) (weeklyResetCache, bool) {
+	if path == "" {
+		return weeklyResetCache{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return weeklyResetCache{}, false
+	}
+	var c weeklyResetCache
+	if json.Unmarshal(data, &c) != nil || c.GeminiWeeklyReset.IsZero() {
+		return weeklyResetCache{}, false
+	}
+	return c, true
+}
+
+func saveWeeklyResetCache(path string, c weeklyResetCache) {
+	if path == "" {
+		return
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	_ = core.WriteFileAtomic(path, data)
+}
+
+// applyWeeklyResetMemory stores a reported Gemini weekly reset, or fills a
+// missing one from the last reported value when it has not yet passed.
+func applyWeeklyResetMemory(snap *core.UsageSnapshot, path string, now time.Time) {
+	if snap == nil || path == "" {
+		return
+	}
+	if _, ok := snap.Metrics["quota_gemini_weekly"]; !ok {
+		return
+	}
+	if reset, ok := snap.Resets["quota_gemini_weekly"]; ok && !reset.IsZero() {
+		saveWeeklyResetCache(path, weeklyResetCache{GeminiWeeklyReset: reset.UTC()})
+		return
+	}
+	cached, ok := loadWeeklyResetCache(path)
+	if !ok || !cached.GeminiWeeklyReset.After(now) {
+		snap.SetDiagnostic("gemini_weekly_reset", "unknown: Google reports it only while the weekly limit binds")
+		return
+	}
+	snap.Resets["quota_gemini_weekly"] = cached.GeminiWeeklyReset
+	snap.Resets["quota_gemini_weekly_reset"] = cached.GeminiWeeklyReset
+	snap.SetDiagnostic("gemini_weekly_reset", "last reported by Google")
+}
+
+type pingMetricsState struct {
+	mu           sync.RWMutex
+	pingsByLabel map[string]int64
+	durations    map[string]float64
+	lastPingTime map[string]int64
+	lastStatus   map[string]int
+}
+
+var pingMetrics = &pingMetricsState{
+	pingsByLabel: make(map[string]int64),
+	durations:    make(map[string]float64),
+	lastPingTime: make(map[string]int64),
+	lastStatus:   make(map[string]int),
+}
+
+func syncFromDiskLog(pings map[string]int64, durations map[string]float64, lastTimes map[string]int64, lastStatus map[string]int) {
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		return
+	}
+	logFile := filepath.Join(home, ".local", "state", "agentusage", "agy-pings.log")
+	f, err := os.Open(logFile)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
 			continue
 		}
-		if !lastUnderscore && b.Len() > 0 {
-			b.WriteByte('_')
-			lastUnderscore = true
+		parts := strings.Fields(line)
+		if len(parts) < 5 {
+			continue
+		}
+		tsStr := parts[0]
+		parsedTs, _ := time.Parse(time.RFC3339, tsStr)
+
+		var box, acct, reason, status string
+		var durationMs int64
+		for _, part := range parts[1:] {
+			if strings.HasPrefix(part, "box=") {
+				box = strings.TrimPrefix(part, "box=")
+			} else if strings.HasPrefix(part, "account=") {
+				acct = strings.TrimPrefix(part, "account=")
+			} else if strings.HasPrefix(part, "reason=") {
+				reason = strings.TrimPrefix(part, "reason=")
+			} else if strings.HasPrefix(part, "status=") {
+				status = strings.TrimPrefix(part, "status=")
+			} else if strings.HasPrefix(part, "duration_ms=") {
+				fmt.Sscanf(strings.TrimPrefix(part, "duration_ms="), "%d", &durationMs)
+			}
+		}
+		if box == "" {
+			box = "default"
+		}
+		if acct == "" {
+			acct = "antigravity"
+		}
+		if reason == "" {
+			reason = "unknown"
+		}
+		if status == "" {
+			status = "success"
+		}
+		statusVal := 0
+		if status == "success" {
+			statusVal = 1
+		}
+
+		key := fmt.Sprintf("%s|%s|%s|%s", box, acct, reason, status)
+		pings[key]++
+		durations[box] = float64(durationMs) / 1000.0
+		if parsedTs.Unix() >= lastTimes[box] {
+			lastTimes[box] = parsedTs.Unix()
+			lastStatus[box] = statusVal
 		}
 	}
-	return strings.Trim(b.String(), "_")
+}
+
+// WritePrometheusMetrics serializes recorded agy-box metrics to w in Prometheus format.
+func WritePrometheusMetrics(w io.Writer) {
+	// Replay from persistent log to merge metrics across processes
+	pings := make(map[string]int64)
+	durations := make(map[string]float64)
+	lastTimes := make(map[string]int64)
+	lastStatuses := make(map[string]int)
+
+	syncFromDiskLog(pings, durations, lastTimes, lastStatuses)
+
+	pingMetrics.mu.RLock()
+	// Merge in-memory metrics (takes precedence for recent live counts if file wasn't written)
+	for k, v := range pingMetrics.pingsByLabel {
+		if _, exists := pings[k]; !exists {
+			pings[k] = v
+		}
+	}
+	for b, d := range pingMetrics.durations {
+		durations[b] = d
+	}
+	for b, t := range pingMetrics.lastPingTime {
+		if t >= lastTimes[b] {
+			lastTimes[b] = t
+			lastStatuses[b] = pingMetrics.lastStatus[b]
+		}
+	}
+	pingMetrics.mu.RUnlock()
+
+	fmt.Fprintln(w, "# HELP agy_box_pings_total Total count of agy-box ping invocations")
+	fmt.Fprintln(w, "# TYPE agy_box_pings_total counter")
+	keys := slices.Sorted(maps.Keys(pings))
+	for _, k := range keys {
+		parts := strings.Split(k, "|")
+		if len(parts) == 4 {
+			fmt.Fprintf(w, "agy_box_pings_total{box=%q,account_id=%q,reason=%q,status=%q} %d\n",
+				parts[0], parts[1], parts[2], parts[3], pings[k])
+		}
+	}
+
+	fmt.Fprintln(w, "# HELP agy_box_ping_duration_seconds Duration of last agy-box ping in seconds")
+	fmt.Fprintln(w, "# TYPE agy_box_ping_duration_seconds gauge")
+	boxes := slices.Sorted(maps.Keys(durations))
+	for _, b := range boxes {
+		fmt.Fprintf(w, "agy_box_ping_duration_seconds{box=%q} %.4f\n", b, durations[b])
+	}
+
+	fmt.Fprintln(w, "# HELP agy_box_last_ping_timestamp_seconds Unix timestamp of last agy-box ping")
+	fmt.Fprintln(w, "# TYPE agy_box_last_ping_timestamp_seconds gauge")
+	for _, b := range boxes {
+		if ts, ok := lastTimes[b]; ok && ts > 0 {
+			fmt.Fprintf(w, "agy_box_last_ping_timestamp_seconds{box=%q} %d\n", b, ts)
+		}
+	}
+
+	fmt.Fprintln(w, "# HELP agy_box_last_ping_status Status of last agy-box ping (1=success, 0=error)")
+	fmt.Fprintln(w, "# TYPE agy_box_last_ping_status gauge")
+	for _, b := range boxes {
+		if st, ok := lastStatuses[b]; ok {
+			fmt.Fprintf(w, "agy_box_last_ping_status{box=%q} %d\n", b, st)
+		}
+	}
 }

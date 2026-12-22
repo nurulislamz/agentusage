@@ -343,8 +343,6 @@ func LoadThemes(configDir string) error {
 	themes = nextThemes
 	if !setActiveThemeByNameLocked(currentName) {
 		activeThemeIdx = defaultThemeIndex(themes)
-		if len(themes) > 0 {
-		}
 	}
 
 	return errors.Join(errs...)

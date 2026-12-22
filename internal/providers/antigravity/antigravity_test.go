@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,7 +33,7 @@ func TestProvider_MetadataAndWidgets(t *testing.T) {
 		t.Error("expected non-empty quickstart")
 	}
 
-	if len(dashboardWidget().GaugePriority) == 0 {
+	if len(New().DashboardWidget().GaugePriority) == 0 {
 		t.Error("expected quota gauges")
 	}
 }
@@ -851,18 +852,7 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 	}
 }
 
-func TestWorstQuotaFraction_AndClamp(t *testing.T) {
-	// Clamp tests
-	if got := clamp(-5, 0, 10); got != 0 {
-		t.Errorf("clamp(-5, 0, 10) = %v, want 0", got)
-	}
-	if got := clamp(15, 0, 10); got != 10 {
-		t.Errorf("clamp(15, 0, 10) = %v, want 10", got)
-	}
-	if got := clamp(5, 0, 10); got != 5 {
-		t.Errorf("clamp(5, 0, 10) = %v, want 5", got)
-	}
-
+func TestWorstQuotaFraction(t *testing.T) {
 	// Empty payload
 	if _, ok := worstQuotaFraction(quotaPayload{}); ok {
 		t.Error("worstQuotaFraction should be false for empty payload")
@@ -884,25 +874,6 @@ func TestWorstQuotaFraction_AndClamp(t *testing.T) {
 	payload.Quota["q4"] = quotaBucketState{RemainingFraction: core.Float64Ptr(0.85)}
 	if worst, ok := worstQuotaFraction(payload); !ok || math.Abs(worst-0.35) > 0.001 {
 		t.Errorf("worstQuotaFraction = (%v, %v), want (0.35, true)", worst, ok)
-	}
-}
-
-func TestSanitizeMetricName(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"gemini-5h", "gemini_5h"},
-		{"  Claude 3.7 Sonnet Weekly!  ", "claude_3_7_sonnet_weekly"},
-		{"___leading_and_trailing___", "leading_and_trailing"},
-		{"3P-WEEKLY", "3p_weekly"},
-		{"alpha--beta__gamma", "alpha_beta_gamma"},
-	}
-	for _, tc := range tests {
-		got := sanitizeMetricName(tc.input)
-		if got != tc.want {
-			t.Errorf("sanitizeMetricName(%q) = %q, want %q", tc.input, got, tc.want)
-		}
 	}
 }
 
@@ -1089,4 +1060,182 @@ func metricRemaining(t *testing.T, snap core.UsageSnapshot, key string) float64 
 		t.Fatalf("metric %q missing remaining value: %+v", key, metric)
 	}
 	return *metric.Remaining
+}
+
+func frac(v float64) *float64 { return &v }
+
+func TestGeminiBucketsSplitByResetHorizon(t *testing.T) {
+	now := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
+	model := func(f float64, in time.Duration) availableModel {
+		m := availableModel{}
+		m.QuotaInfo = &struct {
+			RemainingFraction *float64 `json:"remainingFraction"`
+			ResetTime         string   `json:"resetTime,omitempty"`
+		}{frac(f), now.Add(in).Format(time.RFC3339)}
+		return m
+	}
+	got := geminiBuckets(availableModelsResponse{Models: map[string]availableModel{
+		"gemini-3-flash":          model(0.7, 5*time.Hour),
+		"gemini-3.1-flash-lite":   model(0.4, 4*time.Hour), // tighter 5h model wins
+		"gemini-3.8-flash-tiered": model(0.9, 7*24*time.Hour),
+		"claude-opus-5-5-high":    model(0.1, 5*time.Hour), // not Gemini
+		"tab_flash_lite_preview":  model(0.0, 5*time.Hour), // not Gemini
+	}}, now)
+	if f := got["gemini-5h"].RemainingFraction; f == nil || *f != 0.4 {
+		t.Errorf("gemini-5h = %v, want 0.4", f)
+	}
+	if f := got["gemini-weekly"].RemainingFraction; f == nil || *f != 0.9 {
+		t.Errorf("gemini-weekly = %v, want 0.9", f)
+	}
+	if len(got) != 2 {
+		t.Errorf("buckets = %v, want only gemini-5h and gemini-weekly", got)
+	}
+}
+
+func TestFetchUsesModelQuotasWhenSummaryForbidden(t *testing.T) {
+	reset5h := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	resetWk := time.Now().Add(5 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "retrieveUserQuotaSummary") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"models":{
+			"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.25,"resetTime":"` + reset5h + `"}},
+			"gemini-3.8-flash-tiered":{"quotaInfo":{"remainingFraction":0.6,"resetTime":"` + resetWk + `"}}
+		}}`))
+	}))
+	defer srv.Close()
+
+	configDir := t.TempDir()
+	writeTestToken(t, filepath.Join(configDir, oauthTokenFile), "valid-token", "2030-01-01T00:00:00Z", "")
+	p := New()
+	p.HTTPClient = srv.Client()
+	snap, err := p.Fetch(context.Background(), core.AccountConfig{
+		ID: "antigravity-free", Provider: "antigravity",
+		ProviderPaths: map[string]string{"config_dir": configDir},
+		RuntimeHints:  map[string]string{"quota_endpoint": srv.URL + "/v1internal"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Status == core.StatusAuth {
+		t.Fatalf("status = auth, want Gemini quotas from fetchAvailableModels; msg=%s", snap.Message)
+	}
+	if m, ok := snap.Metrics["quota_gemini_5h"]; !ok || *m.Remaining != 25 {
+		t.Errorf("quota_gemini_5h = %+v", m)
+	}
+	if m, ok := snap.Metrics["quota_gemini_weekly"]; !ok || *m.Remaining != 60 {
+		t.Errorf("quota_gemini_weekly = %+v", m)
+	}
+}
+
+func TestGeminiWeeklyDerivedFromFiveHour(t *testing.T) {
+	snap := core.NewUsageSnapshot("antigravity", "a")
+	reset := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	projectSnapshot(&snap, quotaPayload{
+		Quota:      map[string]quotaBucketState{"gemini-5h": {RemainingFraction: frac(0.8), ResetTime: reset}},
+		ReceivedAt: time.Now().UTC(),
+	})
+	wk, ok := snap.Metrics["quota_gemini_weekly"]
+	if !ok || wk.Remaining == nil || *wk.Remaining != 80 || wk.Window != "7d" {
+		t.Fatalf("quota_gemini_weekly = %+v, want derived 80%% lower bound", wk)
+	}
+	if _, hasReset := snap.Resets["quota_gemini_weekly"]; hasReset {
+		t.Errorf("derived weekly should not invent a reset time")
+	}
+}
+
+type roundTripFunc func(req *http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+// TestMain keeps Fetch-based tests from writing reset memory into the real
+// state directory.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "agentusage-antigravity-test")
+	if err == nil {
+		os.Setenv("XDG_STATE_HOME", dir)
+	}
+	code := m.Run()
+	if dir != "" {
+		os.RemoveAll(dir)
+	}
+	os.Exit(code)
+}
+
+func TestWeeklyResetMemory(t *testing.T) {
+	now := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "acct-weekly-reset.json")
+	weekly := now.Add(3 * 24 * time.Hour)
+
+	newSnap := func() core.UsageSnapshot {
+		s := core.NewUsageSnapshot("antigravity", "acct")
+		s.Metrics["quota_gemini_weekly"] = core.Metric{Remaining: core.Float64Ptr(80)}
+		return s
+	}
+
+	// Reported reset is remembered.
+	s1 := newSnap()
+	s1.Resets["quota_gemini_weekly"] = weekly
+	applyWeeklyResetMemory(&s1, path, now)
+
+	// A later fetch without the reset gets it back.
+	s2 := newSnap()
+	applyWeeklyResetMemory(&s2, path, now.Add(time.Hour))
+	if got := s2.Resets["quota_gemini_weekly"]; !got.Equal(weekly) {
+		t.Fatalf("reset = %v, want %v", got, weekly)
+	}
+
+	// Once the remembered reset passes it is no longer shown.
+	s3 := newSnap()
+	applyWeeklyResetMemory(&s3, path, weekly.Add(time.Minute))
+	if _, ok := s3.Resets["quota_gemini_weekly"]; ok {
+		t.Fatal("stale reset should not be reused")
+	}
+	if s3.Diagnostics["gemini_weekly_reset"] == "" {
+		t.Fatal("missing unknown-reset diagnostic")
+	}
+}
+
+func TestBoxStatus(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Initialized: profile directory with no credentials.
+	if err := os.MkdirAll(filepath.Join(dir, "zebra", ".gemini"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Ready: valid antigravity token.
+	write("alpha/.gemini/antigravity-cli/antigravity-oauth-token", `{"token":{"access_token":"ya29.mock"}}`)
+	// Authenticated: token file present but without an access token.
+	write("gamma/.gemini/antigravity-cli/antigravity-oauth-token", `{}`)
+	// Authenticated: legacy oauth file.
+	write("beta/.gemini/oauth_creds.json", `{}`)
+	// Authenticated: legacy gemini credentials.
+	write("delta/.gemini/gemini-credentials.json", `{}`)
+
+	for name, want := range map[string]string{
+		"zebra": "Initialized",
+		"alpha": "Ready",
+		"gamma": "Authenticated",
+		"beta":  "Authenticated",
+		"delta": "Authenticated",
+		"none":  "Initialized",
+	} {
+		if got := boxStatus(filepath.Join(dir, name)); got != want {
+			t.Errorf("%s: status = %q, want %q", name, got, want)
+		}
+	}
 }

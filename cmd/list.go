@@ -12,10 +12,10 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/nurulislamz/agentusage/internal/boxes"
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
+	"github.com/nurulislamz/agentusage/internal/providers/antigravity"
 )
 
 type AccountListItem struct {
@@ -144,12 +144,8 @@ func BuildListItems(accounts []core.AccountConfig) []AccountListItem {
 
 func resolveAccountStatus(acct core.AccountConfig) string {
 	if acct.Provider == "antigravity" {
-		box := acct.Hint("box_name", "")
-		if box != "" {
-			b := boxes.InspectBox(boxes.DefaultContainersDir(), box)
-			if b.Status != "" {
-				return string(b.Status)
-			}
+		if box := acct.Hint("box_name", ""); box != "" {
+			return antigravity.BoxStatus(box)
 		}
 		dir := acct.Path("config_dir", "")
 		if dir != "" {

@@ -2,6 +2,7 @@ package claude_code
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -281,4 +282,56 @@ func TestApplyUsageResponse_KeepsFutureBucketValue(t *testing.T) {
 	if *fh.Used != 73 {
 		t.Fatalf("expected usage_five_hour to remain 73, got %.1f", *fh.Used)
 	}
+}
+
+func TestSubscriptionPlan(t *testing.T) {
+	tests := []struct {
+		name string
+		acct accountConfig
+		want string
+	}{
+		{"current pro", accountConfig{OAuthAccount: &oauthAcct{OrganizationType: "claude_pro", BillingType: "stripe_subscription"}}, "pro"},
+		{"current max", accountConfig{OAuthAccount: &oauthAcct{OrganizationType: "claude_max"}}, "max"},
+		{"billing only", accountConfig{OAuthAccount: &oauthAcct{BillingType: "stripe_subscription"}}, "subscription"},
+		{"legacy flag stripe", accountConfig{HasAvailableSubscription: true, OAuthAccount: &oauthAcct{BillingType: "stripe"}}, "pro"},
+		{"legacy flag other", accountConfig{HasAvailableSubscription: true}, "subscription"},
+		{"api key user", accountConfig{OAuthAccount: &oauthAcct{}}, ""},
+		{"empty", accountConfig{}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := subscriptionPlan(tt.acct); got != tt.want {
+				t.Fatalf("subscriptionPlan() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMain(m *testing.M) {
+	refreshClaudeCLIFunc = func(_ context.Context) error {
+		return errors.New("cli refresh disabled in tests")
+	}
+	// Never read (or renew) the developer's real agentusage Claude sign-in.
+	credsDir, err := os.MkdirTemp("", "claude-code-agent-oauth-")
+	if err != nil {
+		panic(err)
+	}
+	agentOAuthCredsPath = func() string { return filepath.Join(credsDir, "credentials.json") }
+	code := m.Run()
+	_ = os.RemoveAll(credsDir)
+	os.Exit(code)
+}
+
+func testClaudeAccount(id, accountPath string) core.AccountConfig {
+	acct := core.AccountConfig{ID: id}
+	if accountPath != "" {
+		acct.SetPath("account_config", accountPath)
+	}
+	return acct
+}
+
+func testClaudeAccountWithDir(id, accountPath, claudeDir string) core.AccountConfig {
+	acct := testClaudeAccount(id, accountPath)
+	acct.SetHint("claude_dir", claudeDir)
+	return acct
 }

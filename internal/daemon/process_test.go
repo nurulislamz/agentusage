@@ -19,29 +19,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/version"
 )
 
-func TestIsReleaseSemver(t *testing.T) {
-	tests := []struct {
-		name   string
-		input  string
-		wantOK bool
-	}{
-		{name: "release", input: "v0.4.0", wantOK: true},
-		{name: "release with spaces", input: "  v1.2.3  ", wantOK: true},
-		{name: "dev", input: "dev", wantOK: false},
-		{name: "dirty snapshot", input: "v0.4.0-11-g0aa98a4-dirty", wantOK: false},
-		{name: "missing patch", input: "v0.4", wantOK: false},
-		{name: "missing v", input: "0.4.0", wantOK: false},
-	}
-	for _, tt := range tests {
-		tt := tt
-		t.Run(tt.name, func(t *testing.T) {
-			if got := IsReleaseSemver(tt.input); got != tt.wantOK {
-				t.Fatalf("IsReleaseSemver(%q) = %v, want %v", tt.input, got, tt.wantOK)
-			}
-		})
-	}
-}
-
 func TestHealthCurrent(t *testing.T) {
 	origVersion := version.Version
 	t.Cleanup(func() {
@@ -261,10 +238,7 @@ func TestWaitForHealth_NilAndTimeout(t *testing.T) {
 	}
 
 	// 2. Offline client with short timeout
-	client := &Client{
-		SocketPath: "/tmp/nonexistent_socket_test.sock",
-		http:       http.DefaultClient,
-	}
+	client := NewClient("/tmp/nonexistent_socket_test.sock")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	if err := WaitForHealth(ctx, client, 250*time.Millisecond); err == nil {
@@ -291,10 +265,7 @@ func TestSpawnDaemonProcess(t *testing.T) {
 }
 
 func TestWaitAndVerifyDaemon_OfflineClient(t *testing.T) {
-	offlineClient := &Client{
-		SocketPath: "/tmp/nonexistent_test_wait.sock",
-		http:       http.DefaultClient,
-	}
+	offlineClient := NewClient("/tmp/nonexistent_test_wait.sock")
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
@@ -583,5 +554,62 @@ func TestEnsureRunning_TwoSimultaneousFirstClients(t *testing.T) {
 		if clients[i] == nil {
 			t.Fatalf("client %d is nil", i)
 		}
+	}
+}
+
+func TestClassifyEnsureError(t *testing.T) {
+	tests := []struct {
+		name        string
+		err         error
+		wantStatus  DaemonStatus
+		wantMessage string
+		wantHint    string
+	}{
+		{
+			name:       "nil error returns running",
+			err:        nil,
+			wantStatus: DaemonStatusRunning,
+		},
+		{
+			name:        "not installed returns friendly message",
+			err:         fmt.Errorf("telemetry daemon service is not installed; run `agentusage daemon install`"),
+			wantStatus:  DaemonStatusNotInstalled,
+			wantMessage: "Background helper is not set up.",
+			wantHint:    "agentusage daemon install",
+		},
+		{
+			name:        "out of date returns error message",
+			err:         fmt.Errorf("telemetry daemon is out of date (running=v0.3.0 expected=v0.4.0)"),
+			wantStatus:  DaemonStatusOutdated,
+			wantMessage: "telemetry daemon is out of date (running=v0.3.0 expected=v0.4.0)",
+		},
+		{
+			name:        "unsupported on returns error status",
+			err:         fmt.Errorf("auto-upgrade is unsupported on linux"),
+			wantStatus:  DaemonStatusError,
+			wantMessage: "auto-upgrade is unsupported on linux",
+		},
+		{
+			name:        "generic error returns error status",
+			err:         fmt.Errorf("connection refused"),
+			wantStatus:  DaemonStatusError,
+			wantMessage: "connection refused",
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			got := ClassifyEnsureError(tt.err)
+			if got.Status != tt.wantStatus {
+				t.Fatalf("ClassifyEnsureError(%v).Status = %v, want %v", tt.err, got.Status, tt.wantStatus)
+			}
+			if tt.wantMessage != "" && got.Message != tt.wantMessage {
+				t.Fatalf("ClassifyEnsureError(%v).Message = %q, want %q", tt.err, got.Message, tt.wantMessage)
+			}
+			if tt.wantHint != "" && got.InstallHint != tt.wantHint {
+				t.Fatalf("ClassifyEnsureError(%v).InstallHint = %q, want %q", tt.err, got.InstallHint, tt.wantHint)
+			}
+		})
 	}
 }

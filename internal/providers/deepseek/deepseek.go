@@ -6,7 +6,6 @@ import (
 	"strconv"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
@@ -29,12 +28,12 @@ type balanceInfo struct {
 }
 
 type Provider struct {
-	providerbase.Base
+	shared.Base
 }
 
 func New() *Provider {
 	return &Provider{
-		Base: providerbase.New(core.ProviderSpec{
+		Base: shared.NewBase(core.ProviderSpec{
 			ID: "deepseek",
 			Info: core.ProviderInfo{
 				Name:         "DeepSeek",
@@ -49,7 +48,7 @@ func New() *Provider {
 			Setup: core.ProviderSetupSpec{
 				Quickstart: []string{"Set DEEPSEEK_API_KEY to a valid DeepSeek API key."},
 			},
-			Dashboard: providerbase.DefaultDashboard(),
+			Dashboard: core.DefaultDashboardWidget(),
 		}),
 	}
 }

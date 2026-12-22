@@ -310,22 +310,8 @@ func TestTokenExpired_Matrix(t *testing.T) {
 }
 
 func TestRefreshAccessToken_Branches(t *testing.T) {
-	// Credentials not configured: the embedded fallback client is used and the
-	// refresh proceeds over the real token endpoint (fails offline-friendly).
-	t.Setenv(oauthClientIDEnv, "")
-	t.Setenv(oauthClientSecretEnv, "")
-	t.Setenv(oauthClientIDEnvAlias, "")
-	t.Setenv(oauthClientSecretEnvAlias, "")
-	_, err := refreshAccessToken(context.Background(), "refresh-tok", nil)
-	if err == nil {
-		t.Error("expected refresh failure without a reachable token endpoint")
-	}
-	var aErr *AuthError
-	if errors.As(err, &aErr) && strings.Contains(aErr.Message, "oauth client not configured") {
-		t.Error("fallback client should be used; unconfigured error must be gone")
-	}
-
-	// Set credentials
+	// The no-credentials fallback path is covered hermetically (stub binary,
+	// mock transport) by TestEnsureAccessToken_Flows step 5.
 	t.Setenv(oauthClientIDEnv, "test-client-id")
 	t.Setenv(oauthClientSecretEnv, "test-client-secret")
 

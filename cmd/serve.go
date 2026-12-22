@@ -74,9 +74,9 @@ func NewServeCommand() *cobra.Command {
 				cfg = config.DefaultConfig()
 			}
 			opts := webserve.Options{
-				ListenAddr:     FirstNonEmpty(listenAddr, cfg.Serve.ListenAddr),
-				BasePath:       FirstNonEmpty(basePath, os.Getenv(envServeBasePath), cfg.Serve.BasePath),
-				AuthToken:      FirstNonEmpty(cfg.Serve.AuthToken, os.Getenv(envServeToken)),
+				ListenAddr:     core.FirstNonEmpty(listenAddr, cfg.Serve.ListenAddr),
+				BasePath:       core.FirstNonEmpty(basePath, os.Getenv(envServeBasePath), cfg.Serve.BasePath),
+				AuthToken:      core.FirstNonEmpty(cfg.Serve.AuthToken, os.Getenv(envServeToken)),
 				Source:         sourceFlag,
 				Theme:          cfg.Theme,
 				UsageMode:      cfg.Dashboard.UsageMode,
@@ -286,13 +286,4 @@ func openBrowserURL(url string) error {
 		cmd = exec.Command("xdg-open", url)
 	}
 	return cmd.Start()
-}
-
-func FirstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
-	}
-	return ""
 }

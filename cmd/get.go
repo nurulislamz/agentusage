@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -259,7 +260,7 @@ func FetchAccountSnapshot(ctx context.Context, acct core.AccountConfig) (core.Us
 	}
 
 	// Kick a provider poll and wait for completion to ensure fresh usage data
-	_ = client.RequestPollWait(ctx)
+	_ = client.RequestPollWait(ctx, "", false)
 	if ctx.Err() != nil {
 		return core.UsageSnapshot{}, ctx.Err()
 	}
@@ -305,11 +306,7 @@ func BuildGetResponse(acct core.AccountConfig, snap core.UsageSnapshot, requeste
 	}
 
 	// Collect pool metrics matching the requested window
-	keys := make([]string, 0, len(snap.Metrics))
-	for k := range snap.Metrics {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(snap.Metrics))
 
 	for _, k := range keys {
 		m := snap.Metrics[k]
@@ -445,11 +442,7 @@ func metricRemaining(m core.Metric) *float64 {
 }
 
 func selectFirstPoolMetric(resp *GetResponse, now time.Time) {
-	poolNames := make([]string, 0, len(resp.Pools))
-	for name := range resp.Pools {
-		poolNames = append(poolNames, name)
-	}
-	sort.Strings(poolNames)
+	poolNames := slices.Sorted(maps.Keys(resp.Pools))
 
 	if len(poolNames) > 0 {
 		first := resp.Pools[poolNames[0]]

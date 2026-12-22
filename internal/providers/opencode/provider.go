@@ -10,12 +10,11 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/providerbase"
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 var (
-	loadBrowserSession = shared.LoadOrRefreshBrowserSession
+	loadBrowserSession = loadOrRefreshBrowserSession
 	newConsoleClient   = NewConsoleClient
 )
 
@@ -57,12 +56,12 @@ type goUsageResponse struct {
 }
 
 type Provider struct {
-	providerbase.Base
+	shared.Base
 }
 
 func New() *Provider {
 	return &Provider{
-		Base: providerbase.New(core.ProviderSpec{
+		Base: shared.NewBase(core.ProviderSpec{
 			ID: "opencode",
 			Info: core.ProviderInfo{
 				Name:         "OpenCode",
@@ -85,28 +84,23 @@ func New() *Provider {
 					"Tile spend / model / activity metrics are populated from the OpenCode telemetry plugin; see Settings → 7 INTEG.",
 				},
 			},
-			Dashboard: providerbase.DefaultDashboard(
-				providerbase.WithGaugePriority("rolling_usage", "weekly_usage", "monthly_usage_pct", "console_balance", "monthly_limit"),
-				providerbase.WithMetricLabels(map[string]string{
-					"rolling_usage":     "5h Usage",
-					"weekly_usage":      "Weekly",
-					"monthly_usage_pct": "Monthly",
-					"console_balance":   "Balance",
-					"monthly_usage":     "Month Spend",
-					"monthly_limit":     "Month Limit",
-					"reload_amount":     "Reload",
-					"reload_trigger":    "Reload At",
-				}),
-			),
+			Dashboard: shared.Dashboard([]string{"rolling_usage", "weekly_usage", "monthly_usage_pct", "console_balance", "monthly_limit"}, map[string]string{
+				"rolling_usage":     "5h Usage",
+				"weekly_usage":      "Weekly",
+				"monthly_usage_pct": "Monthly",
+				"console_balance":   "Balance",
+				"monthly_usage":     "Month Spend",
+				"monthly_limit":     "Month Limit",
+				"reload_amount":     "Reload",
+				"reload_trigger":    "Reload At",
+			}),
 		}),
 	}
 }
 
 type modelsResponse struct {
-	Object string `json:"object"`
-	Data   []struct {
-		ID      string `json:"id"`
-		OwnedBy string `json:"owned_by"`
+	Data []struct {
+		ID string `json:"id"`
 	} `json:"data"`
 }
 
@@ -283,7 +277,7 @@ var errNoCookieConfigured = errors.New("opencode: no browser session configured"
 
 // loadStoredSession reads a browser session directly from the credentials file
 // without refreshing from the browser. This avoids the destructive refresh in
-// LoadOrRefreshBrowserSession that overwrites stored sessions when multiple
+// loadOrRefreshBrowserSession that overwrites stored sessions when multiple
 // accounts use different browsers for the same domain.
 //
 // A package-level var (not a plain func) so tests can stub it — mirrors the

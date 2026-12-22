@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +34,7 @@ func TestDescribe(t *testing.T) {
 }
 
 func TestDashboardWidget_CreditsFirst(t *testing.T) {
-	widget := dashboardWidget()
+	widget := New().DashboardWidget()
 	if len(widget.GaugePriority) == 0 || widget.GaugePriority[0] != "codex_credit_percent_used" {
 		t.Fatalf("expected credit percentage to be the primary gauge, got %#v", widget.GaugePriority)
 	}
@@ -664,4 +665,31 @@ func metricUsed(t *testing.T, snap core.UsageSnapshot, key string) float64 {
 		t.Fatalf("metric %q has nil Used", key)
 	}
 	return *metric.Used
+}
+
+func TestMain(m *testing.M) {
+	fetchCodexRateLimitsRPC = func(_ context.Context, _ core.AccountConfig, _ string) (codexCLIRateLimitsResult, error) {
+		return codexCLIRateLimitsResult{}, errors.New("cli rate limits disabled in tests")
+	}
+	os.Exit(m.Run())
+}
+
+func TestFindLastTokenCountDoesNotScanLargeHistoricalPrefix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout-large-prefix.jsonl")
+	largeHistoricalLine := `{"type":"response_item","payload":{"type":"function_call_output","output":"` + strings.Repeat("x", maxScannerBufferSize) + `"}}` + "\n"
+	latest := `{"timestamp":"2026-07-17T10:00:02Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":25,"window_minutes":300}}}}` + "\n"
+	if err := os.WriteFile(path, []byte(largeHistoricalLine+latest), 0o644); err != nil {
+		t.Fatalf("write session: %v", err)
+	}
+
+	payload, err := findLastTokenCount(path)
+	if err != nil {
+		t.Fatalf("findLastTokenCount() error: %v", err)
+	}
+	if payload == nil || payload.RateLimits == nil || payload.RateLimits.Primary == nil {
+		t.Fatal("findLastTokenCount() returned no rate limits")
+	}
+	if got := payload.RateLimits.Primary.UsedPercent; got != 25 {
+		t.Fatalf("used_percent = %v, want 25", got)
+	}
 }

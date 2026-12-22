@@ -583,3 +583,390 @@ func TestApplyStatusFromCode_CustomKeyHint(t *testing.T) {
 		t.Errorf("Status = %v, want empty for 500", snap2.Status)
 	}
 }
+
+func TestSanitizeMetricName(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"gemini-5h", "gemini_5h"},
+		{"  Claude 3.7 Sonnet Weekly!  ", "claude_3_7_sonnet_weekly"},
+		{"___leading_and_trailing___", "leading_and_trailing"},
+		{"3P-WEEKLY", "3p_weekly"},
+		{"alpha--beta__gamma", "alpha_beta_gamma"},
+		{"", ""},
+		{"--", ""},
+	}
+	for _, tc := range tests {
+		got := SanitizeMetricName(tc.input)
+		if got != tc.want {
+			t.Errorf("SanitizeMetricName(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestNewBase_AppliesAPIKeyAuthDefaults(t *testing.T) {
+	base := NewBase(core.ProviderSpec{
+		ID: "sample",
+		Info: core.ProviderInfo{
+			Name:   "Sample",
+			DocURL: "https://example.com/docs",
+		},
+		Auth: core.ProviderAuthSpec{
+			Type:      core.ProviderAuthTypeAPIKey,
+			APIKeyEnv: "SAMPLE_API_KEY",
+		},
+	})
+
+	spec := base.Spec()
+	if spec.Setup.DocsURL != "https://example.com/docs" {
+		t.Fatalf("setup docs = %q, want %q", spec.Setup.DocsURL, "https://example.com/docs")
+	}
+	// Auth metadata lives in Spec().Auth, not in DashboardWidget.
+	if got := spec.Auth.APIKeyEnv; got != "SAMPLE_API_KEY" {
+		t.Fatalf("spec auth APIKeyEnv = %q, want %q", got, "SAMPLE_API_KEY")
+	}
+}
+
+func TestNewBase_DefaultsAndNormalization(t *testing.T) {
+	tests := []struct {
+		name        string
+		spec        core.ProviderSpec
+		wantID      string
+		wantName    string
+		wantDocsURL string
+	}{
+		{
+			name:        "empty spec gets unknown id and defaults",
+			spec:        core.ProviderSpec{},
+			wantID:      "unknown",
+			wantName:    "unknown",
+			wantDocsURL: "",
+		},
+		{
+			name: "spec with id only sets name to id",
+			spec: core.ProviderSpec{
+				ID: "custom-id",
+			},
+			wantID:      "custom-id",
+			wantName:    "custom-id",
+			wantDocsURL: "",
+		},
+		{
+			name: "spec with info doc url populates setup docs url when empty",
+			spec: core.ProviderSpec{
+				ID: "test-prov",
+				Info: core.ProviderInfo{
+					Name:   "Test Provider",
+					DocURL: "https://example.com/info-doc",
+				},
+			},
+			wantID:      "test-prov",
+			wantName:    "Test Provider",
+			wantDocsURL: "https://example.com/info-doc",
+		},
+		{
+			name: "explicit setup docs url takes precedence over info doc url",
+			spec: core.ProviderSpec{
+				ID: "test-prov",
+				Info: core.ProviderInfo{
+					Name:   "Test Provider",
+					DocURL: "https://example.com/info-doc",
+				},
+				Setup: core.ProviderSetupSpec{
+					DocsURL: "https://example.com/setup-doc",
+				},
+			},
+			wantID:      "test-prov",
+			wantName:    "Test Provider",
+			wantDocsURL: "https://example.com/setup-doc",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBase(tt.spec)
+			if got := b.ID(); got != tt.wantID {
+				t.Errorf("ID() = %q, want %q", got, tt.wantID)
+			}
+			if got := b.Describe().Name; got != tt.wantName {
+				t.Errorf("Describe().Name = %q, want %q", got, tt.wantName)
+			}
+			if got := b.Spec().Setup.DocsURL; got != tt.wantDocsURL {
+				t.Errorf("Spec().Setup.DocsURL = %q, want %q", got, tt.wantDocsURL)
+			}
+		})
+	}
+}
+
+func TestBase_Client(t *testing.T) {
+	// 1. Default client when HTTPClient is nil
+	bDefault := Base{}
+	clientDefault := bDefault.Client()
+	if clientDefault == nil {
+		t.Fatal("Client() returned nil for default Base")
+	}
+	if clientDefault.Timeout != 30*time.Second {
+		t.Errorf("default client timeout = %v, want %v", clientDefault.Timeout, 30*time.Second)
+	}
+
+	// 2. Custom client when explicitly set
+	customClient := &http.Client{Timeout: 5 * time.Second}
+	bCustom := Base{HTTPClient: customClient}
+	if got := bCustom.Client(); got != customClient {
+		t.Errorf("Client() = %v, want custom client %v", got, customClient)
+	}
+}
+
+func TestBase_Concurrency(t *testing.T) {
+	b := NewBase(core.ProviderSpec{
+		ID: "concurrent-prov",
+		Info: core.ProviderInfo{
+			Name:   "Concurrent",
+			DocURL: "https://example.com",
+		},
+		Dashboard: Dashboard([]string{"quota"}, nil),
+	})
+
+	done := make(chan bool)
+	for i := 0; i < 10; i++ {
+		go func() {
+			_ = b.ID()
+			_ = b.Describe()
+			_ = b.Spec()
+			_ = b.Client()
+			_ = b.DashboardWidget()
+			done <- true
+		}()
+	}
+
+	for i := 0; i < 10; i++ {
+		<-done
+	}
+}
+
+func TestBase_DashboardWidget(t *testing.T) {
+	if NewBase(core.ProviderSpec{ID: "test"}).DashboardWidget().IsZero() {
+		t.Error("an unset widget should fall back to the default")
+	}
+
+	custom := Dashboard([]string{"quota_weekly", "quota_5h"}, map[string]string{"quota_5h": "5h"})
+	got := NewBase(core.ProviderSpec{ID: "test", Dashboard: custom}).DashboardWidget()
+	if len(got.GaugePriority) != 2 || got.GaugePriority[0] != "quota_weekly" {
+		t.Errorf("GaugePriority = %v", got.GaugePriority)
+	}
+	if got.MetricLabelOverrides["quota_5h"] != "5h" {
+		t.Errorf("MetricLabelOverrides = %v", got.MetricLabelOverrides)
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  string
+		maxLen int
+		want   string
+	}{
+		{name: "empty string with maxLen 0", input: "", maxLen: 0, want: ""},
+		{name: "empty string with maxLen 5", input: "", maxLen: 5, want: ""},
+		{name: "string shorter than maxLen", input: "hello", maxLen: 10, want: "hello"},
+		{name: "string equal to maxLen", input: "hello", maxLen: 5, want: "hello"},
+		{name: "string longer than maxLen", input: "hello world", maxLen: 8, want: "hello w…"},
+		{name: "maxLen is 1", input: "hello", maxLen: 1, want: "…"},
+		{name: "maxLen is 0", input: "hello", maxLen: 0, want: "…"},
+		{name: "maxLen is negative", input: "hello", maxLen: -2, want: "…"},
+		{name: "unicode multi-byte runes within limit", input: "👋🌍✨🚀", maxLen: 4, want: "👋🌍✨🚀"},
+		{name: "unicode multi-byte runes truncated", input: "👋🌍✨🚀🎉", maxLen: 4, want: "👋🌍✨…"},
+		{name: "mixed ASCII and CJK", input: "Hello世界你好", maxLen: 8, want: "Hello世界…"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Truncate(tt.input, tt.maxLen); got != tt.want {
+				t.Errorf("Truncate(%q, %d) = %q, want %q", tt.input, tt.maxLen, got, tt.want)
+			}
+		})
+	}
+}
+
+func float64Ptr(v float64) *float64 { return &v }
+
+func TestParseFloat(t *testing.T) {
+	tests := []struct {
+		input string
+		want  *float64
+	}{
+		{"100", float64Ptr(100)},
+		{"3.14", float64Ptr(3.14)},
+		{"", nil},
+		{"abc", nil},
+		{" 42 ", float64Ptr(42)},
+	}
+
+	for _, tt := range tests {
+		got := parseFloat(tt.input)
+		if tt.want == nil {
+			if got != nil {
+				t.Errorf("parseFloat(%q) = %v, want nil", tt.input, *got)
+			}
+		} else {
+			if got == nil {
+				t.Errorf("parseFloat(%q) = nil, want %v", tt.input, *tt.want)
+			} else if *got != *tt.want {
+				t.Errorf("parseFloat(%q) = %v, want %v", tt.input, *got, *tt.want)
+			}
+		}
+	}
+}
+
+func TestParseResetTime(t *testing.T) {
+	ts := parseResetTime("1700000000")
+	if ts == nil {
+		t.Fatal("expected non-nil for unix timestamp")
+	}
+	expected := time.Unix(1700000000, 0)
+	if !ts.Equal(expected) {
+		t.Errorf("got %v, want %v", ts, expected)
+	}
+
+	ts = parseResetTime("2025-01-01T00:00:00Z")
+	if ts == nil {
+		t.Fatal("expected non-nil for RFC3339")
+	}
+
+	before := time.Now()
+	ts = parseResetTime("30s")
+	if ts == nil {
+		t.Fatal("expected non-nil for duration")
+	}
+	if ts.Before(before.Add(29 * time.Second)) {
+		t.Error("duration parse too far in past")
+	}
+
+	ts = parseResetTime("")
+	if ts != nil {
+		t.Error("expected nil for empty")
+	}
+}
+
+func TestRedactHeaders(t *testing.T) {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer sk-1234567890abcdef")
+	h.Set("Content-Type", "application/json")
+	h.Set("X-RateLimit-Remaining", "42")
+
+	redacted := RedactHeaders(h)
+
+	if redacted["Authorization"] == "Bearer sk-1234567890abcdef" {
+		t.Error("Authorization should be redacted")
+	}
+	if redacted["Content-Type"] != "application/json" {
+		t.Error("Content-Type should not be redacted")
+	}
+	if redacted["X-Ratelimit-Remaining"] != "42" {
+		t.Errorf("X-RateLimit-Remaining = %q, want '42'", redacted["X-Ratelimit-Remaining"])
+	}
+}
+
+func TestApplyRateLimitGroup(t *testing.T) {
+	t.Run("uninitialized snapshot with limit, remaining, and reset headers", func(t *testing.T) {
+		snap := &core.UsageSnapshot{}
+		h := http.Header{}
+		h.Set("X-RateLimit-Limit", "1000")
+		h.Set("X-RateLimit-Remaining", "500")
+		h.Set("X-RateLimit-Reset", "1700000000")
+
+		ApplyRateLimitGroup(h, snap, "requests", "req", "1m", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset")
+
+		if snap.Metrics == nil {
+			t.Fatal("expected snap.Metrics to be initialized")
+		}
+		if snap.Resets == nil {
+			t.Fatal("expected snap.Resets to be initialized")
+		}
+		metric, ok := snap.Metrics["requests"]
+		if !ok {
+			t.Fatal("expected snap.Metrics['requests'] to exist")
+		}
+		if metric.Limit == nil || *metric.Limit != 1000 {
+			t.Errorf("got limit %v, want 1000", metric.Limit)
+		}
+		if metric.Remaining == nil || *metric.Remaining != 500 {
+			t.Errorf("got remaining %v, want 500", metric.Remaining)
+		}
+		if metric.Unit != "req" || metric.Window != "1m" {
+			t.Errorf("got unit %q window %q, want 'req' and '1m'", metric.Unit, metric.Window)
+		}
+		reset, ok := snap.Resets["requests_reset"]
+		if !ok {
+			t.Fatal("expected snap.Resets['requests_reset'] to exist")
+		}
+		expectedReset := time.Unix(1700000000, 0)
+		if !reset.Equal(expectedReset) {
+			t.Errorf("got reset %v, want %v", reset, expectedReset)
+		}
+	})
+
+	t.Run("nil snapshot does not panic", func(t *testing.T) {
+		h := http.Header{}
+		h.Set("X-RateLimit-Limit", "1000")
+		h.Set("X-RateLimit-Remaining", "500")
+		h.Set("X-RateLimit-Reset", "1700000000")
+
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("unexpected panic on nil snapshot: %v", r)
+			}
+		}()
+
+		ApplyRateLimitGroup(h, nil, "requests", "req", "1m", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset")
+	})
+
+	t.Run("header without rate limits returns gracefully without modifying empty snapshot", func(t *testing.T) {
+		snap := &core.UsageSnapshot{}
+		h := http.Header{}
+
+		ApplyRateLimitGroup(h, snap, "requests", "req", "1m", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset")
+
+		if snap.Metrics != nil {
+			t.Errorf("expected snap.Metrics to remain nil, got %v", snap.Metrics)
+		}
+		if snap.Resets != nil {
+			t.Errorf("expected snap.Resets to remain nil, got %v", snap.Resets)
+		}
+	})
+}
+
+func TestAnyPathModifiedAfter_SeesNestedFileChanges(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "projects", "-home-user")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	session := filepath.Join(project, "session.jsonl")
+	if err := os.WriteFile(session, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	for _, p := range []string{session, project, filepath.Join(root, "projects")} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := time.Now().Add(-time.Minute)
+
+	if AnyPathModifiedAfter([]string{filepath.Join(root, "projects")}, since) {
+		t.Fatal("nothing modified since cutoff, want false")
+	}
+
+	// Appending to a nested session log leaves every directory mtime alone.
+	if err := os.WriteFile(session, []byte("{}\n{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(root, "projects"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if !AnyPathModifiedAfter([]string{filepath.Join(root, "projects")}, since) {
+		t.Fatal("nested session file was appended, want true")
+	}
+}

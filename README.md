@@ -122,7 +122,7 @@ provider.Fetch → daemon → snapshots.json → view.Build → terminal UI / we
 
 | Package | Job |
 | --- | --- |
-| `cmd` | Commands (tests in `cmd/test`; entry point is `main.go`) |
+| `cmd` | Commands (entry point is `main.go`) |
 | `internal/core` | Shared types (`UsageSnapshot`, `UsageProvider`) |
 | `internal/providers` | One package per provider, listed in `registry.go` |
 | `internal/detect` | Finds installed tools and keys |
@@ -137,7 +137,7 @@ Rules for people and coding agents:
 - Return a snapshot with `StatusAuth`, `StatusLimited` or `StatusError` for expected failures, and an error only for fatal ones.
 - Prefix errors with the provider, e.g. `fmt.Errorf("codex: ...: %w", err)`. Use `*float64` for optional numbers.
 - Never log or commit keys, tokens or cookies. `AccountConfig.Token` is never saved to settings.
-- Tests use the standard `testing` package, `httptest.NewServer` and `t.TempDir()`.
+- Tests use the standard `testing` package, `httptest.NewServer` and `t.TempDir()`. A test that loads or saves config, credentials or state must point `HOME`, `APPDATA` and `XDG_STATE_HOME` at a temp dir; `XDG_CONFIG_HOME` is ignored, so otherwise it writes the real files.
 
 To add a provider: implement `core.UsageProvider` in `internal/providers/<name>/` with tests, add it to `registry.go`, then add detection in `internal/detect`.
 

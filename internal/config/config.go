@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -102,10 +103,50 @@ func DefaultConfig() Config {
 }
 
 // ConfigDir returns the directory that holds settings.json and other agentUsage
-// config. The per-OS base is provided by osConfigDir() in the platform-specific
-// config_dir_*.go files.
+// config: %APPDATA%\agentusage on Windows, else ~/.config/agentusage
+// (XDG_CONFIG_HOME is intentionally not honored).
 func ConfigDir() string {
-	return osConfigDir()
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("APPDATA"), "agentusage")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "agentusage")
+}
+
+// DefaultStateDir resolves the agentUsage state directory (snapshots, socket,
+// logs): XDG_STATE_HOME when set, else ~/.local/state/agentusage, or on
+// Windows (no ~/.local/state convention) %APPDATA%\agentusage\state.
+func DefaultStateDir() (string, error) {
+	if base := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); base != "" {
+		return filepath.Join(base, "agentusage"), nil
+	}
+	if runtime.GOOS == "windows" {
+		return filepath.Join(ConfigDir(), "state"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("config: resolve home dir: %w", err)
+	}
+	return filepath.Join(home, ".local", "state", "agentusage"), nil
+}
+
+// DefaultSnapshotsPath returns the path to the JSON file holding the latest
+// reading per account.
+func DefaultSnapshotsPath() (string, error) {
+	stateDir, err := DefaultStateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(stateDir, "snapshots.json"), nil
+}
+
+// DefaultSocketPath returns the path to the daemon Unix domain socket.
+func DefaultSocketPath() (string, error) {
+	stateDir, err := DefaultStateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(stateDir, "telemetry.sock"), nil
 }
 
 func ConfigPath() string {
@@ -368,34 +409,9 @@ func saveLocked(path string, cfg Config) error {
 	}
 	data = append(data, '\n')
 
-	tmpFile, err := os.CreateTemp(dir, filepath.Base(target)+".tmp.*")
-	if err != nil {
-		return fmt.Errorf("creating config tmp file: %w", err)
+	if err := core.WriteFileAtomic(target, data); err != nil {
+		return fmt.Errorf("writing config: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath) // no-op if rename succeeded; cleans up on rename failure
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("setting config tmp file permissions: %w", err)
-	}
-
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("writing config tmp file: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("syncing config tmp file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("closing config tmp file: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("renaming config tmp file: %w", err)
-	}
-	_ = os.Chmod(target, 0o600)
 	return nil
 }
 

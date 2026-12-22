@@ -10,16 +10,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"github.com/nurulislamz/agentusage/internal/core"
 )
 
 type usageResponse struct {
-	FiveHour          *usageBucket `json:"five_hour"`
-	SevenDay          *usageBucket `json:"seven_day"`
-	SevenDaySonnet    *usageBucket `json:"seven_day_sonnet"`
-	SevenDayOpus      *usageBucket `json:"seven_day_opus"`
-	SevenDayCowork    *usageBucket `json:"seven_day_cowork"`
-	SevenDayOAuthApps *usageBucket `json:"seven_day_oauth_apps"`
-	ExtraUsage        *usageBucket `json:"extra_usage"`
+	FiveHour       *usageBucket `json:"five_hour"`
+	SevenDay       *usageBucket `json:"seven_day"`
+	SevenDaySonnet *usageBucket `json:"seven_day_sonnet"`
+	SevenDayOpus   *usageBucket `json:"seven_day_opus"`
+	SevenDayCowork *usageBucket `json:"seven_day_cowork"`
 }
 
 type usageBucket struct {
@@ -144,4 +144,48 @@ func loadClaudeCodeOAuthToken(credsPath string) (token string, expired bool, err
 		return "", false, fmt.Errorf("no OAuth access token in %s", credsPath)
 	}
 	return oauth.AccessToken, oauth.ExpiresAt > 0 && time.Now().UnixMilli() >= oauth.ExpiresAt, nil
+}
+
+// The 5-hour usage utilization comes from the claude.ai usage API, which is
+// slow to reach (cookie extraction + network round-trip). Surfaces that render
+// under a tight time budget — the tmux status bar (~800ms self-kill) and the
+// Claude Code statusline — cannot afford that fetch on every render. So any
+// process that *does* obtain the value (the daemon's 30s poll, a TUI poll, a
+// generous-budget render) writes it to a tiny shared cache file, and the
+// budget-limited surfaces read it back instead of fetching live.
+//
+// The file format is intentionally the same shape the statusline has always
+// written (`{"pct":..,"ts":..}`) so the cache is shared, not duplicated: a
+// write from any surface warms the fallback for all of them.
+
+// usageCacheEntry is the on-disk shape of the shared 5h-usage cache.
+type usageCacheEntry struct {
+	Pct float64   `json:"pct"`
+	TS  time.Time `json:"ts"`
+}
+
+// UsageCachePath returns the shared 5h-usage cache file, or "" when the home
+// directory cannot be resolved (in which case caching is silently skipped).
+func UsageCachePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".cache", "agentusage", "statusline-5h.json")
+}
+
+// WriteFiveHourCache overwrites the shared cache atomically (temp + rename) so
+// concurrent readers from parallel render processes can never observe a
+// half-written file. Best-effort: any error is swallowed.
+func WriteFiveHourCache(pct float64) {
+	p := UsageCachePath()
+	if p == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	b, err := json.Marshal(usageCacheEntry{Pct: pct, TS: time.Now()})
+	if err != nil {
+		return
+	}
+	_ = core.WriteFileAtomic(p, b)
 }

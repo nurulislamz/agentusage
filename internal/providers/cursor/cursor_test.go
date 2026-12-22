@@ -481,9 +481,10 @@ func TestFetch_ExpiredSessionReportsAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	snap, err := New().WithClient(NewClient(ts.URL, ts.Client())).Fetch(context.Background(), core.AccountConfig{
+	snap, err := New().Fetch(context.Background(), core.AccountConfig{
 		ID:       "cursor-nurulz",
 		Provider: "cursor",
+		BaseURL:  ts.URL,
 		ProviderPaths: map[string]string{
 			"auth_file":   authFile,
 			"status_file": statusFile,

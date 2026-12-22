@@ -85,7 +85,7 @@ func TestEnsureSocketPathAvailable_RejectsRegularFile(t *testing.T) {
 		// and never reports os.ModeSocket, so we deliberately cannot distinguish
 		// a leftover socket from any other file: EnsureSocketPathAvailable treats
 		// it as a possibly-stale socket and removes it after a failed dial probe
-		// (see socket_windows.go). The "reject regular file" semantic is
+		// (see socketFileLooksLikeSocket in server.go). The "reject regular file" semantic is
 		// macOS/Linux-only.
 		t.Skip("regular-file rejection is not applicable to Windows AF_UNIX sockets")
 	}
@@ -603,5 +603,360 @@ func TestServer_ScheduledAndExplicitRefresh_ShareRateLimitBackoff(t *testing.T) 
 
 	if prov.fetchCount != 2 {
 		t.Fatalf("fetchCount after rate limit expired = %d, want 2", prov.fetchCount)
+	}
+}
+
+// TestMain keeps tests away from the real telemetry database and service unit: a
+// spawned daemon opening the database alongside the live one corrupts it. Tests
+// that exercise spawning install their own spawnDaemonFunc.
+func TestMain(m *testing.M) {
+	stateDir, err := os.MkdirTemp("", "agentusage-daemon-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Setenv("XDG_STATE_HOME", stateDir)
+	os.Setenv("HOME", stateDir)
+	spawnDaemonFunc = func(string, bool) error {
+		return errors.New("daemon spawn disabled in tests")
+	}
+	code := m.Run()
+	os.RemoveAll(stateDir)
+	os.Exit(code)
+}
+
+// Test-only hooks into daemon internals.
+
+func (ps *PollScheduler) SetClock(clock core.Clock) {
+	if ps == nil {
+		return
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.clock = clock
+}
+
+func (ps *PollScheduler) ActiveGenerationID() uint64 {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.activeGen != nil {
+		return ps.activeGen.id
+	}
+	return 0
+}
+
+func (r *ViewRuntime) ResetEnsureThrottle() {
+	if r == nil {
+		return
+	}
+	r.ensureMu.Lock()
+	r.lastEnsureAttempt = time.Time{}
+	r.ensureMu.Unlock()
+	r.SetClient(nil)
+}
+
+func (s *Service) WithClock(c core.Clock) *Service {
+	if s != nil {
+		s.clock = c
+		if s.pollScheduler != nil {
+			s.pollScheduler.SetClock(c)
+		}
+	}
+	return s
+}
+
+func TestSnapshotResetPassed(t *testing.T) {
+	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-time.Hour)
+
+	if snapshotResetPassed(core.UsageSnapshot{}, time.Time{}, now) {
+		t.Error("expected false for zero since")
+	}
+	if snapshotResetPassed(core.UsageSnapshot{}, since, now) {
+		t.Error("expected false for empty resets")
+	}
+
+	snapPassed := core.UsageSnapshot{
+		Resets: map[string]time.Time{"cycle": now.Add(-30 * time.Minute)},
+	}
+	if !snapshotResetPassed(snapPassed, since, now) {
+		t.Error("expected true when reset passed between since and now")
+	}
+
+	snapFuture := core.UsageSnapshot{
+		Resets: map[string]time.Time{"cycle": now.Add(30 * time.Minute)},
+	}
+	if snapshotResetPassed(snapFuture, since, now) {
+		t.Error("expected false when reset is in future")
+	}
+
+	snapPast := core.UsageSnapshot{
+		Resets: map[string]time.Time{"cycle": since.Add(-10 * time.Minute)},
+	}
+	if snapshotResetPassed(snapPast, since, now) {
+		t.Error("expected false when reset was before since")
+	}
+}
+
+func TestServerLogging_Infof_Warnf_ShouldLog(t *testing.T) {
+	var nilSvc *Service
+	nilSvc.infof("event", "format %s", "arg")
+	nilSvc.warnf("event", "format %s", "arg")
+	if nilSvc.shouldLog("key", time.Second) {
+		t.Error("nilSvc.shouldLog should return false")
+	}
+
+	svcQuiet := &Service{cfg: Config{Verbose: false}}
+	svcQuiet.infof("event", "")
+	svcQuiet.warnf("event", "")
+
+	svcVerbose := &Service{
+		cfg:         Config{Verbose: true},
+		logThrottle: core.NewLogThrottle(5, time.Minute),
+	}
+	svcVerbose.infof("event", "")
+	svcVerbose.infof("event", "msg=%s", "test")
+	svcVerbose.warnf("event", "")
+	svcVerbose.warnf("event", "err=%s", "test-err")
+
+	if !svcVerbose.shouldLog("key1", time.Millisecond) {
+		t.Error("svcVerbose.shouldLog should return true on first call")
+	}
+}
+
+func TestNewServiceManager_And_NewClient(t *testing.T) {
+	mgr, err := NewServiceManager("/tmp/test.sock")
+	if err != nil {
+		t.Fatalf("NewServiceManager error: %v", err)
+	}
+	if mgr.socketPath != "/tmp/test.sock" {
+		t.Errorf("mgr.socketPath = %q, want '/tmp/test.sock'", mgr.socketPath)
+	}
+
+	client := NewClient("/tmp/test.sock")
+	if client == nil || client.SocketPath != "/tmp/test.sock" {
+		t.Errorf("NewClient = %+v", client)
+	}
+}
+
+type mockChangeDetectorProvider struct {
+	core.UsageProvider
+	changed bool
+	err     error
+}
+
+func (m *mockChangeDetectorProvider) HasChanged(_ core.AccountConfig, _ time.Time) (bool, error) {
+	return m.changed, m.err
+}
+
+func TestSkipUnchangedProvider(t *testing.T) {
+	svc := &Service{
+		pollState: make(map[string]*providerPollState),
+	}
+	acct := core.AccountConfig{ID: "acc1", Provider: "mock"}
+
+	if snap := svc.skipUnchangedProvider(&struct{ core.UsageProvider }{}, acct); snap != nil {
+		t.Error("expected nil for non-ChangeDetector provider")
+	}
+
+	detector := &mockChangeDetectorProvider{changed: false}
+	if snap := svc.skipUnchangedProvider(detector, acct); snap != nil {
+		t.Error("expected nil when pollState has no entry")
+	}
+
+	cachedSnap := core.UsageSnapshot{ProviderID: "mock", AccountID: "acc1", Status: core.StatusOK}
+	svc.pollState["acc1"] = &providerPollState{
+		hasSnap:     true,
+		lastSnap:    cachedSnap,
+		lastFetchAt: time.Now().Add(-time.Minute),
+	}
+	if snap := svc.skipUnchangedProvider(detector, acct); snap == nil || snap.AccountID != "acc1" {
+		t.Errorf("expected cached snapshot, got %+v", snap)
+	}
+
+	svc.pollState["acc1"].lastFetchAt = time.Now().Add(-maxUnchangedSkipAge - time.Second)
+	if snap := svc.skipUnchangedProvider(detector, acct); snap != nil {
+		t.Error("expected nil once the cached snapshot exceeds maxUnchangedSkipAge")
+	}
+	svc.pollState["acc1"].lastFetchAt = time.Now().Add(-time.Minute)
+
+	detector.changed = true
+	if snap := svc.skipUnchangedProvider(detector, acct); snap != nil {
+		t.Error("expected nil when detector.HasChanged is true")
+	}
+}
+
+func TestRunPollLoop_Cancel(t *testing.T) {
+	svc := &Service{
+		cfg:         Config{PollInterval: 10 * time.Millisecond},
+		logThrottle: core.NewLogThrottle(5, time.Minute),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	svc.runPollLoop(ctx)
+}
+
+func TestComputeReadModel_Empty(t *testing.T) {
+	svc := &Service{}
+	res := svc.computeReadModel(ReadModelRequest{
+		Accounts: nil,
+	})
+	if len(res) != 0 {
+		t.Errorf("computeReadModel = %+v, want empty map", res)
+	}
+}
+
+func TestService_FullIntegration(t *testing.T) {
+	tempDir := t.TempDir()
+	snapsPath := filepath.Join(tempDir, "snapshots.json")
+	socketPath := filepath.Join(tempDir, "daemon.sock")
+
+	cfg := Config{
+		SocketPath:    socketPath,
+		SnapshotsPath: snapsPath,
+		PollInterval:  10 * time.Minute,
+		Verbose:       true,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	svc, err := startService(ctx, cfg)
+	if err != nil {
+		t.Fatalf("startService error: %v", err)
+	}
+	defer svc.Close()
+
+	usedVal := 12.50
+	limitVal := 100.00
+	snap := core.UsageSnapshot{
+		ProviderID: "openrouter",
+		AccountID:  "openrouter-main",
+		Timestamp:  time.Now().UTC(),
+		Status:     core.StatusOK,
+		Metrics: map[string]core.Metric{
+			"credits": {
+				Used:   &usedVal,
+				Limit:  &limitVal,
+				Unit:   "USD",
+				Window: "1d",
+			},
+		},
+	}
+
+	svc.storePollState("openrouter-main", snap)
+	if err := svc.persistSnapshots(); err != nil {
+		t.Fatalf("persistSnapshots error: %v", err)
+	}
+
+	// Health
+	reqHealth := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	wHealth := httptest.NewRecorder()
+	svc.handleHealth(wHealth, reqHealth)
+	if wHealth.Code != http.StatusOK {
+		t.Errorf("handleHealth code = %d", wHealth.Code)
+	}
+
+	// ReadModel POST
+	rmReq := ReadModelRequest{
+		Accounts: []ReadModelAccount{
+			{AccountID: "openrouter-main", ProviderID: "openrouter"},
+		},
+	}
+	rmBody, _ := json.Marshal(rmReq)
+	reqRM := httptest.NewRequest(http.MethodPost, "/v1/read-model", bytes.NewReader(rmBody))
+	wRM := httptest.NewRecorder()
+	svc.handleReadModel(wRM, reqRM)
+	if wRM.Code != http.StatusOK {
+		t.Fatalf("handleReadModel code = %d, body: %s", wRM.Code, wRM.Body.String())
+	}
+	var rmResp ReadModelResponse
+	if err := json.Unmarshal(wRM.Body.Bytes(), &rmResp); err != nil {
+		t.Fatalf("decode read-model resp: %v", err)
+	}
+	if rmResp.Snapshots["openrouter-main"].Status != core.StatusOK {
+		t.Errorf("expected openrouter-main ok, got %+v", rmResp.Snapshots["openrouter-main"])
+	}
+
+	// Poll POST (kick)
+	reqPoll := httptest.NewRequest(http.MethodPost, "/v1/poll", nil)
+	wPoll := httptest.NewRecorder()
+	svc.handlePoll(wPoll, reqPoll)
+	if wPoll.Code != http.StatusOK {
+		t.Errorf("handlePoll code = %d", wPoll.Code)
+	}
+
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+	_ = svc.Close()
+}
+
+func TestSnapshotStore_RoundTripAndMissing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "snapshots.json")
+	store := NewSnapshotStore(path)
+
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load missing file error: %v", err)
+	}
+	if len(loaded) != 0 {
+		t.Fatalf("expected empty map for missing file, got %d", len(loaded))
+	}
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	rem := 72.5
+	input := map[string]core.UsageSnapshot{
+		"codex-mohammed": {
+			ProviderID: "codex",
+			AccountID:  "codex-mohammed",
+			Timestamp:  now,
+			Status:     core.StatusOK,
+			Metrics: map[string]core.Metric{
+				"rate_limit_primary": {Remaining: &rem, Unit: "%", Window: "5h"},
+			},
+			Attributes: map[string]string{"plan_type": "plus"},
+		},
+	}
+
+	if err := store.Save(input, now); err != nil {
+		t.Fatalf("Save error: %v", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat saved file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("mode = %#o, want 0600", perm)
+	}
+
+	got, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load saved file error: %v", err)
+	}
+	snap, ok := got["codex-mohammed"]
+	if !ok {
+		t.Fatalf("missing codex-mohammed in loaded snapshots: %+v", got)
+	}
+	if snap.Status != core.StatusOK {
+		t.Errorf("status = %q, want ok", snap.Status)
+	}
+	if snap.Attributes["plan_type"] != "plus" {
+		t.Errorf("plan_type = %q, want plus", snap.Attributes["plan_type"])
+	}
+	if m := snap.Metrics["rate_limit_primary"]; m.Remaining == nil || *m.Remaining != 72.5 {
+		t.Errorf("metric = %+v, want remaining 72.5", m)
+	}
+}
+
+func TestSnapshotStore_CorruptFileReturnsError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshots.json")
+	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewSnapshotStore(path).Load(); err == nil {
+		t.Fatal("expected error for corrupt snapshots.json")
 	}
 }
