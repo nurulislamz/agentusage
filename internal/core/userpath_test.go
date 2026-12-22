@@ -59,26 +59,6 @@ func TestEnsureUserLocalBinOnPATH(t *testing.T) {
 	}
 }
 
-func TestEnvironWithUserLocalBin_ReplacesPATH(t *testing.T) {
-	home := t.TempDir()
-	setHome(t, home)
-	dir := filepath.Join(home, ".local", "bin")
-
-	got := EnvironWithUserLocalBin([]string{"FOO=bar", "PATH=/usr/bin"})
-	found := false
-	for _, entry := range got {
-		if strings.HasPrefix(entry, "PATH=") {
-			found = true
-			if entry != "PATH="+dir+string(os.PathListSeparator)+"/usr/bin" {
-				t.Fatalf("PATH entry = %q", entry)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("missing PATH in env")
-	}
-}
-
 func setHome(t *testing.T, home string) {
 	t.Helper()
 	t.Setenv("HOME", home)

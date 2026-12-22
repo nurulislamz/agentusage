@@ -381,16 +381,6 @@ func findResetBoundary(snap core.UsageSnapshot) time.Time {
 	return earliest
 }
 
-func (s *Service) WithClock(c core.Clock) *Service {
-	if s != nil {
-		s.clock = c
-		if s.pollScheduler != nil {
-			s.pollScheduler.SetClock(c)
-		}
-	}
-	return s
-}
-
 func snapshotResetPassed(snap core.UsageSnapshot, since, now time.Time) bool {
 	if since.IsZero() || len(snap.Resets) == 0 {
 		return false

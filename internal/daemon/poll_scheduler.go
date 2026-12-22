@@ -62,15 +62,6 @@ func newPollScheduler(baseInterval time.Duration) *PollScheduler {
 	}
 }
 
-func (ps *PollScheduler) SetClock(clock core.Clock) {
-	if ps == nil {
-		return
-	}
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	ps.clock = clock
-}
-
 func (ps *PollScheduler) now() time.Time {
 	if ps != nil && ps.clock != nil {
 		return ps.clock.Now()
@@ -99,15 +90,6 @@ func (ps *PollScheduler) EndGeneration(genID uint64) {
 		close(ps.activeGen.done)
 		ps.activeGen = nil
 	}
-}
-
-func (ps *PollScheduler) ActiveGenerationID() uint64 {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	if ps.activeGen != nil {
-		return ps.activeGen.id
-	}
-	return 0
 }
 
 func (ps *PollScheduler) RecordRateLimit(accountID string, until time.Time) {
@@ -234,12 +216,6 @@ func (ps *PollScheduler) effectiveIntervalLocked(state *pollBackoffState) time.D
 		multiplier = maxMultiplierLocal
 	}
 	return ps.baseInterval * time.Duration(multiplier)
-}
-
-// HTTPBasePollInterval returns the minimum poll interval for HTTP providers
-// given the configured dashboard refresh interval.
-func HTTPBasePollInterval(refreshInterval time.Duration) time.Duration {
-	return httpPollInterval(refreshInterval, 0)
 }
 
 // httpPollInterval doubles the base interval for each consecutive unchanged poll,

@@ -128,29 +128,6 @@ func TestCanonicalBrowser(t *testing.T) {
 	}
 }
 
-func TestIsKeychainProtected(t *testing.T) {
-	tests := []struct {
-		browser string
-		want    bool
-	}{
-		{"chrome", true},
-		{"google-chrome", true},
-		{"chromium", true},
-		{"edge", true},
-		{"brave", true},
-		{"vivaldi", true},
-		{"opera", true},
-		{"firefox", false},
-		{"safari", false},
-		{"unknown", false},
-	}
-	for _, tt := range tests {
-		if got := IsKeychainProtected(tt.browser); got != tt.want {
-			t.Errorf("IsKeychainProtected(%q) = %v, want %v", tt.browser, got, tt.want)
-		}
-	}
-}
-
 func TestCookie_IsExpired(t *testing.T) {
 	now := time.Now()
 	cases := []struct {
@@ -298,81 +275,6 @@ func TestReadFromStores(t *testing.T) {
 	}
 }
 
-func TestFakeReader_FindsCookieByDomainAndName(t *testing.T) {
-	exp := time.Now().Add(time.Hour)
-	f := &FakeReader{
-		Cookies: []Cookie{
-			{Name: "noise", Value: "x", Domain: ".opencode.ai", Source: "chrome"},
-			{Name: "auth", Value: "wanted", Domain: ".opencode.ai", Expires: exp, Source: "chrome"},
-			{Name: "auth", Value: "different-domain", Domain: ".perplexity.ai", Source: "firefox"},
-		},
-	}
-	got, err := f.ReadCookie(context.Background(), "opencode.ai", "auth", "")
-	if err != nil {
-		t.Fatalf("ReadCookie error: %v", err)
-	}
-	if got.Value != "wanted" {
-		t.Errorf("Value = %q, want 'wanted'", got.Value)
-	}
-	if got.Source != "chrome" {
-		t.Errorf("Source = %q, want chrome", got.Source)
-	}
-	if got.Expires != exp {
-		t.Errorf("Expires = %v, want %v", got.Expires, exp)
-	}
-	if f.Calls() != 1 {
-		t.Errorf("Calls = %d, want 1", f.Calls())
-	}
-}
-
-func TestFakeReader_NoCookieReturnsErrNoCookieFound(t *testing.T) {
-	f := &FakeReader{Cookies: []Cookie{
-		{Name: "auth", Value: "wrong-domain", Domain: ".other.com", Source: "chrome"},
-	}}
-	_, err := f.ReadCookie(context.Background(), "opencode.ai", "auth", "")
-	if !errors.Is(err, ErrNoCookieFound) {
-		t.Errorf("err = %v, want ErrNoCookieFound", err)
-	}
-}
-
-func TestFakeReader_PropagatesError(t *testing.T) {
-	want := errors.New("simulated keychain failure")
-	f := &FakeReader{Err: want}
-	_, err := f.ReadCookie(context.Background(), "opencode.ai", "auth", "")
-	if err != want {
-		t.Errorf("err = %v, want %v", err, want)
-	}
-	browsers, err := f.AvailableBrowsers(context.Background())
-	if err != want {
-		t.Errorf("err = %v, want %v", err, want)
-	}
-	if browsers != nil {
-		t.Errorf("AvailableBrowsers = %v, want nil on error", browsers)
-	}
-}
-
-func TestFakeReader_AvailableBrowsersDistinct(t *testing.T) {
-	f := &FakeReader{Cookies: []Cookie{
-		{Name: "a", Domain: "x.com", Source: "chrome"},
-		{Name: "b", Domain: "x.com", Source: "chrome"},
-		{Name: "c", Domain: "x.com", Source: "firefox"},
-		{Name: "d", Domain: "x.com", Source: ""},
-	}}
-	browsers, err := f.AvailableBrowsers(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]bool{"chrome": true, "firefox": true}
-	if len(browsers) != len(want) {
-		t.Fatalf("got %d, want %d: %v", len(browsers), len(want), browsers)
-	}
-	for _, b := range browsers {
-		if !want[b] {
-			t.Errorf("unexpected browser %q in result", b)
-		}
-	}
-}
-
 // New() returns a non-nil reader (this is a smoke test — we don't want the
 // real kooky scan to run during unit tests because it triggers keychain
 // prompts on macOS, but we do verify the constructor doesn't panic).
@@ -381,17 +283,13 @@ func TestNew_ReturnsReader(t *testing.T) {
 	if r == nil {
 		t.Fatal("New returned nil")
 	}
-	r2 := NewWithTimeout(time.Second)
-	if r2 == nil {
-		t.Fatal("NewWithTimeout returned nil")
-	}
 }
 
 func TestKookyReader_LiveMethods(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	r := NewWithTimeout(500 * time.Millisecond)
+	r := &kookyReader{readTimeout: 500 * time.Millisecond}
 
 	// AvailableBrowsers on real reader
 	browsers, err := r.AvailableBrowsers(ctx)

@@ -7,6 +7,13 @@ import (
 	"testing"
 )
 
+// AvailableThemes returns a copy of the loaded theme catalog.
+func AvailableThemes() []Theme {
+	themeMu.RLock()
+	defer themeMu.RUnlock()
+	return append([]Theme(nil), themes...)
+}
+
 func snapshotThemeState() ([]Theme, int) {
 	themeMu.RLock()
 	defer themeMu.RUnlock()

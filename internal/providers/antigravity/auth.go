@@ -124,11 +124,6 @@ func containsID(ids []string, id string) bool {
 	return false
 }
 
-// resetCLIOAuthClientCache drops the cached extracted client (tests only).
-func resetCLIOAuthClientCache() {
-	cliOAuthClientOnce = sync.Once{}
-}
-
 // rememberCLIOAuthClient pins the discovered working (id, secret) pair so
 // subsequent refreshes skip the probe.
 func rememberCLIOAuthClient(id, secret string) {

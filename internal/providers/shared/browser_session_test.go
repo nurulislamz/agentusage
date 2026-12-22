@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +14,47 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
+// fakeCookieReader is a browsercookies.Reader that serves fixed cookies, or
+// fails with Err when it is set.
+type fakeCookieReader struct {
+	Cookies []browsercookies.Cookie
+	Err     error
+}
+
+func (f *fakeCookieReader) ReadCookie(_ context.Context, domain, name, browser string) (browsercookies.Cookie, error) {
+	if f.Err != nil {
+		return browsercookies.Cookie{}, f.Err
+	}
+	domain = strings.TrimPrefix(strings.ToLower(domain), ".")
+	for _, c := range f.Cookies {
+		cd := strings.TrimPrefix(strings.ToLower(c.Domain), ".")
+		if c.Name != name || (cd != domain && !strings.HasSuffix(domain, "."+cd)) {
+			continue
+		}
+		if browser != "" && !strings.EqualFold(c.Source, browser) {
+			continue
+		}
+		return c, nil
+	}
+	return browsercookies.Cookie{}, browsercookies.ErrNoCookieFound
+}
+
+func (f *fakeCookieReader) AvailableBrowsers(context.Context) ([]string, error) {
+	if f.Err != nil {
+		return nil, f.Err
+	}
+	var out []string
+	for _, c := range f.Cookies {
+		if c.Source != "" {
+			out = append(out, c.Source)
+		}
+	}
+	return out, nil
+}
+
 func TestLoadOrRefreshBrowserSession_DefaultPath(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	reader := &browsercookies.FakeReader{
+	reader := &fakeCookieReader{
 		Cookies: []browsercookies.Cookie{{
 			Name:    "sess_id",
 			Value:   "val_123",
@@ -54,7 +93,7 @@ func TestLoadOrRefreshBrowserSessionFrom_RefreshesStoredSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reader := &browsercookies.FakeReader{
+	reader := &fakeCookieReader{
 		Cookies: []browsercookies.Cookie{{
 			Name:    "__Secure-next-auth.session-token",
 			Value:   "fresh-cookie",
@@ -112,7 +151,7 @@ func TestLoadOrRefreshBrowserSessionFrom_FallsBackToStoredOnNoCookie(t *testing.
 		t.Fatal(err)
 	}
 
-	reader := &browsercookies.FakeReader{Err: browsercookies.ErrNoCookieFound}
+	reader := &fakeCookieReader{Err: browsercookies.ErrNoCookieFound}
 	acct := core.AccountConfig{
 		ID:       "opencode",
 		Provider: "opencode",
@@ -148,7 +187,7 @@ func TestLoadOrRefreshBrowserSessionFrom_FallsBackToStoredOnGeneralError(t *test
 		t.Fatal(err)
 	}
 
-	reader := &browsercookies.FakeReader{Err: errors.New("browser locked")}
+	reader := &fakeCookieReader{Err: errors.New("browser locked")}
 	acct := core.AccountConfig{
 		ID:       "opencode",
 		Provider: "opencode",
@@ -179,7 +218,7 @@ func TestLoadOrRefreshBrowserSessionFrom_UsesStoredRefWhenAccountMissingBrowserC
 		t.Fatal(err)
 	}
 
-	reader := &browsercookies.FakeReader{
+	reader := &fakeCookieReader{
 		Cookies: []browsercookies.Cookie{{
 			Name:   "__Secure-next-auth.session-token",
 			Value:  "fresh-cookie",
@@ -203,7 +242,7 @@ func TestLoadOrRefreshBrowserSessionFrom_UsesStoredRefWhenAccountMissingBrowserC
 
 func TestLoadOrRefreshBrowserSessionFrom_PropagatesReadErrorWithoutStoredFallback(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "credentials.json")
-	reader := &browsercookies.FakeReader{Err: errors.New("keychain denied")}
+	reader := &fakeCookieReader{Err: errors.New("keychain denied")}
 	acct := core.AccountConfig{
 		ID:       "perplexity",
 		Provider: "perplexity",
@@ -256,7 +295,7 @@ func TestLoadOrRefreshBrowserSessionFrom_EmptyDomainOrCookie(t *testing.T) {
 
 func TestLoadOrRefreshBrowserSessionFrom_NoCookieFoundReturnsFalse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "credentials.json")
-	reader := &browsercookies.FakeReader{Err: browsercookies.ErrNoCookieFound}
+	reader := &fakeCookieReader{Err: browsercookies.ErrNoCookieFound}
 	acct := core.AccountConfig{
 		ID: "no_cookie_found",
 		BrowserCookie: &core.BrowserCookieRef{
@@ -283,7 +322,7 @@ func TestLoadOrRefreshBrowserSessionFrom_SaveError(t *testing.T) {
 	}
 	invalidPath := filepath.Join(filePath, "invalid", "credentials.json")
 
-	reader := &browsercookies.FakeReader{
+	reader := &fakeCookieReader{
 		Cookies: []browsercookies.Cookie{{
 			Name:   "auth",
 			Value:  "cookie_val",

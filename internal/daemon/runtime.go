@@ -117,16 +117,6 @@ func (r *ViewRuntime) State() DaemonState {
 	return r.state
 }
 
-func (r *ViewRuntime) ResetEnsureThrottle() {
-	if r == nil {
-		return
-	}
-	r.ensureMu.Lock()
-	r.lastEnsureAttempt = time.Time{}
-	r.ensureMu.Unlock()
-	r.SetClient(nil)
-}
-
 // NewMockClient creates a Client with a custom RoundTripper for tests.
 func NewMockClient(socketPath string, rt http.RoundTripper) *Client {
 	return &Client{

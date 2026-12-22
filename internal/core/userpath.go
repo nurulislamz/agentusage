@@ -26,20 +26,6 @@ func EnsureUserLocalBinOnPATH() {
 	}
 }
 
-// EnvironWithUserLocalBin returns env with $HOME/.local/bin prepended to PATH.
-// If env is nil, it copies os.Environ().
-func EnvironWithUserLocalBin(env []string) []string {
-	if env == nil {
-		env = os.Environ()
-	}
-	path := envValue(env, "PATH")
-	next, ok := prependUserLocalBin(path)
-	if !ok {
-		return env
-	}
-	return setEnvValue(env, "PATH", next)
-}
-
 func prependUserLocalBin(path string) (string, bool) {
 	dir := UserLocalBinDir()
 	if dir == "" {
@@ -55,34 +41,4 @@ func prependUserLocalBin(path string) (string, bool) {
 		return dir, true
 	}
 	return dir + sep + path, true
-}
-
-func envValue(env []string, key string) string {
-	prefix := key + "="
-	for i := len(env) - 1; i >= 0; i-- {
-		if strings.HasPrefix(env[i], prefix) {
-			return env[i][len(prefix):]
-		}
-	}
-	return ""
-}
-
-func setEnvValue(env []string, key, value string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env)+1)
-	replaced := false
-	for _, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
-			if !replaced {
-				out = append(out, prefix+value)
-				replaced = true
-			}
-			continue
-		}
-		out = append(out, entry)
-	}
-	if !replaced {
-		out = append(out, prefix+value)
-	}
-	return out
 }

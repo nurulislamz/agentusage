@@ -212,23 +212,6 @@ func SaveSessionTo(path, accountID string, session BrowserSession) error {
 	return writeCredentials(path, creds)
 }
 
-func DeleteSessionFrom(path, accountID string) error {
-	accountID = normalizeAccountID(accountID)
-	if accountID == "" {
-		return fmt.Errorf("account ID is empty")
-	}
-
-	credMu.Lock()
-	defer credMu.Unlock()
-
-	creds, err := LoadCredentialsFrom(path)
-	if err != nil {
-		return err
-	}
-	delete(creds.Sessions, accountID)
-	return writeCredentials(path, creds)
-}
-
 // LoadSession returns the stored browser-session credential for an account
 // along with a found flag. Use this rather than poking creds.Sessions
 // directly so the normalization / lookup stays in one place.

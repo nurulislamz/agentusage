@@ -350,15 +350,6 @@ func LoadThemes(configDir string) error {
 	return errors.Join(errs...)
 }
 
-func AvailableThemes() []Theme {
-	themeMu.RLock()
-	defer themeMu.RUnlock()
-
-	out := make([]Theme, len(themes))
-	copy(out, themes)
-	return out
-}
-
 func AvailableThemeNames() []string {
 	themeMu.RLock()
 	defer themeMu.RUnlock()

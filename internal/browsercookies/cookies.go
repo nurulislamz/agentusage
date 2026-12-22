@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/browserutils/kooky"
@@ -56,18 +55,6 @@ func (c Cookie) IsExpired() bool {
 // "the user is not currently logged into the relevant site in <that browser>".
 var ErrNoCookieFound = errors.New("browsercookies: no matching cookie found")
 
-// keychainProtectedBrowsers is the set of browsers whose cookie stores
-// require an OS-level secret (macOS Keychain item, libsecret, etc.) to
-// decrypt. Each one prompts independently, so we MUST never fan out across
-// more than one of these per ReadCookie call.
-var keychainProtectedBrowsers = map[string]bool{
-	"chrome":  true, // also covers chromium — canonicalBrowser collapses them
-	"edge":    true,
-	"brave":   true,
-	"vivaldi": true,
-	"opera":   true,
-}
-
 // noKeychainBrowsers is the set we can safely scan without triggering an OS
 // secret prompt. Used as the auto-fallback when the caller didn't pre-pick
 // a browser (rare — the TUI always picks one).
@@ -101,11 +88,6 @@ type Reader interface {
 // genuinely broken.
 func New() Reader {
 	return &kookyReader{readTimeout: 30 * time.Second}
-}
-
-// NewWithTimeout returns a Reader with a custom timeout, primarily for tests.
-func NewWithTimeout(timeout time.Duration) Reader {
-	return &kookyReader{readTimeout: timeout}
 }
 
 type kookyReader struct {
@@ -280,13 +262,6 @@ func pickStoresForBrowser(all []kooky.CookieStore, browser string) []kooky.Cooki
 	return out
 }
 
-// IsKeychainProtected reports whether the named browser will prompt for an
-// OS-level secret on first read. The TUI uses this to warn the user before
-// firing a connect attempt on Chrome/Edge/Brave/etc.
-func IsKeychainProtected(browser string) bool {
-	return keychainProtectedBrowsers[canonicalBrowser(browser)]
-}
-
 func (r *kookyReader) AvailableBrowsers(ctx context.Context) ([]string, error) {
 	stores := kooky.FindAllCookieStores(ctx)
 	seen := map[string]bool{}
@@ -299,64 +274,6 @@ func (r *kookyReader) AvailableBrowsers(ctx context.Context) ([]string, error) {
 		}
 		seen[bn] = true
 		out = append(out, bn)
-	}
-	return out, nil
-}
-
-// FakeReader is a test double for Reader. Tests populate Cookies and
-// optionally Err; ReadCookie returns the first matching entry whose Source
-// matches the requested browser (or any source when browser is empty).
-type FakeReader struct {
-	Cookies []Cookie
-	Err     error
-
-	mu    sync.Mutex
-	calls int
-}
-
-// Calls reports how many times ReadCookie has been invoked. Used by tests
-// that care about caching / retry behavior in callers.
-func (f *FakeReader) Calls() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.calls
-}
-
-func (f *FakeReader) ReadCookie(_ context.Context, domain, name, browser string) (Cookie, error) {
-	f.mu.Lock()
-	f.calls++
-	f.mu.Unlock()
-	if f.Err != nil {
-		return Cookie{}, f.Err
-	}
-	browser = canonicalBrowser(browser)
-	for _, c := range f.Cookies {
-		if c.Name != name {
-			continue
-		}
-		if !matches(c.Domain, domain) {
-			continue
-		}
-		if browser != "" && canonicalBrowser(c.Source) != browser {
-			continue
-		}
-		return c, nil
-	}
-	return Cookie{}, ErrNoCookieFound
-}
-
-func (f *FakeReader) AvailableBrowsers(_ context.Context) ([]string, error) {
-	if f.Err != nil {
-		return nil, f.Err
-	}
-	seen := map[string]bool{}
-	out := []string{}
-	for _, c := range f.Cookies {
-		if c.Source == "" || seen[c.Source] {
-			continue
-		}
-		seen[c.Source] = true
-		out = append(out, c.Source)
 	}
 	return out, nil
 }

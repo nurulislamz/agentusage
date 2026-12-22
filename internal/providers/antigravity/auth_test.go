@@ -22,6 +22,11 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
+// resetCLIOAuthClientCache drops the cached extracted client.
+func resetCLIOAuthClientCache() {
+	cliOAuthClientOnce = sync.Once{}
+}
+
 func TestConfigDir_Variations(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

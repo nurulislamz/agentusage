@@ -73,26 +73,6 @@ func TestSaveSession_RejectsEmpty(t *testing.T) {
 	}
 }
 
-func TestDeleteSession(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "credentials.json")
-
-	if err := SaveSessionTo(path, "opencode-console", BrowserSession{
-		Domain: ".opencode.ai", CookieName: "auth", Value: "v",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := DeleteSessionFrom(path, "opencode-console"); err != nil {
-		t.Fatal(err)
-	}
-	_, ok, err := LoadSessionFrom(path, "opencode-console")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok {
-		t.Fatal("session still present after delete")
-	}
-}
-
 // Sessions and Keys must coexist — saving a session must not blow away
 // existing API-key credentials, and vice versa.
 func TestSession_CoexistsWithKeys(t *testing.T) {
