@@ -253,8 +253,14 @@ func planBucketHitMonthlyLimit(live livePlanUsage) bool {
 	return hit(live.Auto) || hit(live.API)
 }
 
-// HasChanged reports whether the Cursor status-line state file has been modified since the given time.
+// HasChanged reports whether this account should be fetched again. Signed-in
+// accounts always poll: plan usage comes from the Dashboard API and can move
+// without the local status-line file changing. Unsigned accounts still watch
+// that file.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
+	if resolveCursorAccessToken(acct) != "" {
+		return true, nil
+	}
 	return shared.AnyPathModifiedAfter([]string{statusFilePath(acct)}, since), nil
 }
 

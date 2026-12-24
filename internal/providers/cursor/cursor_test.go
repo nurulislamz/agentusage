@@ -138,6 +138,30 @@ func TestHasChanged(t *testing.T) {
 	}
 }
 
+func TestHasChangedPollsAuthenticatedRemoteQuota(t *testing.T) {
+	dir := t.TempDir()
+	authFile := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(authFile, []byte(`{"accessToken":"cursor-box-jwt"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New()
+	changed, err := p.HasChanged(core.AccountConfig{
+		ID:       "cursor-physics",
+		Provider: "cursor",
+		ProviderPaths: map[string]string{
+			"auth_file":   authFile,
+			"status_file": filepath.Join(dir, "missing-status.json"),
+		},
+	}, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("HasChanged() error = %v", err)
+	}
+	if !changed {
+		t.Fatal("expected authenticated Cursor account to poll remote quota")
+	}
+}
+
 func TestProvider_ID_and_Describe(t *testing.T) {
 	p := New()
 	if got := p.ID(); got != "cursor" {
