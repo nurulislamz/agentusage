@@ -36,7 +36,7 @@ func TestProvidersPanel_HideShowDelete(t *testing.T) {
 		t.Fatalf("partial/providers status = %d", w.Code)
 	}
 	panel := w.Body.String()
-	for _, want := range []string{"cursor-ide", "codex-cli", `hx-post="actions/providers"`, `"op":"hide"`, `"op":"delete"`, "providers-group-title"} {
+	for _, want := range []string{"cursor-ide", "codex-cli", `hx-post="actions/providers"`, `"op":"hide"`, `"op":"delete"`, "providers-group-title", `aria-label="Refresh cursor-ide"`} {
 		if !strings.Contains(panel, want) {
 			t.Errorf("providers panel missing %q", want)
 		}

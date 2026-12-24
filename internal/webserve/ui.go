@@ -121,11 +121,20 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) handleAppFragment(w http.ResponseWriter, r *http.Request) error {
-	in := s.input(r, param(r, "toast"))
+	refresh := param(r, "refresh") == "1"
+	focus := cmp.Or(param(r, "focus"), param(r, "account_id"))
+	toast := param(r, "toast")
+	if toast == "" && refresh {
+		if focus != "" {
+			toast = "Refreshed " + focus
+		} else {
+			toast = "Refreshed all accounts"
+		}
+	}
+	in := s.input(r, toast)
 	in.Account = cmp.Or(param(r, "account"), in.Account)
 	in.Dir = param(r, "dir")
-	focus := cmp.Or(param(r, "focus"), param(r, "account_id"), param(r, "account"))
-	env, err := s.collector.envelopeRefresh(param(r, "refresh") == "1", focus)
+	env, err := s.collector.envelopeRefresh(refresh, cmp.Or(focus, param(r, "account")))
 	if err != nil {
 		env = Envelope{Error: err.Error()}
 	}

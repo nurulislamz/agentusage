@@ -139,7 +139,7 @@ func TestAppFragmentShowsQuotaMatrix(t *testing.T) {
 			t.Fatalf("%s: status = %d: %s", path, w.Code, w.Body.String())
 		}
 		body := w.Body.String()
-		mustContain(t, body, `class="matrix-table"`, "62% left", "theme-vars")
+		mustContain(t, body, `class="matrix-table"`, "62% left", "theme-vars", `aria-label="Refresh claude-code"`, `partial/app?refresh=1&amp;focus=claude-code`)
 		if got := selectedRow(body); got != "claude-code" || strings.Count(body, `matrix-row selected`) != 1 {
 			t.Errorf("%s: selected row = %q", path, got)
 		}
@@ -219,4 +219,24 @@ func TestShowFetchesHiddenAccountImmediately(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAccountRefreshPollsOneAccount(t *testing.T) {
+	srv := testServer(t, Options{Demo: true})
+	var gotRefresh bool
+	var gotID string
+	srv.collector.snapshotFetch = func(_ context.Context, refresh bool, accountID string) ([]core.UsageSnapshot, string, error) {
+		gotRefresh, gotID = refresh, accountID
+		snap := core.NewUsageSnapshot("cursor", "cursor-physics")
+		snap.Status = core.StatusOK
+		return []core.UsageSnapshot{snap}, "stub", nil
+	}
+	w := getHTML(t, srv, "/partial/app?refresh=1&focus=cursor-physics&account=cursor-physics")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if !gotRefresh || gotID != "cursor-physics" {
+		t.Fatalf("refresh=%v account=%q, want refresh of cursor-physics", gotRefresh, gotID)
+	}
+	mustContain(t, w.Body.String(), "Refreshed cursor-physics", `aria-label="Refresh cursor-physics"`)
 }
