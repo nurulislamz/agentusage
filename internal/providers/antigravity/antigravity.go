@@ -230,13 +230,6 @@ func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload) {
 		}
 	}
 
-	// fetchAvailableModels reports each model's binding (lowest) limit, so a
-	// 5h report means the weekly fraction is at least as high: exact when 5h
-	// is full, a conservative lower bound otherwise. No reset time is known.
-	fiveHour, has5h := snap.Metrics["quota_gemini_5h"]
-	if _, hasWeekly := snap.Metrics["quota_gemini_weekly"]; has5h && !hasWeekly {
-		snap.Metrics["quota_gemini_weekly"] = shared.Percent(*fiveHour.Remaining, "7d")
-	}
 	// A weekly report alone means the 5h window is untouched, unless the
 	// weekly quota is gone.
 	for _, name := range []string{"quota_gemini", "quota_claude"} {

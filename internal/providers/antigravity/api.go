@@ -12,7 +12,9 @@ import (
 
 const (
 	defaultQuotaEndpoint = "https://daily-cloudcode-pa.googleapis.com/v1internal"
-	quotaUserAgent       = "antigravity"
+	// Google leaves quota groups out of its answers to clients it considers too
+	// old, so identify as a current agy release.
+	quotaUserAgent = "antigravity/cli/1.6.4"
 )
 
 type quotaSummaryResponse struct {
@@ -27,6 +29,7 @@ type quotaBucket struct {
 	BucketID          string   `json:"bucketId"`
 	ResetTime         string   `json:"resetTime,omitempty"`
 	RemainingFraction *float64 `json:"remainingFraction"`
+	Disabled          bool     `json:"disabled,omitempty"`
 }
 
 // call POSTs to one Cloud Code method. Errors name the method and, for a
@@ -50,7 +53,8 @@ func quotaMapFromSummary(summary quotaSummaryResponse) map[string]shared.Quota {
 	for _, group := range summary.Groups {
 		for _, bucket := range group.Buckets {
 			id := strings.TrimSpace(bucket.BucketID)
-			if id == "" {
+			// A used-up weekly limit disables the 5h one, which still reports 100%.
+			if id == "" || bucket.Disabled {
 				continue
 			}
 			out[id] = shared.Quota{
@@ -63,8 +67,8 @@ func quotaMapFromSummary(summary quotaSummaryResponse) map[string]shared.Quota {
 }
 
 // availableModelsResponse is the part of fetchAvailableModels we read: each
-// model's remaining quota and next reset. Gemini quotas only appear here;
-// retrieveUserQuotaSummary reports the Claude/GPT group alone.
+// model's remaining quota and next reset. It fills in Gemini quotas for accounts
+// whose summary is forbidden or lacks them.
 type availableModelsResponse struct {
 	Models map[string]availableModel `json:"models"`
 }

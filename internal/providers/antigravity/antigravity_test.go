@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -24,8 +25,8 @@ func TestFetchQuotaFromAPI(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if got := r.Header.Get("User-Agent"); got != "antigravity" {
-			t.Errorf("User-Agent = %q, want antigravity", got)
+		if got := r.Header.Get("User-Agent"); got != quotaUserAgent {
+			t.Errorf("User-Agent = %q, want the agy release", got)
 		}
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			t.Errorf("missing bearer auth: %q", r.Header.Get("Authorization"))
@@ -1042,19 +1043,33 @@ func TestFetchUsesModelQuotasWhenSummaryForbidden(t *testing.T) {
 	}
 }
 
-func TestGeminiWeeklyDerivedFromFiveHour(t *testing.T) {
-	snap := core.NewUsageSnapshot("antigravity", "a")
-	reset := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
-	projectSnapshot(&snap, quotaPayload{
-		Quota:      map[string]shared.Quota{"gemini-5h": {RemainingFraction: frac(0.8), ResetTime: reset}},
-		ReceivedAt: time.Now().UTC(),
-	})
-	wk, ok := snap.Metrics["quota_gemini_weekly"]
-	if !ok || wk.Remaining == nil || *wk.Remaining != 80 || wk.Window != "7d" {
-		t.Fatalf("quota_gemini_weekly = %+v, want derived 80%% lower bound", wk)
+// A real answer from an account with 38% of its Gemini week left and its
+// Claude/GPT week used up.
+func TestExhaustedWeeklyDisablesFiveHour(t *testing.T) {
+	var summary quotaSummaryResponse
+	if err := json.Unmarshal([]byte(`{"groups":[
+		{"buckets":[{"bucketId":"gemini-weekly","remainingFraction":0.38158092},{"bucketId":"gemini-5h","remainingFraction":1}]},
+		{"buckets":[{"bucketId":"3p-weekly","remainingFraction":0},{"bucketId":"3p-5h","disabled":true,"remainingFraction":1}]}
+	]}`), &summary); err != nil {
+		t.Fatal(err)
 	}
-	if _, hasReset := snap.Resets["quota_gemini_weekly"]; hasReset {
-		t.Errorf("derived weekly should not invent a reset time")
+	snap := core.NewUsageSnapshot("antigravity", "antigravity")
+	projectQuotaMetrics(&snap, quotaPayload{Quota: quotaMapFromSummary(summary)})
+	for key, want := range map[string]float64{
+		"quota_gemini_weekly": 38.158092, "quota_gemini_5h": 100, "quota_claude_weekly": 0, "quota_claude_5h": 0,
+	} {
+		if got := snap.Metrics[key].Remaining; got == nil || *got < want-0.001 || *got > want+0.001 {
+			t.Errorf("%s = %v, want %v", key, got, want)
+		}
+	}
+}
+
+// The 5h quota says nothing about the weekly one, so it must not be guessed.
+func TestGeminiWeeklyNotGuessedFromFiveHour(t *testing.T) {
+	snap := core.NewUsageSnapshot("antigravity", "antigravity")
+	projectQuotaMetrics(&snap, quotaPayload{Quota: map[string]shared.Quota{"gemini-5h": {RemainingFraction: core.Float64Ptr(1)}}})
+	if m, ok := snap.Metrics["quota_gemini_weekly"]; ok {
+		t.Errorf("quota_gemini_weekly = %+v, want it absent", m)
 	}
 }
 
