@@ -67,12 +67,13 @@ type Reset struct {
 	Urgent bool      `json:"urgent,omitempty"` // under an hour away
 }
 
-// NextReset returns the soonest upcoming reset, or nil.
-func (a Account) NextReset() *Reset {
-	if len(a.Resets) == 0 {
-		return nil
+// UpdatedAgo is how long ago the usage numbers were pulled: "4m ago".
+func (a Account) UpdatedAgo() string {
+	age := time.Since(a.UpdatedAt)
+	if age < time.Minute {
+		return "just now"
 	}
-	return &a.Resets[0]
+	return formatDuration(age) + " ago"
 }
 
 // Gauge is one quota window, such as "Usage 5h".

@@ -49,14 +49,14 @@
   </header>
   <div class="matrix-table-wrap">
     <table class="matrix-table">
-      <colgroup><col style="width:22%"><col style="width:175px"><col><col style="width:150px"></colgroup>
-      {{if eq $i 0}}<thead><tr><th scope="col">Account</th><th scope="col">Status</th><th scope="col">Quotas</th><th scope="col">Next reset</th></tr></thead>{{end}}
+      <colgroup><col style="width:22%"><col style="width:175px"><col><col style="width:180px"></colgroup>
+      {{if eq $i 0}}<thead><tr><th scope="col">Account</th><th scope="col">Status</th><th scope="col">Quotas</th><th scope="col">Last refresh at</th></tr></thead>{{end}}
       <tbody>{{range $g.Items}}
         <tr class="matrix-row{{if .Active}} selected{{end}}">
           <td><div class="matrix-account"><div class="matrix-account-text"><div class="matrix-app-title">{{.AccountID}}</div>{{with .Plan}}<div class="matrix-sub">{{.}}</div>{{end}}{{with .Balance}}<div class="matrix-sub">{{.}} left</div>{{end}}</div><button type="button" class="icon-btn matrix-refresh" hx-get="partial/app?refresh=1&amp;focus={{urlquery .AccountID}}&amp;account={{urlquery .Key}}" hx-disabled-elt="this" title="Refresh {{.AccountID}}" aria-label="Refresh {{.AccountID}}">{{template "icon-refresh"}}</button></div></td>
           <td><span class="pill {{.Tone}}">{{.Badge}}</span></td>
           <td>{{if .Gauges}}<div class="matrix-quotas">{{range pools .Gauges}}<div class="pool-row"><span class="pool-name">{{.Title}}</span><div class="pool-cells">{{range .Gauges}}<div class="pool-cell {{.Tone}}"><span class="q-pill">{{band .}}</span><span class="matrix-metric-bar"><i class="{{.Tone}}" style="width:{{pct .Percent}}%"></i></span><span class="matrix-metric-val {{.Tone}}">{{.Caption}}</span><span class="matrix-cell-reset">{{with .ResetIn}}↻ {{.}}{{end}}</span></div>{{end}}</div></div>{{end}}</div>{{else if not .Error}}<span class="dim">—</span>{{end}}{{with .Error}}<div class="matrix-error">{{.}}</div>{{end}}</td>
-          <td>{{with .NextReset}}<span class="matrix-reset{{if .Urgent}} urgent{{end}}" title="{{.Title}} · {{.At.Local.Format "Jan 2 15:04"}}"><b>{{.Label}}</b> {{.In}}</span>{{else}}<span class="dim">—</span>{{end}}</td>
+          <td>{{if .UpdatedAt.IsZero}}<span class="dim">—</span>{{else}}<div class="matrix-updated"><time datetime="{{.UpdatedAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.UpdatedAt.UTC.Format "15:04 MST"}}</time><div class="matrix-sub">{{.UpdatedAgo}}</div></div>{{end}}</td>
         </tr>
       {{end}}</tbody>
     </table>

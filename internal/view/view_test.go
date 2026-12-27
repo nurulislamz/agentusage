@@ -106,8 +106,17 @@ func TestResetsAreShortLabelledSortedAndDeduped(t *testing.T) {
 	if !a.Resets[0].Urgent {
 		t.Errorf("30m reset should be urgent")
 	}
-	if a.NextReset().In != "30m" {
-		t.Errorf("next reset = %+v", a.NextReset())
+}
+
+func TestUpdatedAgo(t *testing.T) {
+	for age, want := range map[time.Duration]string{
+		10 * time.Second:             "just now",
+		4*time.Minute + time.Second:  "4m ago",
+		3*time.Hour + 20*time.Minute: "3h 20m ago",
+	} {
+		if got := (Account{UpdatedAt: time.Now().Add(-age)}).UpdatedAgo(); got != want {
+			t.Errorf("UpdatedAgo after %s = %q, want %q", age, got, want)
+		}
 	}
 }
 

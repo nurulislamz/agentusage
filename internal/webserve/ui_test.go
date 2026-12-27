@@ -63,7 +63,7 @@ func TestAppFragmentFilter(t *testing.T) {
 func TestUsageModeActionFlipsGaugeCaptions(t *testing.T) {
 	srv := testServer(t, Options{Demo: true})
 	before := getHTML(t, srv, "/partial/app?account=claude-code").Body.String()
-	mustContain(t, before, "62% left")
+	mustContain(t, before, "62% left", "Last refresh at", "just now", "<time datetime=")
 	w := postForm(t, srv, "/actions/usage-mode", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("usage-mode status = %d", w.Code)
