@@ -81,7 +81,10 @@ var reauthProviders = []string{"antigravity", "claude_code", "codex", "cursor"}
 var (
 	loginURLRe  = regexp.MustCompile(`https://[^\s"'<>\x1b]+`)
 	loginCodeRe = regexp.MustCompile(`^\s*([A-Z0-9]{4}-[A-Z0-9]{4,6})\s*$`)
-	ansiRe      = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	planRe      = regexp.MustCompile(`^\s*\d+\. (.+)$`)
+	// agy's plan question, which ends without a newline.
+	planPromptRe = regexp.MustCompile(`\(1-\d+, or q to cancel\): ?$`)
+	ansiRe       = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 )
 
 // cliLogin is how one account signs in through its provider's own CLI.
@@ -169,6 +172,7 @@ type pendingLogin struct {
 
 	stdin  io.WriteCloser // nil unless the CLI takes a pasted code
 	cancel context.CancelFunc
+	plans  chan []string // the plans to choose from, when there are several
 	done   chan struct{} // closed when the CLI has finished
 	err    error         // set before done closes
 }
@@ -184,7 +188,7 @@ type loginPrompt struct {
 // keeps running until the user approves, it fails, or loginTTL passes.
 func startCLILogin(spec cliLogin) (*pendingLogin, loginPrompt, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), loginTTL)
-	p := &pendingLogin{cancel: cancel, done: make(chan struct{})}
+	p := &pendingLogin{cancel: cancel, plans: make(chan []string, 1), done: make(chan struct{})}
 	cmd := exec.CommandContext(ctx, spec.bin, spec.args...)
 	cmd.Env = append(append(os.Environ(), "NO_COLOR=1"), spec.env...)
 	// Own process group, killed as a whole on cancel.
@@ -214,9 +218,29 @@ func startCLILogin(spec cliLogin) (*pendingLogin, loginPrompt, error) {
 			defer spec.clean()
 		}
 		prompt, sent, last := loginPrompt{Paste: spec.paste}, false, ""
+		var plans []string
+		sc := bufio.NewScanner(out)
+		sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+			n, line, err := bufio.ScanLines(data, atEOF)
+			if n == 0 && planPromptRe.Match(data) {
+				return len(data), data, nil
+			}
+			return n, line, err
+		})
 		// Drain all output so the CLI never blocks on a full pipe.
-		for sc := bufio.NewScanner(out); sc.Scan(); {
+		for sc.Scan() {
 			line := strings.TrimSpace(ansiRe.ReplaceAllString(sc.Text(), ""))
+			if p.stdin != nil && planPromptRe.MatchString(line) {
+				if len(plans) == 1 {
+					_, _ = io.WriteString(p.stdin, "1\n")
+				} else {
+					p.plans <- plans
+				}
+				continue
+			}
+			if m := planRe.FindStringSubmatch(line); m != nil {
+				plans = append(plans, m[1])
+			}
 			last = cmp.Or(line, last)
 			if u := loginURLRe.FindString(line); strings.HasPrefix(u, spec.link) {
 				prompt.URL = cmp.Or(prompt.URL, u)
@@ -310,6 +334,7 @@ func (s *Server) handleAuthStart(w http.ResponseWriter, r *http.Request) error {
 
 // handleAuthFinish passes on the pasted code, if any, and waits for the
 // sign-in. It answers "pending" when the user hasn't approved yet; ask again.
+// "choose" lists plans: pass the chosen one's number (from 1) as the next code.
 func (s *Server) handleAuthFinish(w http.ResponseWriter, r *http.Request) error {
 	code := strings.TrimSpace(r.PostFormValue("code"))
 	if strings.ContainsAny(code, "\r\n") {
@@ -342,6 +367,8 @@ func (s *Server) handleAuthFinish(w http.ResponseWriter, r *http.Request) error 
 			return statusError{http.StatusBadGateway, login.err.Error()}
 		}
 		return writeJSON(w, map[string]string{"status": "signed_in"})
+	case plans := <-login.plans:
+		return writeJSON(w, map[string]any{"status": "choose", "plans": plans})
 	case <-r.Context().Done():
 		return nil
 	case <-time.After(loginPollWait):

@@ -73,8 +73,12 @@ func readFile(t *testing.T, elem ...string) string {
 
 const fakeAgy = `echo "Open: https://accounts.google.com/o/oauth2/auth?state=x"
 read code
-[ "$code" = good ] || { echo "Error: token exchange failed"; exit 1; }
-echo new > "$HOME/.gemini/antigravity-cli/token"`
+case "$code" in
+good) printf 'Select a plan:\n  1. pro\nEnter plan number (1-1, or q to cancel): '; read plan ;;
+two) printf 'Select a plan:\n  1. pro\n  2. work\nEnter plan number (1-2, or q to cancel): '; read plan ;;
+*) echo "Error: token exchange failed"; exit 1 ;;
+esac
+echo "new $plan" > "$HOME/.gemini/antigravity-cli/token"`
 
 func TestReauthPastedCode(t *testing.T) {
 	s, home := signInServer(t, fakeAgy, "", "")
@@ -96,8 +100,15 @@ func TestReauthPastedCode(t *testing.T) {
 	}
 	wantReply(t, s, "finish", account+"&code=good%0Aextra", http.StatusBadRequest, "single line")
 	wantReply(t, s, "finish", account+"&code=good", http.StatusOK, "signed_in")
-	if got := readFile(t, box, "token"); got != "new" {
-		t.Errorf("token = %q, want new", got)
+	if got := readFile(t, box, "token"); got != "new 1" {
+		t.Errorf("token = %q, want the only plan picked", got)
+	}
+
+	wantReply(t, s, "start", account, http.StatusOK, `"paste":true`)
+	wantReply(t, s, "finish", account+"&code=two", http.StatusOK, `"plans":["pro","work"]`)
+	wantReply(t, s, "finish", account+"&code=2", http.StatusOK, "signed_in")
+	if got := readFile(t, box, "token"); got != "new 2" {
+		t.Errorf("token = %q, want the chosen plan", got)
 	}
 }
 

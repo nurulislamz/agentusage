@@ -28,6 +28,9 @@ func TestFetchQuotaFromAPI(t *testing.T) {
 		if got := r.Header.Get("User-Agent"); got != quotaUserAgent {
 			t.Errorf("User-Agent = %q, want the agy release", got)
 		}
+		if got := r.Header.Get("X-Aicode-Account-Track"); got != "consumer" {
+			t.Errorf("X-Aicode-Account-Track = %q, want consumer", got)
+		}
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			t.Errorf("missing bearer auth: %q", r.Header.Get("Authorization"))
 		}

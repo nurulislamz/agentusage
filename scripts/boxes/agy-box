@@ -8,7 +8,7 @@ source "$(dirname "$0")/box-common.sh"
 
 box_status() {
   local dir="$1"
-  if [ -f "$dir/.gemini/oauth_creds.json" ] || [ -f "$dir/.gemini/gemini-credentials.json" ] || [ -f "$dir/.gemini/antigravity-cli/antigravity-oauth-token" ]; then
+  if [ -f "$dir/.gemini/oauth_creds.json" ] || [ -f "$dir/.gemini/gemini-credentials.json" ] || [ -f "$dir/.gemini/antigravity-cli/antigravity-oauth-token" ] || [ -f "$dir/.gemini/antigravity-cli/antigravity-oauth-token-unified" ]; then
     echo "Authenticated"
   elif [ -d "$dir/.gemini/antigravity-cli" ]; then
     echo "Initialized"

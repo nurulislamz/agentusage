@@ -36,7 +36,11 @@ type quotaBucket struct {
 // non-200 response, wrap *shared.HTTPError.
 func call(ctx context.Context, method, accessToken, baseURL string, client *http.Client, out any) error {
 	_, err := shared.Request(ctx, client, http.MethodPost, strings.TrimRight(baseURL, "/")+":"+method,
-		accessToken, map[string]string{"User-Agent": quotaUserAgent}, struct{}{}, out)
+		accessToken, map[string]string{
+			"User-Agent": quotaUserAgent,
+			// Without this, a unified sign-in is told every model is at 100%.
+			"X-Aicode-Account-Track": "consumer",
+		}, struct{}{}, out)
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}

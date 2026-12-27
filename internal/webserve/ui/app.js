@@ -391,7 +391,14 @@
         while (data.status === "pending" && row.isConnected && attempts.get(row) === attempt) {
           data = await postForm("actions/auth/finish", { account_id: account });
         }
-        if (data.status !== "signed_in" || attempts.get(row) !== attempt) return;
+        if (attempts.get(row) !== attempt) return;
+        if (data.status === "choose") {
+          row.querySelector("[data-reauth-form]").hidden = true;
+          say(row, false, "Choose a plan: ", ...data.plans.map((plan, i) =>
+            make("button", plan, { type: "button", className: "providers-btn", onclick: () => { say(row, false, "Signing in…"); finish(row, account, String(i + 1)); } })));
+          return;
+        }
+        if (data.status !== "signed_in") return;
         row.querySelector("[data-reauth-form]").hidden = true;
         say(row, false, "✓ Signed in");
         const query = new URLSearchParams({ refresh: "1", focus: account, toast: "Signed in: " + account });

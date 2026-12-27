@@ -151,7 +151,7 @@ func resolveAccountStatus(acct core.AccountConfig) string {
 		if dir != "" {
 			tokenFile := acct.Path("oauth_token_file", "")
 			if tokenFile == "" {
-				tokenFile = dir + "/antigravity-oauth-token"
+				tokenFile = antigravity.TokenFile(dir)
 			}
 			if fileExists(tokenFile) {
 				return "Ready"

@@ -24,9 +24,11 @@ import (
 )
 
 const (
-	tokenEndpoint   = "https://oauth2.googleapis.com/token"
-	oauthTokenFile  = "antigravity-oauth-token"
-	tokenExpirySkew = 60 * time.Second
+	tokenEndpoint  = "https://oauth2.googleapis.com/token"
+	oauthTokenFile = "antigravity-oauth-token"
+	// agy 1.6 signs in to this file instead, and prefers it when both exist.
+	unifiedTokenFile = oauthTokenFile + "-unified"
+	tokenExpirySkew  = 60 * time.Second
 
 	oauthClientIDEnv          = "OPENUSAGE_ANTIGRAVITY_CLIENT_ID"
 	oauthClientSecretEnv      = "OPENUSAGE_ANTIGRAVITY_CLIENT_SECRET"
@@ -45,6 +47,10 @@ type oauthClient struct{ id, secret string }
 
 var cliOAuthClientOnce sync.Once
 var cliOAuthClientCandidates []oauthClient
+
+// workingClients maps each refresh token to the client that issued it: old and
+// unified sign-ins use different ones.
+var workingClients sync.Map
 
 // cliOAuthClientPath returns the antigravity CLI binary to scan for the
 // embedded installed-application OAuth client. Tests override this.
@@ -154,11 +160,10 @@ func BoxStatus(box string) string {
 
 func boxStatus(profileDir string) string {
 	isFile := func(elem ...string) bool {
-		info, err := os.Stat(filepath.Join(append([]string{profileDir, ".gemini"}, elem...)...))
-		return err == nil && !info.IsDir()
+		return fileExists(filepath.Join(append([]string{profileDir, ".gemini"}, elem...)...))
 	}
-	if isFile("antigravity-cli", oauthTokenFile) {
-		if p, err := loadOAuthToken(filepath.Join(profileDir, ".gemini", "antigravity-cli", oauthTokenFile)); err == nil &&
+	if tokenFile := TokenFile(filepath.Join(profileDir, ".gemini", "antigravity-cli")); isFile("antigravity-cli", filepath.Base(tokenFile)) {
+		if p, err := loadOAuthToken(tokenFile); err == nil &&
 			strings.TrimSpace(p.Token.AccessToken) != "" {
 			return "Ready"
 		}
@@ -175,9 +180,22 @@ func tokenFilePath(acct core.AccountConfig) string {
 		return override
 	}
 	if dir := configDir(acct); dir != "" {
-		return filepath.Join(dir, oauthTokenFile)
+		return TokenFile(dir)
 	}
 	return ""
+}
+
+// TokenFile is the sign-in agy uses in an antigravity-cli folder.
+func TokenFile(dir string) string {
+	if unified := filepath.Join(dir, unifiedTokenFile); fileExists(unified) {
+		return unified
+	}
+	return filepath.Join(dir, oauthTokenFile)
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 // boxFromAccount is the account's box by hint or antigravity-<box> ID.
@@ -289,18 +307,22 @@ func clientCandidates() []oauthClient {
 
 // refreshAccessToken refreshes via the token endpoint, probing extracted
 // candidate pairs when the pairing is ambiguous: a wrong pair moves on to the
-// next, anything else fails. The pair that works is remembered.
+// next, anything else fails. The pair that works is remembered for this token.
 func refreshAccessToken(ctx context.Context, refreshToken string, client *http.Client) (oauthToken, error) {
 	var err error = &AuthError{
 		Reason:  "unconfigured_client",
 		Message: fmt.Sprintf("oauth client not configured (%s / %s)", oauthClientIDEnv, oauthClientSecretEnv),
 	}
-	for _, pair := range clientCandidates() {
+	pairs := clientCandidates()
+	if known, ok := workingClients.Load(refreshToken); ok && slices.Contains(pairs, known.(oauthClient)) {
+		pairs = []oauthClient{known.(oauthClient)}
+	}
+	for _, pair := range pairs {
 		var tok oauthToken
 		var authErr *AuthError
 		tok, err = refreshAccessTokenWithBackoff(ctx, refreshToken, client, pair)
 		if err == nil {
-			cliOAuthClientCandidates = []oauthClient{pair}
+			workingClients.Store(refreshToken, pair)
 			return tok, nil
 		}
 		if !errors.As(err, &authErr) || !wrongClientPairing(authErr.Reason) {

@@ -702,3 +702,41 @@ func TestWrongClientPairing(t *testing.T) {
 		}
 	}
 }
+
+// agy 1.6 leaves the old sign-in in place and signs in to a second file, using
+// another OAuth client. Both kinds must keep renewing side by side.
+func TestUnifiedSignIn(t *testing.T) {
+	for _, env := range []string{oauthClientIDEnv, oauthClientSecretEnv, oauthClientIDEnvAlias, oauthClientSecretEnvAlias} {
+		t.Setenv(env, "")
+	}
+	resetCLIOAuthClientCache()
+	defer resetCLIOAuthClientCache()
+	cliOAuthClientOnce.Do(func() { cliOAuthClientCandidates = []oauthClient{{"old", "s"}, {"new", "s"}} })
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		_ = r.ParseForm()
+		status, body := http.StatusOK, `{"access_token":"renewed-`+r.Form.Get("client_id")+`","expires_in":3600}`
+		if r.Form.Get("refresh_token") != "for-"+r.Form.Get("client_id") {
+			status, body = http.StatusUnauthorized, `{"error":"unauthorized_client"}`
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+
+	dir := t.TempDir()
+	acct := core.AccountConfig{ID: "a", ProviderPaths: map[string]string{"config_dir": dir}}
+	oldFile, unified := filepath.Join(dir, oauthTokenFile), filepath.Join(dir, unifiedTokenFile)
+	for _, tc := range []struct{ path, refresh, want string }{
+		{oldFile, "for-old", "renewed-old"},
+		{unified, "for-new", "renewed-new"},
+	} {
+		writeTestToken(t, tc.path, "stale", "2020-01-01T00:00:00Z", tc.refresh)
+		if got, err := ensureAccessToken(context.Background(), acct, client, false); err != nil || got != tc.want {
+			t.Fatalf("token with %s = %q, %v; want %q", filepath.Base(tc.path), got, err, tc.want)
+		}
+	}
+	if err := os.Remove(unified); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ensureAccessToken(context.Background(), acct, client, true); err != nil || got != "renewed-old" {
+		t.Fatalf("old sign-in after a unified one = %q, %v", got, err)
+	}
+}
