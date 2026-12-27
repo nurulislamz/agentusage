@@ -46,16 +46,6 @@
   };
   document.addEventListener("htmx:afterSettle", armToast);
 
-  // Show refresh times in the browser's timezone, with the date if not today.
-  document.addEventListener("htmx:afterSwap", () => {
-    for (const el of document.querySelectorAll("#app time")) {
-      const at = new Date(el.dateTime);
-      const day = at.toDateString() === new Date().toDateString() ? {} : { month: "short", day: "numeric" };
-      el.textContent = at.toLocaleString([], { ...day, hour: "numeric", minute: "2-digit" });
-      el.title = at.toLocaleString();
-    }
-  });
-
   // Filter box.
   let filterBackup = "";
   const openFilter = () => {

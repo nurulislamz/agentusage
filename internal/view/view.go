@@ -68,13 +68,22 @@ type Reset struct {
 	Urgent bool      `json:"urgent,omitempty"` // under an hour away
 }
 
-// UpdatedAgo is how long ago the usage numbers were pulled: "4m ago".
+// UpdatedAgo is how long ago the usage numbers were pulled: "10 seconds ago".
 func (a Account) UpdatedAgo() string {
-	age := time.Since(a.UpdatedAt)
-	if age < time.Minute {
-		return "just now"
+	age := max(0, time.Since(a.UpdatedAt))
+	n, unit := int(age.Seconds()), "second"
+	switch {
+	case age >= 24*time.Hour:
+		n, unit = int(age.Hours())/24, "day"
+	case age >= time.Hour:
+		n, unit = int(age.Hours()), "hour"
+	case age >= time.Minute:
+		n, unit = int(age.Minutes()), "minute"
 	}
-	return formatDuration(age) + " ago"
+	if n != 1 {
+		unit += "s"
+	}
+	return fmt.Sprintf("%d %s ago", n, unit)
 }
 
 // Gauge is one quota window, such as "Usage 5h".

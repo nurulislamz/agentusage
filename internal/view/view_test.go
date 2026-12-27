@@ -110,9 +110,12 @@ func TestResetsAreShortLabelledSortedAndDeduped(t *testing.T) {
 
 func TestUpdatedAgo(t *testing.T) {
 	for age, want := range map[time.Duration]string{
-		10 * time.Second:             "just now",
-		4*time.Minute + time.Second:  "4m ago",
-		3*time.Hour + 20*time.Minute: "3h 20m ago",
+		-time.Minute:                          "0 seconds ago",
+		10*time.Second + 100*time.Millisecond: "10 seconds ago",
+		time.Minute + time.Second:             "1 minute ago",
+		4*time.Minute + time.Second:           "4 minutes ago",
+		80 * time.Minute:                      "1 hour ago",
+		50 * time.Hour:                        "2 days ago",
 	} {
 		if got := (Account{UpdatedAt: time.Now().Add(-age)}).UpdatedAgo(); got != want {
 			t.Errorf("UpdatedAgo after %s = %q, want %q", age, got, want)

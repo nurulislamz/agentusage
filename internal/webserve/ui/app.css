@@ -172,8 +172,7 @@ body.is-dragging { user-select: none; cursor: grabbing; }
   .matrix-table .matrix-row td { padding: 0; border: 0; min-width: 0; }
   .matrix-row td:nth-child(2) { order: 1; }
   .matrix-row td:nth-child(3) { order: 2; grid-column: 1 / -1; }
-  .matrix-updated::before { content: "Last refresh at "; color: var(--dim); font-size: 12.5px; }
-  .matrix-updated .matrix-sub { display: inline; margin-left: 4px; }
+  .matrix-updated::before { content: "Last refresh: "; color: var(--dim); font-size: 12.5px; }
 }
 
 @media (max-width: 880px) { .btn-label { display: none; } }
