@@ -1,4 +1,4 @@
-{{define "providers"}}<div class="providers-groups">{{range .Groups}}
+{{define "providers"}}<div class="providers-groups">{{range .Groups}}{{$pid := .ProviderID}}
 <section class="providers-group" data-provider="{{.ProviderID}}">
   <div class="providers-group-title" draggable="true">
     <button type="button" class="provider-drag-handle" title="Drag to reorder provider" aria-label="Drag to reorder {{.ProviderName}}" tabindex="0">{{template "icon-grip"}}</button>
@@ -9,22 +9,14 @@
       <button type="button" class="provider-move-btn" data-move="down" title="Move {{.ProviderName}} down" aria-label="Move {{.ProviderName}} down">{{template "icon-down"}}</button>
     </div>
   </div>
-  {{if .SignInNote}}<div class="providers-signin" data-auth="claude">
-    <span class="providers-signin-state">{{.SignInNote}}</span>
-    <button type="button" class="providers-btn" data-signin-start>Sign in</button>
-    <form class="providers-signin-form" data-signin-form hidden>
-      <input type="text" name="code" placeholder="Paste the code from Claude" autocomplete="off" spellcheck="false" aria-label="Claude authorization code">
-      <button type="submit" class="providers-btn">Finish</button>
-    </form>
-    <span class="providers-signin-msg" data-signin-msg role="status"></span>
-  </div>{{end}}
+  {{with .SignInNote}}<div class="providers-signin">{{.}}</div>{{end}}
   {{range .Rows}}
   <div class="providers-row{{if not .Enabled}} providers-row-hidden{{end}}">
     <span class="providers-name">{{.AccountID}}</span>
     {{if .Enabled}}<span class="pill {{.Tone}}">{{if .StatusBadge}}{{.StatusBadge}}{{else}}{{.Status}}{{end}}</span>{{else}}<span class="pill dim">HIDDEN</span>{{end}}
     <div class="providers-actions">
       {{if .NeedsKey}}<button type="button" class="providers-btn" data-key-start>Add key</button>{{end}}
-      {{if .CanSignIn}}<button type="button" class="providers-btn" data-cursor-signin data-account="{{.AccountID}}" title="Sign {{.AccountID}} in to Cursor in a new tab">Sign in</button>{{end}}
+      {{if .CanReauth}}<button type="button" class="providers-btn" data-reauth="{{$pid}}" data-account="{{.AccountID}}" title="Sign {{.AccountID}} in again in your browser" aria-label="Re-Auth {{.AccountID}}">Re-Auth</button>{{end}}
       {{if .Enabled}}<button type="button" class="providers-btn" hx-get="partial/app?refresh=1&amp;focus={{urlquery .AccountID}}&amp;account={{urlquery .AccountID}}" hx-target="#app" hx-swap="outerHTML" hx-disabled-elt="this" title="Refresh {{.AccountID}}" aria-label="Refresh {{.AccountID}}">Refresh</button>{{end}}
       <button type="button" class="providers-btn" hx-post="actions/providers" hx-vals='{"op":"{{if .Enabled}}hide{{else}}show{{end}}","account_id":"{{.AccountID}}"}' hx-target="#app" hx-swap="outerHTML" title="{{if .Enabled}}Hide from dashboard{{else}}Show on dashboard{{end}}" aria-label="{{if .Enabled}}Hide {{.AccountID}}{{else}}Show {{.AccountID}}{{end}}">{{if .Enabled}}Hide{{else}}Show{{end}}</button>
       <button type="button" class="providers-btn danger" hx-post="actions/providers" hx-vals='{"op":"delete","account_id":"{{.AccountID}}"}' hx-target="#app" hx-swap="outerHTML" hx-confirm="Remove {{.AccountID}} from agentUsage?" title="Remove account and stored credentials" aria-label="Remove {{.AccountID}}">✕</button>
@@ -34,7 +26,11 @@
       <button type="submit" class="providers-btn">Save</button>
       <span class="providers-signin-msg" data-signin-msg role="status"></span>
     </form>{{end}}
-    {{if .CanSignIn}}<span class="providers-signin-msg" data-cursor-msg role="status"></span>{{end}}
+    {{if .CanReauth}}<form class="providers-signin-form" data-reauth-form data-account="{{.AccountID}}" hidden>
+      <input type="text" name="code" placeholder="Paste the code" autocomplete="off" spellcheck="false" aria-label="Sign-in code for {{.AccountID}}">
+      <button type="submit" class="providers-btn">Finish</button>
+    </form>
+    <div class="providers-signin-msg" data-reauth-msg role="status"></div>{{end}}
   </div>
   {{end}}
 </section>

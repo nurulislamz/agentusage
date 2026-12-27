@@ -42,7 +42,7 @@ Web keys: `j`/`k` move, `r`/`R` refresh one/all, `t` theme, `u` used/left, `/` f
 agentusage login claude
 ```
 
-Or press `p` in the web dashboard and click **Sign in** under Claude.
+Or press `p` in the web dashboard and click **Re-Auth** next to the account. That also works for Codex, Cursor and Antigravity accounts, including boxes.
 
 Without this, agentusage borrows Claude Code's login, which expires when Claude Code isn't used for a few hours. Quotas that can't be refreshed are marked `STALE` with their age. `agentusage logout` removes the sign-in.
 

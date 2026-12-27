@@ -23,7 +23,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers/antigravity"
-	"github.com/nurulislamz/agentusage/internal/providers/claude_code"
 	"github.com/nurulislamz/agentusage/internal/theme"
 	"github.com/nurulislamz/agentusage/internal/view"
 )
@@ -85,11 +84,9 @@ type Server struct {
 	basePath  string
 	collector *collector
 
-	mu            sync.Mutex // guards the fields below
-	addr          string
-	claudeLogin   *claude_code.ClaudeLogin
-	claudeStarted time.Time
-	cursorLogins  map[string]context.CancelFunc // in-flight `agent login` by account
+	mu     sync.Mutex // guards the fields below
+	addr   string
+	logins map[string]*pendingLogin // latest sign-in by account
 }
 
 func NewServer(opts Options) (*Server, error) {
@@ -106,7 +103,7 @@ func NewServer(opts Options) (*Server, error) {
 	if !slices.Contains([]string{"auto", "direct", "daemon"}, c.source) {
 		return nil, fmt.Errorf("unsupported source %q (use auto, direct, or daemon)", c.source)
 	}
-	return &Server{addr: addr, authToken: token, basePath: basePath, collector: c, cursorLogins: map[string]context.CancelFunc{}}, nil
+	return &Server{addr: addr, authToken: token, basePath: basePath, collector: c, logins: map[string]*pendingLogin{}}, nil
 }
 
 func (s *Server) Addr() string {
@@ -184,9 +181,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/actions/providers", s.private(s.handleProviderAction, post))
 	mux.HandleFunc("/actions/provider-order", s.private(s.handleProviderOrderAction, post))
 	mux.HandleFunc("/actions/auth/key", s.private(s.handleAuthKey, post))
-	mux.HandleFunc("/actions/auth/claude/start", s.private(s.handleClaudeAuthStart, post))
-	mux.HandleFunc("/actions/auth/claude/complete", s.private(s.handleClaudeAuthComplete, post))
-	mux.HandleFunc("/actions/auth/cursor/start", s.private(s.handleCursorAuthStart, post))
+	mux.HandleFunc("/actions/auth/start", s.private(s.handleAuthStart, post))
+	mux.HandleFunc("/actions/auth/finish", s.private(s.handleAuthFinish, post))
 	mux.HandleFunc("/{$}", open(s.handleShell, get, head))
 
 	sub, _ := fs.Sub(uiFS, "ui")

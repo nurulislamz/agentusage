@@ -359,64 +359,76 @@
     updateButtonStates();
   })();
 
-  // Browser sign-in for providers that support it (Claude). Delegated because
-  // the providers panel is re-rendered by htmx.
+  // Re-Auth: the server starts the sign-in and returns a link. Depending on the
+  // provider the user pastes a code back, enters one on the page, or just
+  // approves. Delegated because the providers panel is re-rendered by htmx.
   (function initSignIn() {
-    const msg = (root, text, bad) => {
-      const el = root.querySelector("[data-signin-msg]");
-      if (!el) return;
-      el.textContent = text || "";
-      el.style.color = bad ? "var(--danger, #d92d20)" : "";
-    };
-    const postJSON = async (url, body) => {
+    const postForm = async (url, fields) => {
+      const token = sessionStorage.getItem(TOKEN_KEY);
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: body || "",
+        headers: token ? { Authorization: "Bearer " + token } : {},
+        body: new URLSearchParams(fields),
         credentials: "same-origin",
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "request failed (" + res.status + ")");
       return data;
     };
+    const say = (row, bad, ...parts) => {
+      const el = row.querySelector("[data-reauth-msg]");
+      el.replaceChildren(...parts);
+      el.classList.toggle("bad", bad);
+    };
+    const make = (tag, text, props) => Object.assign(document.createElement(tag), { textContent: text }, props);
 
-    document.body.addEventListener("click", async (ev) => {
-      const btn = ev.target.closest?.("[data-signin-start]");
-      if (!btn) return;
-      const root = btn.closest("[data-auth]");
-      // Open the tab synchronously so popup blockers allow it, then point it
-      // at the authorize URL once the server has built it.
-      const tab = window.open("", "_blank");
+    const attempts = new WeakMap(); // row -> its latest attempt
+    const finish = async (row, account, code) => {
+      const attempt = {};
+      attempts.set(row, attempt);
       try {
-        const data = await postJSON("actions/auth/" + root.dataset.auth + "/start");
-        if (tab) tab.location.href = data.url;
-        else msg(root, "Popup blocked — open: " + data.url, true);
-        root.querySelector("[data-signin-form]").hidden = false;
-        root.querySelector("[data-signin-form] input").focus();
-        if (tab) msg(root, "Approve in the new tab, then paste the code it shows.");
+        let data = await postForm("actions/auth/finish", { account_id: account, code });
+        while (data.status === "pending" && row.isConnected && attempts.get(row) === attempt) {
+          data = await postForm("actions/auth/finish", { account_id: account });
+        }
+        if (data.status !== "signed_in" || attempts.get(row) !== attempt) return;
+        row.querySelector("[data-reauth-form]").hidden = true;
+        say(row, false, "✓ Signed in");
+        const query = new URLSearchParams({ refresh: "1", focus: account, toast: "Signed in: " + account });
+        await htmx.ajax("GET", "partial/app?" + query, { target: "#app", swap: "outerHTML" });
+        if (isOpen("providers-panel")) htmx.ajax("GET", "partial/providers", { target: "#providers-content", swap: "innerHTML" });
       } catch (err) {
-        if (tab) tab.close();
-        msg(root, err.message, true);
+        if (attempts.get(row) !== attempt) return;
+        row.querySelector("[data-reauth-form]").hidden = true;
+        say(row, true, err.message + " — click Re-Auth to try again.");
       }
-    });
+    };
 
-    // Cursor: the server runs the account's `agent login`, returns its link,
-    // and the CLI stores the token once the user approves in the new tab.
     document.body.addEventListener("click", async (ev) => {
-      const btn = ev.target.closest?.("[data-cursor-signin]");
+      const btn = ev.target.closest?.("[data-reauth]");
       if (!btn) return;
-      const note = btn.closest(".providers-row")?.querySelector("[data-cursor-msg]");
-      const say = (text, bad) => { if (note) { note.textContent = text; note.style.color = bad ? "var(--danger, #d92d20)" : ""; } };
-      const tab = window.open("", "_blank");
+      const row = btn.closest(".providers-row"), form = row.querySelector("[data-reauth-form]"), account = btn.dataset.account;
+      // Open the tab now so popup blockers allow it, and point it at the link
+      // once it's known. Codex needs its code read first, so it gets a link.
+      const tab = btn.dataset.reauth === "codex" ? null : window.open("", "_blank");
+      attempts.delete(row);
+      form.hidden = true;
+      form.reset();
       btn.disabled = true;
-      say("Starting sign-in…");
+      say(row, false, "Starting sign-in…");
       try {
-        const data = await postJSON("actions/auth/cursor/start", "account_id=" + encodeURIComponent(btn.dataset.account));
-        if (tab) { tab.location.href = data.url; say("Approve in the new tab — usage updates on the next poll."); }
-        else say("Popup blocked — open: " + data.url, true);
+        const data = await postForm("actions/auth/start", { account_id: account });
+        if (tab) tab.location.href = data.url;
+        const link = make("a", "Open the sign-in page", { href: data.url, target: "_blank", rel: "noopener" });
+        if (data.code) say(row, false, "Your code is ", make("b", data.code), ". ", link, " and enter it there.");
+        else if (data.paste) say(row, false, "Approve in the new tab, then paste the code it shows. ", link);
+        else say(row, false, "Approve in the new tab. ", link);
+        form.hidden = !data.paste;
+        if (data.paste) form.elements.code.focus();
+        else finish(row, account, "");
       } catch (err) {
         if (tab) tab.close();
-        say(err.message, true);
+        say(row, true, err.message);
       } finally {
         btn.disabled = false;
       }
@@ -436,10 +448,8 @@
       if (keyForm) {
         ev.preventDefault();
         const note = keyForm.querySelector("[data-signin-msg]");
-        const body = "account_id=" + encodeURIComponent(keyForm.dataset.account) +
-          "&key=" + encodeURIComponent(keyForm.querySelector("input[name=key]").value);
         try {
-          await postJSON("actions/auth/key", body);
+          await postForm("actions/auth/key", { account_id: keyForm.dataset.account, key: keyForm.elements.key.value });
           keyForm.reset();
           note.style.color = "";
           note.textContent = "Saved. Restart the daemon/serve to pick it up.";
@@ -449,22 +459,14 @@
         }
         return;
       }
-      const form = ev.target.closest?.("[data-signin-form]");
+      const form = ev.target.closest?.("[data-reauth-form]");
       if (!form) return;
       ev.preventDefault();
-      const root = form.closest("[data-auth]");
-      const code = form.querySelector("input[name=code]").value;
-      msg(root, "Signing in…");
-      try {
-        await postJSON("actions/auth/" + root.dataset.auth + "/complete", "code=" + encodeURIComponent(code));
-        form.hidden = true;
-        form.reset();
-        const state = root.querySelector(".providers-signin-state");
-        if (state) state.textContent = "✓ Signed in — quota renews automatically";
-        msg(root, "Signed in. Quota updates on the next poll.");
-      } catch (err) {
-        msg(root, err.message, true);
-      }
+      const code = form.elements.code.value.trim();
+      if (!code) return;
+      const row = form.closest(".providers-row");
+      say(row, false, "Signing in…");
+      finish(row, form.dataset.account, code);
     });
   })();
 

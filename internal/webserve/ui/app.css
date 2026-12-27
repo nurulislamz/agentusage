@@ -108,10 +108,15 @@ kbd { font: 10.5px var(--mono); border: 1px solid var(--border-2); border-radius
 .providers-row-hidden .providers-name { color: var(--dim); text-decoration: line-through; }
 .providers-name { flex: 1 1 auto; max-width: 100%; overflow-wrap: anywhere; }
 .providers-actions { display: flex; gap: 8px; margin-left: auto; }
-.providers-signin-msg:empty { display: none; }
+.providers-signin-form[hidden], .providers-signin-msg:empty { display: none; }
+.providers-row .providers-signin-form { flex-basis: 100%; padding-left: 0; }
+.providers-row .providers-signin-msg { flex-basis: 100%; font-size: 12px; color: var(--fg-2); overflow-wrap: anywhere; }
+.providers-signin-msg.bad { color: var(--crit); }
+.providers-signin-msg b { font: 700 15px var(--mono); color: var(--fg); user-select: all; }
+.providers-signin-msg a { color: var(--accent); }
 .providers-btn { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; }
-.providers-signin, .providers-key-form, [data-key-form], [data-signin-form] { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 4px 0 4px 22px; font-size: 12px; }
-.providers-signin input, [data-key-form] input { flex: 1; min-width: 160px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-2); background: var(--bg); }
+.providers-signin, .providers-signin-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 4px 0 4px 22px; font-size: 12px; }
+[data-reauth-form] input, [data-key-form] input { flex: 1; min-width: 160px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-2); background: var(--bg); }
 body.is-dragging { user-select: none; cursor: grabbing; }
 
 /* Matrix: one box per provider, fixed quota columns */

@@ -278,7 +278,7 @@ func TestFetch_ExpiredSessionReportsAuth(t *testing.T) {
 	if snap.Status != core.StatusAuth {
 		t.Fatalf("status = %q, want AUTH", snap.Status)
 	}
-	if !strings.Contains(snap.Message, "agent-box nurulz login") {
-		t.Fatalf("message = %q, want login command", snap.Message)
+	if !strings.Contains(snap.Message, "Re-Auth") {
+		t.Fatalf("message = %q, want a Re-Auth hint", snap.Message)
 	}
 }

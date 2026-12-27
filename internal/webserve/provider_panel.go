@@ -19,8 +19,8 @@ type ProviderPanelRow struct {
 	Enabled     bool
 	// NeedsKey: AUTH_REQUIRED on an API-key provider; the row offers a key box.
 	NeedsKey bool
-	// CanSignIn: the row offers a browser sign-in (Cursor accounts).
-	CanSignIn bool
+	// CanReauth: the row offers a browser sign-in.
+	CanReauth bool
 }
 
 // ProviderPanelGroup groups dropdown rows under their provider.
@@ -28,7 +28,7 @@ type ProviderPanelGroup struct {
 	ProviderID   string
 	ProviderName string
 	Rows         []ProviderPanelRow
-	// SignInNote, when set, offers a browser sign-in and says why.
+	// SignInNote, when set, says why to sign in.
 	SignInNote string
 
 	shown float64 // share of rows visible on the dashboard
@@ -85,7 +85,7 @@ func (s *Server) providerPanelGroups(env Envelope, order []string) []*ProviderPa
 			AccountID: id, Status: acct.Status, StatusBadge: acct.Badge, Tone: acct.Tone,
 			Enabled:   !hidden[id],
 			NeedsKey:  acct.Status == core.StatusAuth && keyed[pid],
-			CanSignIn: pid == "cursor",
+			CanReauth: slices.Contains(reauthProviders, pid),
 		})
 	}
 	for _, g := range out {

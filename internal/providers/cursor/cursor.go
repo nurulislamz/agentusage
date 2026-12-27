@@ -113,25 +113,11 @@ func (p *Provider) applyLivePlanUsage(ctx context.Context, acct core.AccountConf
 		snap.SetDiagnostic("plan_api_error", err.Error())
 		if errors.Is(err, errSessionExpired) && snap.Status != core.StatusError {
 			snap.Status = core.StatusAuth
-			snap.Message = "Cursor session expired: run `" + loginCommand(acct) + "`"
+			snap.Message = "Cursor session expired: use Re-Auth under providers in the web dashboard"
 		}
 		return
 	}
 	applyLivePlanToSnapshot(snap, live)
-}
-
-func loginCommand(acct core.AccountConfig) string {
-	return strings.Join(LoginArgs(acct), " ")
-}
-
-// LoginArgs is the command that signs an account in: `agent login` for the
-// default Cursor profile, `agent-box <box> login` for a cursor-<box> account.
-func LoginArgs(acct core.AccountConfig) []string {
-	box := strings.TrimPrefix(acct.ID, "cursor-")
-	if box == acct.ID || box == "" {
-		return []string{"agent", "login"}
-	}
-	return []string{"agent-box", box, "login"}
 }
 
 func applyLivePlanToSnapshot(snap *core.UsageSnapshot, live livePlanUsage) {
