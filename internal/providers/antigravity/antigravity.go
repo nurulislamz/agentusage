@@ -37,53 +37,21 @@ type Provider struct {
 func New() *Provider {
 	return &Provider{
 		Base: shared.NewBase(core.ProviderSpec{
-			ID: providerID,
-			Info: core.ProviderInfo{
-				Name:         "Antigravity CLI",
-				Capabilities: []string{"local_config", "oauth", "quota"},
-				DocURL:       "https://antigravity.google/docs/cli/reference",
+			ID:   providerID,
+			Name: "Antigravity CLI",
+			Dashboard: core.DashboardWidget{
+				{"quota_gemini_5h", "Gemini (5h Limit)"},
+				{"quota_gemini_weekly", "Gemini (Weekly)"},
+				{"quota_claude_5h", "Claude/Opus (5h Limit)"},
+				{"quota_claude_weekly", "Claude/Opus (Weekly)"},
+				{"quota_opus_sonnet_5h", "Opus/Sonnet (5h Limit)"},
+				{"quota_opus_sonnet_weekly", "Opus/Sonnet (Weekly)"},
+				{"quota_gemini", "Gemini Quota"},
+				{"quota_claude", "Claude Quota"},
+				{"quota_opus_sonnet", "Opus/Sonnet Quota"},
+				{"quota_gemini_flash", "Gemini Flash"},
+				{"quota_gemini_pro", "Gemini Pro"},
 			},
-			Auth: core.ProviderAuthSpec{
-				Type:             core.ProviderAuthTypeLocal,
-				DefaultAccountID: defaultAccountID,
-			},
-			Setup: core.ProviderSetupSpec{
-				DocsURL: "https://antigravity.google/docs/cli/reference",
-				Quickstart: []string{
-					"Install the Antigravity CLI (`agy`) and sign in.",
-					"For multi-account boxes, use `agy-box add <name>` so ~/.agy-containers/<name> exists.",
-					"OpenUsage reads antigravity-oauth-token and polls retrieveUserQuotaSummary.",
-				},
-			},
-			Dashboard: shared.Dashboard([]string{
-				"quota_gemini_5h",
-				"quota_gemini_weekly",
-				"quota_claude_5h",
-				"quota_claude_weekly",
-				"quota_opus_sonnet_5h",
-				"quota_opus_sonnet_weekly",
-				"quota_gemini",
-				"quota_claude",
-				"quota_opus_sonnet",
-				"quota_gemini_flash",
-				"quota_gemini_pro",
-			}, map[string]string{
-				"quota_gemini_5h":          "Gemini (5h Limit)",
-				"quota_gemini_weekly":      "Gemini (Weekly)",
-				"quota_gemini":             "Gemini Quota",
-				"quota_gemini_flash":       "Gemini Flash",
-				"quota_gemini_pro":         "Gemini Pro",
-				"quota_claude_5h":          "Claude/Opus (5h Limit)",
-				"quota_claude_weekly":      "Claude/Opus (Weekly)",
-				"quota_3p_5h":              "Claude/3P (5h Limit)",
-				"quota_3p_weekly":          "Claude/3P (Weekly)",
-				"quota_3p":                 "Claude/3P Quota",
-				"quota_opus_sonnet_5h":     "Opus/Sonnet (5h Limit)",
-				"quota_opus_sonnet_weekly": "Opus/Sonnet (Weekly)",
-				"quota_claude":             "Claude Quota",
-				"quota_opus_sonnet":        "Opus/Sonnet Quota",
-				"quota":                    "Overall Quota",
-			}),
 		}),
 	}
 }
@@ -101,11 +69,9 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		return snap, nil
 	}
 
-	snap.SetAttribute("box", boxName(acct))
-	statusFile := resolveStatusFilePath(acct)
 	var sf quotaPayload
-	if !shared.ReadJSON(statusFile, &sf) {
-		sf, statusFile = quotaPayload{}, ""
+	if !shared.ReadJSON(resolveStatusFilePath(acct), &sf) {
+		sf = quotaPayload{}
 	}
 	setIdentity(&snap, sf)
 	if model := acct.Hint("model", ""); model != "" {
@@ -113,21 +79,13 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		sf.Model.DisplayName = model
 	}
 
-	accessToken, tokenPath, refreshed, err := ensureAccessToken(ctx, acct, p.Client(), false)
-	shared.SetNonEmpty(snap.Raw, map[string]string{
-		"config_dir": configDir(acct), "status_file": statusFile, "oauth_token_file": tokenPath,
-	})
+	accessToken, err := ensureAccessToken(ctx, acct, p.Client(), false)
 	var authErr *AuthError
 	switch {
 	case errors.As(err, &authErr):
-		snap.SetDiagnostic("setup", "Sign in to Antigravity so antigravity-oauth-token exists")
 		return fail(core.StatusAuth, "Antigravity OAuth token unavailable", "auth_error", authErr.Message)
 	case err != nil:
 		return fail(core.StatusError, "Antigravity token renewal failed", "auth_error", err.Error())
-	case refreshed:
-		snap.Raw["oauth_status"] = "refreshed"
-	default:
-		snap.Raw["oauth_status"] = "valid"
 	}
 
 	baseURL := acct.Hint("quota_endpoint", defaultQuotaEndpoint)
@@ -136,22 +94,18 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	var httpErr *shared.HTTPError
 	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized {
 		// The stored expiry can lie: force one refresh, then retry once.
-		if accessToken, _, _, err = ensureAccessToken(ctx, acct, p.Client(), true); err == nil {
+		if accessToken, err = ensureAccessToken(ctx, acct, p.Client(), true); err == nil {
 			summary, err = retrieveUserQuotaSummary(ctx, accessToken, baseURL, p.Client())
 		}
 		if err != nil {
 			return fail(core.StatusAuth, rejected, "quota_api_error", "HTTP 401: unauthorized on retry")
 		}
-		snap.Raw["oauth_status"] = "refreshed_after_401"
 	}
 	// Accounts without the Claude/GPT group get 403 from the summary but may
 	// still have Gemini quotas from fetchAvailableModels.
 	forbidden := err != nil && httpErr != nil && httpErr.StatusCode == http.StatusForbidden
 	if err != nil && !forbidden {
 		if httpErr != nil && httpErr.StatusCode == http.StatusTooManyRequests {
-			if secs, _ := strconv.Atoi(httpErr.Header.Get("Retry-After")); secs > 0 {
-				snap.SetDiagnostic("retry_after", (time.Duration(secs) * time.Second).String())
-			}
 			return fail(core.StatusLimited, "Antigravity quota API rate limited", "quota_api_error", "HTTP 429: rate limited")
 		}
 		return fail(core.StatusError, "Antigravity quota API request failed", "quota_api_error", err.Error())
@@ -166,20 +120,14 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		return fail(core.StatusAuth, rejected, "quota_api_error", "HTTP 403: forbidden")
 	}
 
-	quotaSource := "retrieveUserQuotaSummary"
-	if len(gemini) > 0 {
-		quotaSource += "+fetchAvailableModels"
-	}
 	// The summary wins over buckets both endpoints report.
 	maps.Copy(gemini, quotaMapFromSummary(summary))
 	if len(gemini) == 0 {
 		return fail(core.StatusError, "Antigravity quota API returned no buckets", "", "")
 	}
-	sf.Quota, sf.Product, sf.ReceivedAt = gemini, "antigravity", time.Now().UTC()
+	sf.Quota, sf.ReceivedAt = gemini, time.Now().UTC()
 	projectSnapshot(&snap, sf)
 	applyWeeklyResetMemory(&snap, weeklyResetCachePath(acct.ID), time.Now().UTC())
-	snap.Raw["quota_api"] = fmt.Sprintf("ok (%d buckets)", len(sf.Quota))
-	snap.Raw["quota_source"] = quotaSource
 	return snap, nil
 }
 
@@ -201,7 +149,6 @@ func resolveStatusFilePath(acct core.AccountConfig) string {
 
 func projectSnapshot(snap *core.UsageSnapshot, payload quotaPayload) {
 	snap.EnsureMaps()
-	snap.SetAttribute("product", payload.Product)
 	setIdentity(snap, payload)
 	if payload.ReceivedAt.IsZero() {
 		payload.ReceivedAt = time.Now()
@@ -214,9 +161,7 @@ func projectSnapshot(snap *core.UsageSnapshot, payload quotaPayload) {
 
 func setIdentity(snap *core.UsageSnapshot, payload quotaPayload) {
 	snap.SetAttribute("plan_tier", payload.PlanTier)
-	snap.SetAttribute("account_email", payload.Email)
 	snap.SetAttribute("model", cmp.Or(payload.Model.DisplayName, payload.Model.ID))
-	snap.SetAttribute("model_id", payload.Model.ID)
 }
 
 // Gemini and Claude/GPT models draw on separate quota pools.
@@ -227,7 +172,7 @@ var (
 
 // activePool is the pool the selected model draws on, or nil when unknown.
 func activePool(snap *core.UsageSnapshot, payload quotaPayload) []string {
-	model := strings.ToLower(core.FirstNonEmpty(payload.Model.DisplayName, snap.Attributes["model"], payload.Model.ID, snap.Attributes["model_id"]))
+	model := strings.ToLower(core.FirstNonEmpty(payload.Model.DisplayName, snap.Attributes["model"], payload.Model.ID))
 	switch {
 	case shared.ContainsAny(model, geminiPool...):
 		return geminiPool
@@ -291,7 +236,6 @@ func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload) {
 	fiveHour, has5h := snap.Metrics["quota_gemini_5h"]
 	if _, hasWeekly := snap.Metrics["quota_gemini_weekly"]; has5h && !hasWeekly {
 		snap.Metrics["quota_gemini_weekly"] = shared.Percent(*fiveHour.Remaining, "7d")
-		snap.SetDiagnostic("gemini_weekly", "derived from the 5h report (lower bound)")
 	}
 	// A weekly report alone means the 5h window is untouched, unless the
 	// weekly quota is gone.
@@ -362,11 +306,9 @@ func applyWeeklyResetMemory(snap *core.UsageSnapshot, path string, now time.Time
 	}
 	var cached weeklyResetCache
 	if !shared.ReadJSON(path, &cached) || !cached.GeminiWeeklyReset.After(now) {
-		snap.SetDiagnostic("gemini_weekly_reset", "unknown: Google reports it only while the weekly limit binds")
 		return
 	}
 	shared.SetReset(snap, key, cached.GeminiWeeklyReset)
-	snap.SetDiagnostic("gemini_weekly_reset", "last reported by Google")
 }
 
 // boxPings is one box's line of the agy-box ping log.

@@ -95,6 +95,13 @@ ensure_cli() {
   else
     chmod 755 "$dest"
   fi
+  if [ -f "$(scripts_dir)/box-common.sh" ]; then
+    local common_dst="$dest_dir/box-common.sh"
+    if [ ! -f "$common_dst" ] || ! cmp -s "$(scripts_dir)/box-common.sh" "$common_dst"; then
+      cp "$(scripts_dir)/box-common.sh" "$common_dst"
+      chmod 644 "$common_dst"
+    fi
+  fi
   if [ "$kind" = agent-box ]; then
     cp "$dest" "$dest_dir/cursor-box"
     chmod 755 "$dest_dir/cursor-box"

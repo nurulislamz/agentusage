@@ -15,16 +15,13 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
 func (p *Provider) readLatestSession(sessionsDir string, snap *core.UsageSnapshot) error {
-	latest, modTime, err := findLatestSessionFile(sessionsDir)
+	latest, err := findLatestSessionFile(sessionsDir)
 	if err != nil {
 		return fmt.Errorf("finding latest session: %w", err)
 	}
-	snap.Raw["latest_session_file"] = filepath.Base(latest)
-	snap.SetAttribute("last_active_at", modTime.Format(time.RFC3339))
 
 	payload, err := findLastTokenCount(latest)
 	if err != nil {
@@ -37,16 +34,14 @@ func (p *Provider) readLatestSession(sessionsDir string, snap *core.UsageSnapsho
 	if limits == nil {
 		return nil
 	}
-	if applyUsageLimitDetails(&limits.usageLimitDetails, "rate_limit", snap) > 0 {
-		snap.Raw["rate_limit_source"] = "session"
-	}
-	applyUsageCredits(limits.Credits, snap)
-	applyCreditLimitDetails(cmp.Or(limits.IndividualLimitV2, limits.IndividualLimit), snap, "session")
-	shared.SetNonEmpty(snap.Raw, map[string]string{"plan_type": limits.PlanType})
+	applyUsageLimitDetails(&limits.usageLimitDetails, "rate_limit", snap)
+	applyCreditLimitDetails(cmp.Or(limits.IndividualLimitV2, limits.IndividualLimit), snap)
+	snap.SetAttribute("plan_type", limits.PlanType)
 	return nil
 }
 
-func findLatestSessionFile(sessionsDir string) (latest string, modTime time.Time, err error) {
+func findLatestSessionFile(sessionsDir string) (latest string, err error) {
+	var modTime time.Time
 	err = filepath.WalkDir(sessionsDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.EqualFold(filepath.Ext(path), ".jsonl") {
 			return err
@@ -60,7 +55,7 @@ func findLatestSessionFile(sessionsDir string) (latest string, modTime time.Time
 	if latest == "" && (err == nil || os.IsNotExist(err)) {
 		err = fmt.Errorf("no session files found in %s", sessionsDir)
 	}
-	return latest, modTime, err
+	return latest, err
 }
 
 // findLastTokenCount reads the file backwards in growing chunks, since the
@@ -123,7 +118,6 @@ type eventPayload struct {
 	Type       string `json:"type"`
 	RateLimits *struct {
 		usageLimitDetails
-		Credits           *usageCredits       `json:"credits"`
 		IndividualLimit   *creditLimitDetails `json:"individual_limit"`
 		IndividualLimitV2 *creditLimitDetails `json:"individualLimit"`
 		PlanType          string              `json:"plan_type"`

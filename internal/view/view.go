@@ -7,6 +7,7 @@
 package view
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -119,16 +120,14 @@ func BuildAll(snaps []core.UsageSnapshot, opt Options) []Account {
 
 // Build turns one snapshot into a panel.
 func Build(snap core.UsageSnapshot, opt Options) Account {
-	widget := Widget(snap.ProviderID)
-	hideCosts := opt.HideCosts(snap)
-	b := builder{snap: snap, widget: widget, opt: opt, now: opt.now(), hideCosts: hideCosts, used: map[string]bool{}}
+	b := builder{snap: snap, widget: specs()[snap.ProviderID].Dashboard, opt: opt, now: opt.now(), used: map[string]bool{}}
 
 	a := Account{
 		Key:          snap.ProviderID + ":" + snap.AccountID,
 		ProviderID:   snap.ProviderID,
 		ProviderName: ProviderName(snap.ProviderID),
 		AccountID:    snap.AccountID,
-		Status:       core.EffectiveStatus(snap),
+		Status:       snap.Status,
 		Plan:         planName(snap),
 		UpdatedAt:    snap.Timestamp,
 	}
@@ -142,11 +141,10 @@ func Build(snap core.UsageSnapshot, opt Options) Account {
 }
 
 type builder struct {
-	snap      core.UsageSnapshot
-	widget    core.DashboardWidget
-	opt       Options
-	now       time.Time
-	hideCosts bool
+	snap   core.UsageSnapshot
+	widget core.DashboardWidget
+	opt    Options
+	now    time.Time
 	// used marks metric keys drawn as gauges.
 	used map[string]bool
 }
@@ -154,12 +152,13 @@ type builder struct {
 // gauges lists the provider's quota windows in widget priority order.
 func (b *builder) gauges() []Gauge {
 	var out []Gauge
-	for _, key := range b.widget.GaugePriority {
+	for _, spec := range b.widget {
+		key, label := spec[0], spec[1]
 		met, ok := b.snap.Metrics[key]
 		if !ok {
 			continue
 		}
-		usedPct := core.MetricUsedPercent(key, met)
+		usedPct := met.UsedPercent()
 		if usedPct < 0 {
 			continue
 		}
@@ -171,7 +170,7 @@ func (b *builder) gauges() []Gauge {
 		usedPct = math.Max(0, math.Min(100, usedPct))
 		g := Gauge{
 			Key:         key,
-			Label:       gaugeLabel(b.widget, key, met),
+			Label:       label,
 			UsedPercent: usedPct,
 			Percent:     100 - usedPct,
 			Caption:     fmt.Sprintf("%s%% left", formatPercent(100-usedPct)),
@@ -198,20 +197,11 @@ func resetFor(snap core.UsageSnapshot, key string) time.Time {
 	return snap.Resets[key+"_reset"]
 }
 
-func gaugeLabel(widget core.DashboardWidget, key string, met core.Metric) string {
-	if strings.HasPrefix(key, "rate_limit_") && met.Window != "" {
-		if _, overridden := widget.MetricLabelOverrides[key]; !overridden {
-			return "Usage " + met.Window
-		}
-	}
-	return core.MetricLabel(widget, key)
-}
-
 // balanceKeys are the metrics providers report prepaid credit under.
 var balanceKeys = []string{"credit_balance", "total_balance", "console_balance", "balance"}
 
 func (b *builder) balance() string {
-	if b.hideCosts {
+	if b.opt.hideCosts(b.snap.AccountID) {
 		return ""
 	}
 	for _, key := range balanceKeys {
@@ -232,8 +222,8 @@ func (b *builder) balance() string {
 func (b *builder) extraResets() []Reset {
 	onGauge := map[string]bool{}
 	gaugeTimes := map[int64]bool{}
-	for _, key := range b.widget.GaugePriority {
-		if b.used[key] {
+	for _, spec := range b.widget {
+		if key := spec[0]; b.used[key] {
 			onGauge[key] = true
 			onGauge[key+"_reset"] = true
 			if t := resetFor(b.snap, key); !t.IsZero() {
@@ -247,7 +237,7 @@ func (b *builder) extraResets() []Reset {
 		if onGauge[key] || t.IsZero() || !t.After(b.now) || gaugeTimes[t.Unix()/60] {
 			continue
 		}
-		title := core.MetricLabel(b.widget, key)
+		title := titleCase(key)
 		out = append(out, b.reset(core.FirstNonEmpty(shortWindow(key, ""), title), title, t))
 	}
 	return out
@@ -301,9 +291,6 @@ func shortWindow(key, window string) string {
 func planName(snap core.UsageSnapshot) string {
 	for _, key := range []string{"plan_tier", "plan_type", "plan", "plan_name", "membership_type"} {
 		if v := strings.TrimSpace(snap.Attributes[key]); v != "" {
-			return strings.ToUpper(v[:1]) + v[1:]
-		}
-		if v := strings.TrimSpace(snap.Raw[key]); v != "" {
 			return strings.ToUpper(v[:1]) + v[1:]
 		}
 	}
@@ -493,9 +480,10 @@ func (o Options) thresholds() (warn, crit float64) {
 	return warn, crit
 }
 
-// HideCosts reports whether dollar figures are suppressed for snap.
-func (o Options) HideCosts(snap core.UsageSnapshot) bool {
-	return core.ResolveHideCosts(snap, o.hideCostsByAccount[snap.AccountID], o.hideCostsGlobal)
+// hideCosts reports whether dollar figures are suppressed for an account.
+func (o Options) hideCosts(accountID string) bool {
+	hide := cmp.Or(o.hideCostsByAccount[accountID], o.hideCostsGlobal)
+	return hide != nil && *hide
 }
 
 // remainingTone colours a quota by how much of it is left.
@@ -511,36 +499,28 @@ func (o Options) remainingTone(remainingPct float64) Tone {
 	}
 }
 
-var (
-	providerInfoOnce sync.Once
-	providerWidgets  map[string]core.DashboardWidget
-	providerNames    map[string]string
-)
-
-func loadProviderInfo() {
-	providerInfoOnce.Do(func() {
-		providerWidgets = map[string]core.DashboardWidget{}
-		providerNames = map[string]string{}
-		for _, p := range providers.AllProviders() {
-			providerWidgets[p.ID()] = p.DashboardWidget()
-			providerNames[p.ID()] = core.FirstNonEmpty(p.Describe().Name, p.ID())
-		}
-	})
-}
-
-// Widget returns the provider's dashboard widget definition.
-func Widget(providerID string) core.DashboardWidget {
-	loadProviderInfo()
-	if w, ok := providerWidgets[providerID]; ok {
-		return w
+var specs = sync.OnceValue(func() map[string]core.ProviderSpec {
+	out := map[string]core.ProviderSpec{}
+	for _, p := range providers.AllProviders() {
+		out[p.ID()] = p.Spec()
 	}
-	return core.DefaultDashboardWidget()
-}
+	return out
+})
 
 // ProviderName returns the provider's display name.
 func ProviderName(providerID string) string {
-	loadProviderInfo()
-	return core.FirstNonEmpty(providerNames[providerID], providerID)
+	return cmp.Or(specs()[providerID].Name, providerID)
+}
+
+// titleCase turns a metric key such as key_expires into "Key Expires".
+func titleCase(key string) string {
+	words := strings.Split(key, "_")
+	for i, w := range words {
+		if w != "" {
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // Visible returns the snapshots the dashboard should show, in display order:
@@ -578,17 +558,14 @@ func Visible(cfg config.Config, snaps []core.UsageSnapshot) []core.UsageSnapshot
 		}
 		out = append(out, s)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		ri, iok := rank[out[i].AccountID]
-		rj, jok := rank[out[j].AccountID]
-		switch {
-		case iok && jok:
-			return ri < rj
-		case iok != jok:
-			return iok
-		default:
-			return out[i].AccountID < out[j].AccountID
+	rankOf := func(s core.UsageSnapshot) int {
+		if r, ok := rank[s.AccountID]; ok {
+			return r
 		}
+		return len(rank)
+	}
+	slices.SortStableFunc(out, func(a, b core.UsageSnapshot) int {
+		return cmp.Or(cmp.Compare(rankOf(a), rankOf(b)), cmp.Compare(a.AccountID, b.AccountID))
 	})
 	return out
 }
@@ -598,37 +575,19 @@ func Visible(cfg config.Config, snaps []core.UsageSnapshot) []core.UsageSnapshot
 // within a provider is kept.
 func OrderByProvider(accounts []Account, order []string) []Account {
 	rank := map[string]int{}
-	for _, id := range order {
+	for i, id := range order {
 		if id = strings.TrimSpace(id); id != "" {
 			if _, ok := rank[id]; !ok {
-				rank[id] = len(rank)
+				rank[id] = i - len(order)
 			}
 		}
 	}
-	var providers []string
-	byProvider := map[string][]Account{}
-	for _, a := range accounts {
-		if _, ok := byProvider[a.ProviderID]; !ok {
-			providers = append(providers, a.ProviderID)
-		}
-		byProvider[a.ProviderID] = append(byProvider[a.ProviderID], a)
-	}
-	before := func(a, b string) bool {
-		ra, aok := rank[a]
-		rb, bok := rank[b]
-		if aok && bok {
-			return ra < rb
-		}
-		return aok && !bok
-	}
-	for i := 1; i < len(providers); i++ { // stable insertion sort
-		for j := i; j > 0 && before(providers[j], providers[j-1]); j-- {
-			providers[j], providers[j-1] = providers[j-1], providers[j]
+	for i, a := range accounts {
+		if _, ok := rank[a.ProviderID]; !ok {
+			rank[a.ProviderID] = i
 		}
 	}
-	out := make([]Account, 0, len(accounts))
-	for _, p := range providers {
-		out = append(out, byProvider[p]...)
-	}
+	out := slices.Clone(accounts)
+	slices.SortStableFunc(out, func(a, b Account) int { return cmp.Compare(rank[a.ProviderID], rank[b.ProviderID]) })
 	return out
 }

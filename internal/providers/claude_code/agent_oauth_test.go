@@ -218,8 +218,8 @@ func TestReadUsageAPI_AgentOAuthRenewsOn401(t *testing.T) {
 	if strings.Join(seen, ",") != "Bearer acc-old,Bearer acc-new" {
 		t.Errorf("usage requests = %v", seen)
 	}
-	if snap.Raw["usage_api_source"] != "agent-oauth" {
-		t.Errorf("usage_api_source = %q, want agent-oauth", snap.Raw["usage_api_source"])
+	if p.lastSource != "agent-oauth" {
+		t.Errorf("source = %q, want agent-oauth", p.lastSource)
 	}
 	if m := snap.Metrics["usage_five_hour"]; m.Used == nil || *m.Used != 42 {
 		t.Errorf("usage_five_hour = %+v", m)

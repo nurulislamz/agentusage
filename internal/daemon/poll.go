@@ -140,7 +140,6 @@ func (s *Service) pollAccount(ctx context.Context, acct core.AccountConfig, manu
 			snap = kept
 		}
 	}
-	CopyRawToAttributes(&snap)
 
 	metrics, _ := json.Marshal(snap.Metrics)
 	if current := string(snap.Status) + string(metrics); current != state.metrics {
@@ -230,23 +229,4 @@ func findResetBoundary(snap core.UsageSnapshot) (earliest time.Time) {
 		}
 	}
 	return earliest
-}
-
-// CopyRawToAttributes mirrors provider metadata from Raw, which the web layer
-// drops, into Attributes (or Diagnostics for errors and warnings).
-func CopyRawToAttributes(snap *core.UsageSnapshot) {
-	snap.EnsureMaps()
-	for k, v := range snap.Raw {
-		if k == "" || v == "" {
-			continue
-		}
-		target := snap.Attributes
-		lower := strings.ToLower(strings.TrimSpace(k))
-		if strings.Contains(lower, "error") || strings.Contains(lower, "warning") || strings.HasSuffix(lower, "_err") || strings.HasSuffix(lower, "_warn") {
-			target = snap.Diagnostics
-		}
-		if _, ok := target[k]; !ok {
-			target[k] = v
-		}
-	}
 }

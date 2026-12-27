@@ -26,7 +26,7 @@ func testManager(t *testing.T) (ServiceManager, *[]string) {
 }
 
 func TestServiceManager_InstallAndUninstall(t *testing.T) {
-	t.Setenv("OPENROUTER_API_KEY", `sk-"quoted"`)
+	t.Setenv("AGENTUSAGE_DEBUG", `1`)
 	m, commands := testManager(t)
 	if err := m.Install(); err != nil {
 		t.Fatal(err)
@@ -43,10 +43,10 @@ func TestServiceManager_InstallAndUninstall(t *testing.T) {
 			t.Errorf("unit lacks %q:\n%s", text, unit)
 		}
 	}
-	if strings.Contains(string(unit), "sk-") {
-		t.Error("the unit file is world-readable and must not hold API keys")
+	if strings.Contains(string(unit), "AGENTUSAGE_DEBUG=") {
+		t.Error("the unit file should not inline env vars")
 	}
-	if env, err := os.ReadFile(m.envFilePath()); err != nil || !strings.Contains(string(env), `OPENROUTER_API_KEY="sk-\"quoted\""`) {
+	if env, err := os.ReadFile(m.envFilePath()); err != nil || !strings.Contains(string(env), `AGENTUSAGE_DEBUG="1"`) {
 		t.Errorf("env file = %q, %v", env, err)
 	}
 	if !m.IsInstalled() {
@@ -74,7 +74,7 @@ func TestServiceManager_InstallErrors(t *testing.T) {
 
 func TestLoadServiceEnv(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("COMMAND_CODE_API_KEY", `a "b" \c`)
+	t.Setenv("AGENTUSAGE_DEBUG", `a "b" \c`)
 	t.Setenv("UNRELATED_ENV", "ignore-me")
 	m, err := NewServiceManager("")
 	if err != nil {
@@ -90,10 +90,10 @@ func TestLoadServiceEnv(t *testing.T) {
 		t.Errorf("env file has unrelated variables:\n%s", data)
 	}
 	LoadServiceEnv() // must be quiet about variables that are set
-	os.Unsetenv("COMMAND_CODE_API_KEY")
+	os.Unsetenv("AGENTUSAGE_DEBUG")
 	LoadServiceEnv()
-	if got := os.Getenv("COMMAND_CODE_API_KEY"); got != `a "b" \c` {
-		t.Errorf("COMMAND_CODE_API_KEY = %q", got)
+	if got := os.Getenv("AGENTUSAGE_DEBUG"); got != `a "b" \c` {
+		t.Errorf("AGENTUSAGE_DEBUG = %q", got)
 	}
 }
 

@@ -236,9 +236,6 @@ func TestReadUsageAPI_PinsSuccessfulAuthSource(t *testing.T) {
 	if err := p.readUsageAPI(context.Background(), &snap3); err == nil {
 		t.Fatal("third call: expected the source's failure to be returned")
 	}
-	if snap3.Raw["usage_api_cached"] != "true" {
-		t.Fatalf("third call: expected cached fallback, got Raw=%v", snap3.Raw)
-	}
 	if asOf, err := time.Parse(time.RFC3339, snap3.Diagnostics[core.DiagnosticQuotaAsOf]); err != nil || time.Since(asOf) > time.Minute {
 		t.Fatalf("third call: quota_as_of = %q, want the time of the last live fetch", snap3.Diagnostics[core.DiagnosticQuotaAsOf])
 	}

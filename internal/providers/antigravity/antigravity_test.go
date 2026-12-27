@@ -18,27 +18,6 @@ import (
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
-func TestProvider_MetadataAndWidgets(t *testing.T) {
-	p := New()
-	if p.ID() != "antigravity" {
-		t.Errorf("ID() = %q, want antigravity", p.ID())
-	}
-	spec := p.Spec()
-	if spec.Info.Name != "Antigravity CLI" {
-		t.Errorf("Name = %q, want 'Antigravity CLI'", spec.Info.Name)
-	}
-	if spec.Auth.DefaultAccountID != "antigravity" {
-		t.Errorf("DefaultAccountID = %q, want antigravity", spec.Auth.DefaultAccountID)
-	}
-	if len(spec.Setup.Quickstart) == 0 {
-		t.Error("expected non-empty quickstart")
-	}
-
-	if len(New().DashboardWidget().GaugePriority) == 0 {
-		t.Error("expected quota gauges")
-	}
-}
-
 func TestFetchQuotaFromAPI(t *testing.T) {
 	quotaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1internal:retrieveUserQuotaSummary" {
@@ -102,15 +81,6 @@ func TestFetchQuotaFromAPI(t *testing.T) {
 	}
 	if got := *snap.Metrics["quota_claude_5h"].Remaining; math.Abs(got-66.16888) > 0.001 {
 		t.Errorf("quota_claude_5h = %v, want ~66.16888", got)
-	}
-	if snap.Raw["quota_source"] != "retrieveUserQuotaSummary" {
-		t.Errorf("quota_source = %q", snap.Raw["quota_source"])
-	}
-	if snap.Attributes["box"] != "chaos" {
-		t.Errorf("box = %q, want chaos", snap.Attributes["box"])
-	}
-	if snap.Raw["oauth_status"] != "valid" {
-		t.Errorf("oauth_status = %q, want valid", snap.Raw["oauth_status"])
 	}
 }
 
@@ -319,9 +289,6 @@ func TestFetch_APIAuth401Error_RetrySucceeds(t *testing.T) {
 	if snap.Status != core.StatusOK {
 		t.Fatalf("status = %q, want ok; msg=%s", snap.Status, snap.Message)
 	}
-	if snap.Raw["oauth_status"] != "refreshed_after_401" {
-		t.Errorf("oauth_status = %q, want refreshed_after_401", snap.Raw["oauth_status"])
-	}
 }
 
 func TestFetch_APIAuth401Error_RetryFails(t *testing.T) {
@@ -449,9 +416,6 @@ func TestFetch_API429RateLimit_NoRefresh(t *testing.T) {
 	if snap.Status != core.StatusLimited {
 		t.Errorf("status = %q, want limited", snap.Status)
 	}
-	if snap.Diagnostics["retry_after"] != "45s" {
-		t.Errorf("retry_after = %q, want 45s", snap.Diagnostics["retry_after"])
-	}
 	if tokenRefreshed {
 		t.Error("429 error must not trigger token refresh")
 	}
@@ -464,9 +428,7 @@ func TestProjectSnapshot_AttributesAndEdgeCases(t *testing.T) {
 	snap.Resets = make(map[string]time.Time)
 
 	payload := quotaPayload{
-		Product:  "antigravity-pro",
 		PlanTier: "enterprise",
-		Email:    "developer@example.com",
 		Model: quotaModel{
 			ID:          "gemini-2.5-flash",
 			DisplayName: "Gemini 2.5 Flash",
@@ -480,20 +442,11 @@ func TestProjectSnapshot_AttributesAndEdgeCases(t *testing.T) {
 
 	projectSnapshot(&snap, payload)
 
-	if snap.Attributes["product"] != "antigravity-pro" {
-		t.Errorf("product = %q", snap.Attributes["product"])
-	}
 	if snap.Attributes["plan_tier"] != "enterprise" {
 		t.Errorf("plan_tier = %q", snap.Attributes["plan_tier"])
 	}
-	if snap.Attributes["account_email"] != "developer@example.com" {
-		t.Errorf("account_email = %q", snap.Attributes["account_email"])
-	}
 	if snap.Attributes["model"] != "Gemini 2.5 Flash" {
 		t.Errorf("model = %q", snap.Attributes["model"])
-	}
-	if snap.Attributes["model_id"] != "gemini-2.5-flash" {
-		t.Errorf("model_id = %q", snap.Attributes["model_id"])
 	}
 	if snap.Message != "Antigravity quota" {
 		t.Errorf("Message = %q, want 'Antigravity quota'", snap.Message)
@@ -1153,9 +1106,6 @@ func TestWeeklyResetMemory(t *testing.T) {
 	applyWeeklyResetMemory(&s3, path, weekly.Add(time.Minute))
 	if _, ok := s3.Resets["quota_gemini_weekly"]; ok {
 		t.Fatal("stale reset should not be reused")
-	}
-	if s3.Diagnostics["gemini_weekly_reset"] == "" {
-		t.Fatal("missing unknown-reset diagnostic")
 	}
 }
 

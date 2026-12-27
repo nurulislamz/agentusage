@@ -54,7 +54,6 @@ func TestSnapshotsJSONCarriesOnlyQuotas(t *testing.T) {
 		Collect: func() (Envelope, error) {
 			snap := core.NewUsageSnapshot("openai", "personal")
 			snap.Status = core.StatusOK
-			snap.Raw = map[string]string{"authorization": "sk-secret"}
 			snap.Metrics["today_cost"] = core.Metric{Used: f64(1.25), Unit: "USD"}
 			return Envelope{Source: "demo", Snapshots: []core.UsageSnapshot{snap}}, nil
 		},
@@ -155,12 +154,9 @@ func TestDemoSnapshotsShape(t *testing.T) {
 		if snap.ProviderID == "" || snap.AccountID == "" {
 			t.Fatalf("incomplete snapshot: %+v", snap)
 		}
-		if len(snap.Raw) != 0 {
-			t.Errorf("%s demo snapshot should not carry raw maps", snap.ProviderID)
-		}
 		seen[snap.ProviderID] = true
 	}
-	for _, id := range []string{"claude_code", "cursor", "openrouter", "copilot"} {
+	for _, id := range []string{"claude_code", "cursor", "codex", "antigravity"} {
 		if !seen[id] {
 			t.Errorf("missing demo provider %s", id)
 		}

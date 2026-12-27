@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -26,45 +25,20 @@ var errLiveUsageAuth = errors.New("live usage auth failed")
 
 type Provider struct {
 	shared.Base
-	creditHistoryMu sync.Mutex
-	creditHistory   map[string][]creditUsageObservation
 }
 
 func New() *Provider {
 	return &Provider{
 		Base: shared.NewBase(core.ProviderSpec{
-			ID: "codex",
-			Info: core.ProviderInfo{
-				Name:         "Codex",
-				Capabilities: []string{"local_sessions", "live_usage_endpoint", "rate_limits", "credits", "burn_rate"},
-				DocURL:       "https://github.com/openai/codex",
+			ID:   "codex",
+			Name: "Codex",
+			Dashboard: core.DashboardWidget{
+				{"codex_credit_percent_used", "Credits Used %"},
+				{"rate_limit_primary", "5-Hour Quota"},
+				{"rate_limit_secondary", "Weekly Quota"},
+				{"rate_limit_code_review_primary", "Code Review Limit"},
 			},
-			Auth: core.ProviderAuthSpec{
-				Type: core.ProviderAuthTypeToken,
-			},
-			Setup: core.ProviderSetupSpec{
-				Quickstart: []string{
-					"Install Codex CLI and authenticate via `codex auth`.",
-					"Ensure local Codex history/config paths are readable.",
-				},
-			},
-			Dashboard: shared.Dashboard([]string{"codex_credit_percent_used", "rate_limit_primary", "rate_limit_secondary", "rate_limit_code_review_primary"}, map[string]string{
-				"rate_limit_primary":               "5-Hour Quota",
-				"rate_limit_secondary":             "Weekly Quota",
-				"rate_limit_code_review_primary":   "Code Review Limit",
-				"rate_limit_code_review_secondary": "Code Review Secondary",
-				"plan_percent_used":                "Plan Used",
-				"plan_auto_percent_used":           "Auto Used",
-				"plan_api_percent_used":            "API Used",
-				"composer_requests":                "Composer Req",
-				"composer_context_pct":             "Avg Context",
-				"codex_credit_limit":               "Credits Used",
-				"codex_credit_percent_used":        "Credits Used %",
-				"codex_credit_burn_rate":           "Credit Burn Rate",
-				"codex_credit_runout_hours":        "Credit Runout",
-			}),
 		}),
-		creditHistory: make(map[string][]creditUsageObservation),
 	}
 }
 
@@ -83,8 +57,6 @@ func readAuth(acct core.AccountConfig, configDir string) (auth authFile, ok bool
 }
 
 type usagePayload struct {
-	AccountID string `json:"account_id"`
-	Email     string `json:"email"`
 	usageLimits
 	RateLimitStatus *usageLimits `json:"rate_limit_status"`
 }
@@ -96,7 +68,6 @@ type usageLimits struct {
 	RateLimit            *usageLimitDetails     `json:"rate_limit"`
 	CodeReviewRateLimit  *usageLimitDetails     `json:"code_review_rate_limit"`
 	AdditionalRateLimits []usageAdditionalLimit `json:"additional_rate_limits"`
-	Credits              *usageCredits          `json:"credits"`
 	IndividualLimit      *creditLimitDetails    `json:"individual_limit"`
 	IndividualLimitV2    *creditLimitDetails    `json:"individualLimit"`
 }
@@ -122,13 +93,6 @@ type usageAdditionalLimit struct {
 	LimitName      string             `json:"limit_name,omitempty"`
 	MeteredFeature string             `json:"metered_feature,omitempty"`
 	RateLimit      *usageLimitDetails `json:"rate_limit,omitempty"`
-}
-
-type usageCredits struct {
-	HasCredits   bool `json:"has_credits"`
-	HasCreditsV2 bool `json:"hasCredits,omitempty"`
-	Unlimited    bool `json:"unlimited"`
-	Balance      any  `json:"balance"`
 }
 
 // HasChanged reports whether the Codex sessions directory or config files have
@@ -165,34 +129,24 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 
 	sessionErr := p.readLatestSession(acct.Hint("sessions_dir", filepath.Join(configDir, "sessions")), &snap)
 	if sessionErr != nil {
-		snap.Raw["session_error"] = sessionErr.Error()
+		snap.SetDiagnostic("session_error", sessionErr.Error())
 	}
 	hasLive, liveErr := p.fetchLiveUsage(ctx, acct, configDir, &snap)
 	if liveErr != nil {
-		snap.Raw["quota_api_error"] = liveErr.Error()
+		snap.SetDiagnostic("quota_api_error", liveErr.Error())
 	}
 	hasCLI, cliErr := p.fetchCLIRateLimits(ctx, acct, configDir, &snap)
 	if cliErr != nil {
-		snap.Raw["cli_rate_limits_error"] = cliErr.Error()
+		snap.SetDiagnostic("cli_rate_limits_error", cliErr.Error())
 	}
 
-	var version struct {
-		LatestVersion string `json:"latest_version"`
-	}
-	shared.ReadJSON(filepath.Join(configDir, "version.json"), &version)
-	shared.SetNonEmpty(snap.Raw, map[string]string{
-		"cli_version":   version.LatestVersion,
-		"account_email": acct.Hint("email", ""),
-		"plan_type":     acct.Hint("plan_type", ""),
-		"account_id":    acct.Hint("account_id", ""),
-	})
+	snap.SetAttribute("plan_type", acct.Hint("plan_type", ""))
 
 	hasRemote, hasLocal := hasLive || hasCLI, sessionErr == nil
 	if !hasRemote && !hasLocal {
 		if box := acct.Hint("box_name", ""); box != "" {
 			snap.Status = core.StatusAuth
 			snap.Message = fmt.Sprintf("Codex auth required — run `codex-box %s` to sign in", box)
-			snap.SetDiagnostic("setup", fmt.Sprintf("Run `codex-box %s` to authenticate inside the box", box))
 		} else if errors.Is(liveErr, errLiveUsageAuth) {
 			snap.Status = core.StatusAuth
 			snap.Message = "Codex auth required — run `codex login`"
@@ -203,8 +157,6 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 		return snap, nil
 	}
 
-	p.applyCursorCompatibilityMetrics(&snap)
-	p.applyCreditForecast(&snap, acct.ID)
 	p.applyRateLimitStatus(&snap)
 	switch {
 	case hasRemote && hasLocal:
@@ -231,29 +183,6 @@ func (p *Provider) applyRateLimitStatus(snap *core.UsageSnapshot) {
 		snap.Status = core.StatusNearLimit
 	default:
 		snap.Status = core.StatusOK
-	}
-}
-
-// applyCursorCompatibilityMetrics repeats the quotas under the metric names
-// the Cursor tiles use.
-func (p *Provider) applyCursorCompatibilityMetrics(snap *core.UsageSnapshot) {
-	primary, hasPrimary := snap.Metrics["rate_limit_primary"]
-	secondary, hasSecondary := snap.Metrics["rate_limit_secondary"]
-	worst := primary
-	if hasSecondary && (!hasPrimary || *secondary.Used > *primary.Used) {
-		worst = secondary
-	}
-	if hasPrimary {
-		snap.Metrics["plan_auto_percent_used"] = primary
-	}
-	if hasSecondary {
-		snap.Metrics["plan_api_percent_used"] = secondary
-	}
-	if worst.Used != nil && *worst.Used > 0 {
-		snap.Metrics["plan_percent_used"] = worst
-	}
-	if balance, ok := parseNumber(snap.Raw["credit_balance"]); ok {
-		snap.Metrics["credit_balance"] = shared.Used(balance, "USD", "current")
 	}
 }
 

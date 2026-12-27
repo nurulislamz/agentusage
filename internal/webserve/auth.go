@@ -48,7 +48,7 @@ func claudeSignInNote(env Envelope) string {
 func apiKeyProviders() map[string]bool {
 	out := make(map[string]bool)
 	for _, p := range providers.AllProviders() {
-		out[p.ID()] = p.Spec().Auth.Type == core.ProviderAuthTypeAPIKey
+		out[p.ID()] = p.Spec().APIKey
 	}
 	return out
 }

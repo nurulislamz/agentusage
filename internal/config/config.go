@@ -252,35 +252,27 @@ func repairCorruptFile(path string, cfg Config) error {
 	return saveLocked(path, cfg)
 }
 
+func clampThreshold(name string, val, fallback float64) float64 {
+	if val <= 0 {
+		core.Tracef("config: %s=%f is invalid, using default %f", name, val, fallback)
+		return fallback
+	}
+	if val > 1 {
+		core.Tracef("config: %s=%f exceeds 1.0, clamping to 1.0", name, val)
+		return 1.0
+	}
+	return val
+}
+
 func normalizeUIConfig(in UIConfig) UIConfig {
 	defaults := DefaultConfig().UI
-
 	if in.RefreshIntervalSeconds <= 0 {
 		core.Tracef("config: refresh_interval_seconds=%d is invalid, using default %d",
 			in.RefreshIntervalSeconds, defaults.RefreshIntervalSeconds)
 		in.RefreshIntervalSeconds = defaults.RefreshIntervalSeconds
 	}
-
-	if in.WarnThreshold <= 0 {
-		core.Tracef("config: warn_threshold=%f is invalid, using default %f",
-			in.WarnThreshold, defaults.WarnThreshold)
-		in.WarnThreshold = defaults.WarnThreshold
-	} else if in.WarnThreshold > 1 {
-		core.Tracef("config: warn_threshold=%f exceeds 1.0, clamping to 1.0",
-			in.WarnThreshold)
-		in.WarnThreshold = 1.0
-	}
-
-	if in.CritThreshold <= 0 {
-		core.Tracef("config: crit_threshold=%f is invalid, using default %f",
-			in.CritThreshold, defaults.CritThreshold)
-		in.CritThreshold = defaults.CritThreshold
-	} else if in.CritThreshold > 1 {
-		core.Tracef("config: crit_threshold=%f exceeds 1.0, clamping to 1.0",
-			in.CritThreshold)
-		in.CritThreshold = 1.0
-	}
-
+	in.WarnThreshold = clampThreshold("warn_threshold", in.WarnThreshold, defaults.WarnThreshold)
+	in.CritThreshold = clampThreshold("crit_threshold", in.CritThreshold, defaults.CritThreshold)
 	return in
 }
 
@@ -288,34 +280,25 @@ func normalizeAccountID(id string) string {
 	return strings.TrimSpace(id)
 }
 
-func normalizeAccounts(in []core.AccountConfig) []core.AccountConfig {
+func dedupeByID[T any](in []T, idOf func(*T) string, prepare func(*T)) []T {
 	if len(in) == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{}, len(in))
-	out := make([]core.AccountConfig, 0, len(in))
-	for _, acct := range in {
-		acct.ID = normalizeAccountID(acct.ID)
-		if acct.ID == "" {
+	out := make([]T, 0, len(in))
+	for _, item := range in {
+		if prepare != nil {
+			prepare(&item)
+		}
+		id := normalizeAccountID(idOf(&item))
+		if id == "" {
 			continue
 		}
-		if len(acct.ProviderPaths) == 0 && len(acct.Paths) > 0 {
-			acct.ProviderPaths = make(map[string]string, len(acct.Paths))
-			for key, value := range acct.Paths {
-				trimmedKey := strings.TrimSpace(key)
-				trimmedValue := strings.TrimSpace(value)
-				if trimmedKey == "" || trimmedValue == "" {
-					continue
-				}
-				acct.ProviderPaths[trimmedKey] = trimmedValue
-			}
-		}
-		acct.Paths = nil
-		if _, ok := seen[acct.ID]; ok {
+		if _, ok := seen[id]; ok {
 			continue
 		}
-		seen[acct.ID] = struct{}{}
-		out = append(out, acct)
+		seen[id] = struct{}{}
+		out = append(out, item)
 	}
 	if len(out) == 0 {
 		return nil
@@ -323,31 +306,25 @@ func normalizeAccounts(in []core.AccountConfig) []core.AccountConfig {
 	return out
 }
 
+func normalizeAccounts(in []core.AccountConfig) []core.AccountConfig {
+	return dedupeByID(in, func(a *core.AccountConfig) string { return a.ID }, func(a *core.AccountConfig) {
+		a.ID = normalizeAccountID(a.ID)
+		if len(a.ProviderPaths) == 0 && len(a.Paths) > 0 {
+			a.ProviderPaths = make(map[string]string, len(a.Paths))
+			for key, value := range a.Paths {
+				if k, v := strings.TrimSpace(key), strings.TrimSpace(value); k != "" && v != "" {
+					a.ProviderPaths[k] = v
+				}
+			}
+		}
+		a.Paths = nil
+	})
+}
+
 func normalizeDashboardProviders(in []DashboardProviderConfig) []DashboardProviderConfig {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]DashboardProviderConfig, 0, len(in))
-	for _, entry := range in {
-		accountID := normalizeAccountID(entry.AccountID)
-		if accountID == "" {
-			continue
-		}
-		if _, ok := seen[accountID]; ok {
-			continue
-		}
-		seen[accountID] = struct{}{}
-		out = append(out, DashboardProviderConfig{
-			AccountID: accountID,
-			Enabled:   entry.Enabled,
-			HideCosts: entry.HideCosts,
-		})
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return dedupeByID(in, func(p *DashboardProviderConfig) string { return p.AccountID }, func(p *DashboardProviderConfig) {
+		p.AccountID = normalizeAccountID(p.AccountID)
+	})
 }
 
 func normalizeDashboardUsageMode(mode string) string {
@@ -448,15 +425,7 @@ func SaveDashboardProviderOrder(order []string) error {
 }
 
 func SaveDashboardProviderOrderTo(path string, order []string) error {
-	clean := make([]string, 0, len(order))
-	seen := make(map[string]bool, len(order))
-	for _, item := range order {
-		item = strings.TrimSpace(item)
-		if item != "" && !seen[item] {
-			seen[item] = true
-			clean = append(clean, item)
-		}
-	}
+	clean := dedupeByID(order, func(s *string) string { return *s }, func(s *string) { *s = strings.TrimSpace(*s) })
 	return modifyConfig(path, func(cfg *Config) {
 		cfg.Dashboard.ProviderOrder = clean
 	})

@@ -62,16 +62,20 @@ func TestWithoutHidden(t *testing.T) {
 }
 
 func TestResolveAccounts(t *testing.T) {
-	t.Setenv("OPENROUTER_API_KEY", "sk-test")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, autoDetect := range []bool{false, true} {
 		cfg := config.DefaultConfig()
 		cfg.AutoDetect = autoDetect
-		cfg.Accounts = []core.AccountConfig{{ID: "mine", Provider: "deepseek"}}
+		cfg.Accounts = []core.AccountConfig{{ID: "mine", Provider: "codex"}}
 		ids := map[string]bool{}
 		for _, acct := range ResolveAccounts(&cfg) {
 			ids[acct.ID] = true
 		}
-		if !ids["mine"] || ids["openrouter"] != autoDetect {
+		if !ids["mine"] || ids["cursor"] != autoDetect {
 			t.Errorf("autoDetect=%v: accounts = %v", autoDetect, ids)
 		}
 	}
@@ -477,7 +481,7 @@ func TestChangeDetectors(t *testing.T) {
 			t.Errorf("%s without files: changed = %v, %v", provider.ID(), changed, err)
 		}
 	}
-	for _, id := range []string{"claude_code", "cursor", "codex", "gemini_cli", "copilot"} {
+	for _, id := range []string{"claude_code", "cursor", "codex"} {
 		if detectors[id] == nil {
 			t.Errorf("%s should detect changes", id)
 		}

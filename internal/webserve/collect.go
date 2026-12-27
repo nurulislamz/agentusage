@@ -173,7 +173,9 @@ func (c *collector) decorate(env Envelope) Envelope {
 	env.RefreshIntervalSeconds = cfg.UI.RefreshIntervalSeconds
 	env.UsageMode = cfg.Dashboard.UsageMode
 	env.Catalog = c.catalog
-	env.Snapshots = stripRaw(env.Snapshots)
+	if env.Snapshots == nil {
+		env.Snapshots = []core.UsageSnapshot{} // "[]" in JSON, not null
+	}
 	env.Views = view.BuildAll(view.Visible(cfg, env.Snapshots), opts)
 	env.ProviderCount = len(env.Views)
 	env.OkCount, env.WarnCount, env.ErrCount = 0, 0, 0
@@ -270,7 +272,6 @@ func fetchAll(ctx context.Context, accounts []core.AccountConfig, byID map[strin
 			if err != nil {
 				snap = errSnap(acct, err.Error())
 			}
-			daemon.CopyRawToAttributes(&snap)
 			results <- snap
 		})
 	}
@@ -310,17 +311,6 @@ func snapshotList(m map[string]core.UsageSnapshot) []core.UsageSnapshot {
 	return out
 }
 
-// stripRaw returns copies of the snapshots without their Raw maps, where
-// provider probes sometimes keep credential hints.
-func stripRaw(snaps []core.UsageSnapshot) []core.UsageSnapshot {
-	out := make([]core.UsageSnapshot, len(snaps))
-	for i, snap := range snaps {
-		out[i] = snap.DeepClone()
-		out[i].Raw = nil
-	}
-	return out
-}
-
 // demoWindow is one made-up quota window.
 type demoWindow struct {
 	key     string
@@ -340,32 +330,18 @@ func demoSnapshots(now time.Time) []core.UsageSnapshot {
 		demoAccount(now, "claude_code", "claude-code", "Max 5",
 			demoWindow{"usage_five_hour", 38, "rolling-5h", 2*time.Hour + 15*time.Minute},
 			demoWindow{"usage_seven_day", 54, "rolling-7d", 4*day + time.Hour}),
-		demoAccount(now, "copilot", "copilot", "Individual",
-			demoWindow{"premium_interactions_quota", 62, "month", 6 * day}),
-		demoAccount(now, "gemini_cli", "gemini-cli", "Standard",
-			demoWindow{"quota_pro", 85, "1d", 9 * time.Hour},
-			demoWindow{"quota_flash", 20, "1d", 9 * time.Hour}),
-		demoAccount(now, "opencode", "opencode-pro", "Pro",
-			demoWindow{"rolling_usage", 15, "rolling-5h", 2*time.Hour + 30*time.Minute},
-			demoWindow{"weekly_usage", 28, "7d", 3*day + 12*time.Hour},
-			demoWindow{"monthly_usage_pct", 40, "month", 18*day + 6*time.Hour}),
-		demoAccount(now, "command_code", "command-code", "GOAT",
-			demoWindow{"five_hour_usage", 0, "5h", 4 * time.Hour},
-			demoWindow{"weekly_usage", 20, "7d", 3 * day},
-			demoWindow{"monthly_subscription", 51.2, "month", 15 * day}),
 		demoAccount(now, "codex", "codex-cli", "Plus",
 			demoWindow{"rate_limit_primary", 97, "5h", 48 * time.Minute},
 			demoWindow{"rate_limit_secondary", 31, "7d", 5*day + 2*time.Hour}),
+		demoAccount(now, "antigravity", "antigravity", "Pro",
+			demoWindow{"quota_gemini_5h", 22, "5h", 3 * time.Hour},
+			demoWindow{"quota_gemini_weekly", 40, "7d", 4 * day}),
 	}
-
-	openrouter := demoAccount(now, "openrouter", "openrouter", "")
-	used, limit, left := 15.80, 50.0, 34.20
-	openrouter.Metrics["credit_balance"] = core.Metric{Used: &used, Limit: &limit, Remaining: &left, Unit: "USD", Window: "current"}
 
 	expired := demoAccount(now, "codex", "codex-work", "Team")
 	expired.Status = core.StatusAuth
 	expired.Message = "Sign-in expired. Run codex login."
-	return append(snaps, openrouter, expired)
+	return append(snaps, expired)
 }
 
 func demoAccount(now time.Time, provider, account, plan string, windows ...demoWindow) core.UsageSnapshot {

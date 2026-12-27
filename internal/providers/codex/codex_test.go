@@ -22,21 +22,9 @@ func TestProviderID(t *testing.T) {
 	}
 }
 
-func TestDescribe(t *testing.T) {
-	p := New()
-	info := p.Describe()
-	if info.Name != "Codex" {
-		t.Errorf("expected name 'Codex', got %q", info.Name)
-	}
-	if len(info.Capabilities) == 0 {
-		t.Error("expected at least one capability")
-	}
-}
-
-func TestDashboardWidget_CreditsFirst(t *testing.T) {
-	widget := New().DashboardWidget()
-	if len(widget.GaugePriority) == 0 || widget.GaugePriority[0] != "codex_credit_percent_used" {
-		t.Fatalf("expected credit percentage to be the primary gauge, got %#v", widget.GaugePriority)
+func TestCreditsAreTheFirstGauge(t *testing.T) {
+	if got := New().Spec().Dashboard[0][0]; got != "codex_credit_percent_used" {
+		t.Fatalf("first gauge = %q", got)
 	}
 }
 
@@ -109,16 +97,6 @@ func TestFetchWithSessionData(t *testing.T) {
 		t.Error("expected rate_limit_secondary metric")
 	}
 
-	if got := metricUsed(t, snap, "plan_auto_percent_used"); got != 20.0 {
-		t.Errorf("expected plan_auto_percent_used=20.0, got %.1f", got)
-	}
-	if got := metricUsed(t, snap, "plan_api_percent_used"); got != 80.0 {
-		t.Errorf("expected plan_api_percent_used=80.0, got %.1f", got)
-	}
-	if got := metricUsed(t, snap, "plan_percent_used"); got != 80.0 {
-		t.Errorf("expected plan_percent_used=80.0, got %.1f", got)
-	}
-
 	if reset, ok := snap.Resets["rate_limit_primary"]; ok {
 		if reset.Unix() != 1770700100 {
 			t.Errorf("expected primary reset at 1770700100, got %d", reset.Unix())
@@ -127,21 +105,8 @@ func TestFetchWithSessionData(t *testing.T) {
 		t.Error("expected rate_limit_primary reset time")
 	}
 
-	if snap.Raw["credits"] != "available" {
-		t.Errorf("expected credits 'available', got %q", snap.Raw["credits"])
-	}
-	if snap.Raw["credit_balance"] != "$50.00" {
-		t.Errorf("expected credit_balance '$50.00', got %q", snap.Raw["credit_balance"])
-	}
-
-	if snap.Raw["plan_type"] != "team" {
-		t.Errorf("expected plan_type 'team', got %q", snap.Raw["plan_type"])
-	}
-	if snap.Raw["account_email"] != "test@example.com" {
-		t.Errorf("expected email 'test@example.com', got %q", snap.Raw["account_email"])
-	}
-	if snap.Raw["cli_version"] != "0.98.0" {
-		t.Errorf("expected cli_version '0.98.0', got %q", snap.Raw["cli_version"])
+	if snap.Attributes["plan_type"] != "team" {
+		t.Errorf("expected plan_type 'team', got %q", snap.Attributes["plan_type"])
 	}
 }
 
@@ -371,18 +336,6 @@ func TestFetchUsesLiveUsageEndpoint(t *testing.T) {
 	if got := metricUsed(t, snap, "rate_limit_codex_other_primary"); got != 55 {
 		t.Fatalf("rate_limit_codex_other_primary used = %.1f, want 55", got)
 	}
-	if snap.Raw["account_email"] != "live@example.com" {
-		t.Fatalf("account_email = %q, want live@example.com", snap.Raw["account_email"])
-	}
-	if snap.Raw["quota_api"] != "live" {
-		t.Fatalf("quota_api = %q, want live", snap.Raw["quota_api"])
-	}
-	if snap.Raw["rate_limit_source"] != "live" {
-		t.Fatalf("rate_limit_source = %q, want live", snap.Raw["rate_limit_source"])
-	}
-	if snap.Raw["credit_balance"] != "$9.99" {
-		t.Fatalf("credit_balance = %q, want $9.99", snap.Raw["credit_balance"])
-	}
 }
 
 func TestFetchParsesNestedLiveRateLimitStatus(t *testing.T) {
@@ -468,14 +421,8 @@ func TestFetchParsesNestedLiveRateLimitStatus(t *testing.T) {
 	if got := metricUsed(t, snap, "rate_limit_codex_other_primary"); got != 61 {
 		t.Fatalf("rate_limit_codex_other_primary used = %.1f, want 61", got)
 	}
-	if snap.Raw["plan_type"] != "team" {
-		t.Fatalf("plan_type = %q, want team", snap.Raw["plan_type"])
-	}
-	if snap.Raw["credit_balance"] != "$7.50" {
-		t.Fatalf("credit_balance = %q, want $7.50", snap.Raw["credit_balance"])
-	}
-	if snap.Raw["rate_limit_source"] != "live" {
-		t.Fatalf("rate_limit_source = %q, want live", snap.Raw["rate_limit_source"])
+	if snap.Attributes["plan_type"] != "team" {
+		t.Fatalf("plan_type = %q, want team", snap.Attributes["plan_type"])
 	}
 }
 
@@ -538,12 +485,6 @@ func TestFetchClearsSessionRateLimitsWhenLiveHasNoWindows(t *testing.T) {
 	if _, ok := snap.Metrics["rate_limit_secondary"]; ok {
 		t.Fatalf("rate_limit_secondary should be cleared when live payload has no windows")
 	}
-	if snap.Raw["rate_limit_source"] != "live_unavailable" {
-		t.Fatalf("rate_limit_source = %q, want live_unavailable", snap.Raw["rate_limit_source"])
-	}
-	if snap.Raw["rate_limit_warning"] == "" {
-		t.Fatalf("expected rate_limit_warning to be populated")
-	}
 }
 
 func TestFetchFallsBackToSessionWhenLiveUsageFails(t *testing.T) {
@@ -598,11 +539,8 @@ func TestFetchFallsBackToSessionWhenLiveUsageFails(t *testing.T) {
 	if got := metricUsed(t, snap, "rate_limit_primary"); got != 20 {
 		t.Fatalf("rate_limit_primary used = %.1f, want 20", got)
 	}
-	if !strings.Contains(snap.Raw["quota_api_error"], "HTTP 500") {
-		t.Fatalf("quota_api_error = %q, want HTTP 500", snap.Raw["quota_api_error"])
-	}
-	if snap.Raw["rate_limit_source"] != "session" {
-		t.Fatalf("rate_limit_source = %q, want session", snap.Raw["rate_limit_source"])
+	if !strings.Contains(snap.Diagnostics["quota_api_error"], "HTTP 500") {
+		t.Fatalf("quota_api_error = %q, want HTTP 500", snap.Diagnostics["quota_api_error"])
 	}
 }
 
@@ -646,7 +584,7 @@ func TestFindLatestSessionFile(t *testing.T) {
 	newerFile := filepath.Join(newerDir, "rollout-newer.jsonl")
 	os.WriteFile(newerFile, []byte("{}"), 0644)
 
-	found, _, err := findLatestSessionFile(tmpDir)
+	found, err := findLatestSessionFile(tmpDir)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

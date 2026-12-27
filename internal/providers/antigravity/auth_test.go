@@ -399,7 +399,7 @@ func TestEnsureAccessToken_Flows(t *testing.T) {
 	tokenPath := filepath.Join(configDir, oauthTokenFile)
 
 	// 1. Missing token file path
-	if _, _, _, err := ensureAccessToken(context.Background(), core.AccountConfig{ID: "invalid"}, nil); err == nil {
+	if _, err := ensureAccessToken(context.Background(), core.AccountConfig{ID: "invalid"}, nil, false); err == nil {
 		t.Error("expected error when tokenFilePath returns empty string")
 	}
 
@@ -409,20 +409,17 @@ func TestEnsureAccessToken_Flows(t *testing.T) {
 		ID:            "antigravity",
 		ProviderPaths: map[string]string{"config_dir": configDir},
 	}
-	tok, path, refreshed, err := ensureAccessToken(context.Background(), acct, nil)
+	tok, err := ensureAccessToken(context.Background(), acct, nil, false)
 	if err != nil {
 		t.Fatalf("ensureAccessToken() error = %v", err)
 	}
-	if tok != "disk-token" || refreshed {
-		t.Errorf("ensureAccessToken() = (%q, %v), want (disk-token, false)", tok, refreshed)
-	}
-	if path != tokenPath {
-		t.Errorf("path = %q, want %q", path, tokenPath)
+	if tok != "disk-token" {
+		t.Errorf("ensureAccessToken() = %q, want disk-token", tok)
 	}
 
 	// 3. Missing token file returns AuthError (no subprocess)
 	_ = os.Remove(tokenPath)
-	_, _, _, err = ensureAccessToken(context.Background(), acct, nil)
+	_, err = ensureAccessToken(context.Background(), acct, nil, false)
 	if err == nil {
 		t.Fatal("expected error on missing token file")
 	}
@@ -433,7 +430,7 @@ func TestEnsureAccessToken_Flows(t *testing.T) {
 
 	// 4. Expired token without refresh token returns AuthError (no subprocess)
 	writeTestToken(t, tokenPath, "expired-token", "2020-01-01T00:00:00Z", "")
-	_, _, _, err = ensureAccessToken(context.Background(), acct, nil)
+	_, err = ensureAccessToken(context.Background(), acct, nil, false)
 	if err == nil {
 		t.Fatal("expected error on expired token without refresh token")
 	}
@@ -475,7 +472,7 @@ func TestEnsureAccessToken_Flows(t *testing.T) {
 			return rec.Result(), nil
 		}),
 	}
-	tok, _, _, err = ensureAccessToken(context.Background(), acct, fallbackMock)
+	tok, err = ensureAccessToken(context.Background(), acct, fallbackMock, false)
 	if err != nil {
 		t.Fatalf("expected fallback refresh to succeed, got %v", err)
 	}
@@ -499,12 +496,12 @@ func TestEnsureAccessToken_Flows(t *testing.T) {
 			return rec.Result(), nil
 		}),
 	}
-	tok, _, refreshed, err = ensureAccessToken(context.Background(), acct, refreshMockClient)
+	tok, err = ensureAccessToken(context.Background(), acct, refreshMockClient, false)
 	if err != nil {
 		t.Fatalf("ensureAccessToken() with oauth refresh error = %v", err)
 	}
-	if tok != "refreshed-via-oauth" || !refreshed {
-		t.Errorf("ensureAccessToken() oauth = (%q, %v), want (refreshed-via-oauth, true)", tok, refreshed)
+	if tok != "refreshed-via-oauth" {
+		t.Errorf("ensureAccessToken() oauth = %q, want refreshed-via-oauth", tok)
 	}
 
 	// Verify existing refresh token was preserved when refresh response omitted it
@@ -528,12 +525,12 @@ func TestEnsureAccessToken_Flows(t *testing.T) {
 			return rec.Result(), nil
 		}),
 	}
-	tok, _, refreshed, err = ensureAccessToken(context.Background(), acct, forceMockClient, true)
+	tok, err = ensureAccessToken(context.Background(), acct, forceMockClient, true)
 	if err != nil {
 		t.Fatalf("forced ensureAccessToken error: %v", err)
 	}
-	if tok != "forced-renewed-token" || !refreshed {
-		t.Errorf("forced token = (%q, %v), want (forced-renewed-token, true)", tok, refreshed)
+	if tok != "forced-renewed-token" {
+		t.Errorf("forced token = %q, want forced-renewed-token", tok)
 	}
 }
 
@@ -567,7 +564,7 @@ func TestEnsureAccessToken_LockAndExternalUpdate(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			tok, _, _, err := ensureAccessToken(context.Background(), acct, client)
+			tok, err := ensureAccessToken(context.Background(), acct, client, false)
 			if err != nil {
 				t.Errorf("concurrent ensureAccessToken error: %v", err)
 				return

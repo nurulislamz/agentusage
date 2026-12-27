@@ -5,19 +5,16 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/nurulislamz/agentusage/internal/appupdate"
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
 	"github.com/nurulislamz/agentusage/internal/theme"
 	"github.com/nurulislamz/agentusage/internal/tui"
-	"github.com/nurulislamz/agentusage/internal/version"
 )
 
 func runDashboard(cfg config.Config) {
@@ -47,22 +44,6 @@ func runDashboard(cfg config.Config) {
 	program = tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithFPS(30))
 	dispatcher.bind(program)
 
-	go func() {
-		RunStartupUpdateCheck(
-			ctx,
-			strings.TrimSpace(version.Version),
-			1200*time.Millisecond,
-			verbose,
-			appupdate.Check,
-			func(msg tui.AppUpdateMsg) {
-				if program == nil {
-					return
-				}
-				program.Send(msg)
-			},
-		)
-	}()
-
 	daemon.StartBroadcaster(
 		ctx,
 		viewRuntime,
@@ -85,41 +66,6 @@ func runDashboard(cfg config.Config) {
 		log.SetOutput(os.Stderr)
 		log.Fatalf("TUI error: %v", err)
 	}
-}
-
-type appUpdateCheckFunc func(context.Context, appupdate.CheckOptions) (appupdate.Result, error)
-
-func RunStartupUpdateCheck(
-	ctx context.Context,
-	currentVersion string,
-	timeout time.Duration,
-	debug bool,
-	checkFn appUpdateCheckFunc,
-	sendFn func(tui.AppUpdateMsg),
-) {
-	if checkFn == nil || sendFn == nil {
-		return
-	}
-
-	result, err := checkFn(ctx, appupdate.CheckOptions{
-		CurrentVersion: strings.TrimSpace(currentVersion),
-		Timeout:        timeout,
-	})
-	if err != nil {
-		if debug {
-			log.Printf("app update check failed: %v", err)
-		}
-		return
-	}
-	if !result.UpdateAvailable {
-		return
-	}
-
-	sendFn(tui.AppUpdateMsg{
-		CurrentVersion: result.CurrentVersion,
-		LatestVersion:  result.LatestVersion,
-		UpgradeHint:    result.UpgradeHint,
-	})
 }
 
 type SnapshotDispatcher struct {

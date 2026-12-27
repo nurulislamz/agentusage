@@ -64,9 +64,6 @@ func TestClient_FetchLivePlanUsage_NestedPlanUsage(t *testing.T) {
 	if live.PlanName != "Pro" {
 		t.Fatalf("PlanName = %q, want Pro", live.PlanName)
 	}
-	if live.Ondemand != "disabled" {
-		t.Fatalf("Ondemand = %q, want disabled", live.Ondemand)
-	}
 	wantReset := time.Date(2026, 9, 27, 0, 0, 0, 0, time.UTC)
 	if !live.ResetAt.Equal(wantReset) {
 		t.Fatalf("ResetAt = %v, want %v", live.ResetAt, wantReset)

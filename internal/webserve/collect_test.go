@@ -105,12 +105,6 @@ func TestCollectorDemoDecorates(t *testing.T) {
 	}
 }
 
-func TestStripRawEmpty(t *testing.T) {
-	if got := stripRaw(nil); got == nil || len(got) != 0 {
-		t.Errorf("nil input should become empty slice, got %#v", got)
-	}
-}
-
 func TestProviderCatalogIncludesKnownIDs(t *testing.T) {
 	cat := newCollector(Options{Demo: true}).catalog
 	seen := map[string]bool{}
@@ -217,12 +211,8 @@ type ctxIgnoringProvider struct {
 	wait time.Duration
 }
 
-func (p ctxIgnoringProvider) ID() string                  { return p.id }
-func (p ctxIgnoringProvider) Describe() core.ProviderInfo { return core.ProviderInfo{Name: p.id} }
-func (p ctxIgnoringProvider) Spec() core.ProviderSpec     { return core.ProviderSpec{} }
-func (p ctxIgnoringProvider) DashboardWidget() core.DashboardWidget {
-	return core.DashboardWidget{}
-}
+func (p ctxIgnoringProvider) ID() string              { return p.id }
+func (p ctxIgnoringProvider) Spec() core.ProviderSpec { return core.ProviderSpec{ID: p.id, Name: p.id} }
 
 func (p ctxIgnoringProvider) Fetch(_ context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
 	time.Sleep(p.wait)
@@ -233,12 +223,8 @@ func (p ctxIgnoringProvider) Fetch(_ context.Context, acct core.AccountConfig) (
 
 type fastProvider struct{ id string }
 
-func (p fastProvider) ID() string                  { return p.id }
-func (p fastProvider) Describe() core.ProviderInfo { return core.ProviderInfo{Name: p.id} }
-func (p fastProvider) Spec() core.ProviderSpec     { return core.ProviderSpec{} }
-func (p fastProvider) DashboardWidget() core.DashboardWidget {
-	return core.DashboardWidget{}
-}
+func (p fastProvider) ID() string              { return p.id }
+func (p fastProvider) Spec() core.ProviderSpec { return core.ProviderSpec{ID: p.id, Name: p.id} }
 
 func (p fastProvider) Fetch(_ context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
 	snap := core.NewUsageSnapshot(acct.Provider, acct.ID)

@@ -116,9 +116,7 @@ func geminiBuckets(resp availableModelsResponse, now time.Time) map[string]share
 type quotaPayload struct {
 	Model      quotaModel              `json:"model"`
 	Quota      map[string]shared.Quota `json:"quota"`
-	Product    string                  `json:"product"`
 	PlanTier   string                  `json:"plan_tier"`
-	Email      string                  `json:"email"`
 	ReceivedAt time.Time               `json:"received_at"`
 }
 

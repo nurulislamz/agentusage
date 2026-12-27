@@ -371,12 +371,11 @@ func doTokenRefreshRequest(ctx context.Context, refreshToken string, client *htt
 }
 
 // ensureAccessToken returns a usable access token, refreshing directly over HTTP when expired.
-// If forceRefresh is true, a token renewal is forced even if the local expiry is in the future.
-func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *http.Client, forceRefresh ...bool) (accessToken string, path string, refreshed bool, err error) {
-	force := len(forceRefresh) > 0 && forceRefresh[0]
-	path = tokenFilePath(acct)
+// If force is true, a token renewal is forced even if the local expiry is in the future.
+func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *http.Client, force bool) (string, error) {
+	path := tokenFilePath(acct)
 	if path == "" {
-		return "", "", false, &AuthError{
+		return "", &AuthError{
 			Reason:  "no_path",
 			Message: "oauth token path unavailable (set config_dir)",
 		}
@@ -385,12 +384,12 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 	payload, err := loadOAuthToken(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", path, false, &AuthError{
+			return "", &AuthError{
 				Reason:  "missing_file",
 				Message: fmt.Sprintf("oauth token file missing: %s", path),
 			}
 		}
-		return "", path, false, &AuthError{
+		return "", &AuthError{
 			Reason:  "invalid_json",
 			Message: fmt.Sprintf("parse oauth token file: %v", err),
 		}
@@ -398,7 +397,7 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 
 	now := time.Now().UTC()
 	if !force && !tokenExpired(payload.Token, now) {
-		return payload.Token.AccessToken, path, false, nil
+		return payload.Token.AccessToken, nil
 	}
 
 	// Token expired or forced: coordinate per canonical path
@@ -408,17 +407,17 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 	reloaded, err := loadOAuthToken(path)
 	if err == nil {
 		if !force && !tokenExpired(reloaded.Token, time.Now().UTC()) {
-			return reloaded.Token.AccessToken, path, false, nil
+			return reloaded.Token.AccessToken, nil
 		}
 		if force && reloaded.Token.AccessToken != payload.Token.AccessToken && !tokenExpired(reloaded.Token, time.Now().UTC()) {
-			return reloaded.Token.AccessToken, path, true, nil
+			return reloaded.Token.AccessToken, nil
 		}
 		payload = reloaded
 	}
 
 	refreshTok := strings.TrimSpace(payload.Token.RefreshToken)
 	if refreshTok == "" {
-		return "", path, false, &AuthError{
+		return "", &AuthError{
 			Reason:  "no_refresh_token",
 			Message: "token expired and no refresh token available; please sign in",
 		}
@@ -426,7 +425,7 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 
 	newTok, refreshErr := refreshAccessToken(ctx, refreshTok, client)
 	if refreshErr != nil {
-		return "", path, false, refreshErr
+		return "", refreshErr
 	}
 
 	if newTok.RefreshToken == "" {
@@ -437,13 +436,13 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 	// Detect if an external process updated the file with a valid token while we refreshed
 	if curPayload, curErr := loadOAuthToken(path); curErr == nil {
 		if curPayload.Token.AccessToken != reloaded.Token.AccessToken && !tokenExpired(curPayload.Token, time.Now().UTC()) {
-			return curPayload.Token.AccessToken, path, true, nil
+			return curPayload.Token.AccessToken, nil
 		}
 	}
 
 	if writeErr := writeOAuthToken(path, payload); writeErr != nil {
-		return "", path, false, fmt.Errorf("persist refreshed token: %w", writeErr)
+		return "", fmt.Errorf("persist refreshed token: %w", writeErr)
 	}
 
-	return newTok.AccessToken, path, true, nil
+	return newTok.AccessToken, nil
 }

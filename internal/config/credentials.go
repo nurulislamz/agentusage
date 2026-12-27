@@ -12,54 +12,19 @@ import (
 )
 
 type Credentials struct {
-	Keys     map[string]string         `json:"keys"`               // account ID → API key
-	Sessions map[string]BrowserSession `json:"sessions,omitempty"` // account ID → browser-session credential
-	OAuth    map[string]OAuthToken     `json:"oauth,omitempty"`    // account ID → agentusage's own OAuth sign-in
+	Keys  map[string]string     `json:"keys"`            // account ID → API key
+	OAuth map[string]OAuthToken `json:"oauth,omitempty"` // account ID → agentusage's own OAuth sign-in
 }
 
 // OAuthToken stores an OAuth sign-in that agentusage obtained itself (e.g.
-// `agentusage login claude`), as opposed to a token borrowed from another
-// tool's credentials file. agentusage owns the refresh token, so it can renew
-// the access token without disturbing the other tool's session.
+// `agentusage login claude`).
 type OAuthToken struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token,omitempty"`
-	// ExpiresAt is the access token's expiry as an RFC3339 string; empty when
-	// the provider didn't report one.
-	ExpiresAt string `json:"expires_at,omitempty"`
-	Scope     string `json:"scope,omitempty"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+	Scope        string `json:"scope,omitempty"`
 }
 
-// BrowserSession stores a single account's browser-session credential. Used
-// by providers whose dashboard data is gated by session cookies.
-// The cookie value lives only in this
-// file (not in settings.json), and the file is written with 0o600 perms;
-// that's the same filesystem-permission posture as the existing API-key store.
-type BrowserSession struct {
-	// Domain and CookieName are mirrors of the AccountConfig.BrowserCookie
-	// reference, persisted here so the credential is self-contained
-	// (re-extraction works even if settings.json is regenerated).
-	Domain     string `json:"domain"`
-	CookieName string `json:"cookie_name"`
-
-	// Value is the cookie value. Treated as a high-sensitivity credential.
-	Value string `json:"value"`
-
-	// SourceBrowser is the canonical browser name the cookie was last
-	// extracted from ("chrome", "firefox", etc.). Used as a hint to the
-	// extractor so it tries that browser first on the next refresh and
-	// avoids triggering keychain prompts on others.
-	SourceBrowser string `json:"source_browser,omitempty"`
-
-	// CapturedAt is when agentusage last successfully extracted this cookie
-	// from the browser. ExpiresAt is the cookie's own Set-Cookie expiry —
-	// zero for session-only cookies. Both are RFC3339 strings on the wire
-	// for human readability.
-	CapturedAt string `json:"captured_at,omitempty"`
-	ExpiresAt  string `json:"expires_at,omitempty"`
-}
-
-// credMu guards read-modify-write cycles on the credentials file.
 var credMu sync.Mutex
 
 func CredentialsPath() string {
@@ -71,7 +36,7 @@ func LoadCredentials() (Credentials, error) {
 }
 
 func LoadCredentialsFrom(path string) (Credentials, error) {
-	creds := Credentials{Keys: make(map[string]string), OAuth: make(map[string]OAuthToken)}
+	creds := Credentials{Keys: map[string]string{}, OAuth: map[string]OAuthToken{}}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -80,61 +45,47 @@ func LoadCredentialsFrom(path string) (Credentials, error) {
 		}
 		return creds, fmt.Errorf("reading credentials: %w", err)
 	}
-
 	if err := json.Unmarshal(data, &creds); err != nil {
-		return Credentials{Keys: make(map[string]string)}, fmt.Errorf("parsing credentials %s: %w", path, err)
+		return Credentials{Keys: map[string]string{}, OAuth: map[string]OAuthToken{}}, fmt.Errorf("parsing credentials %s: %w", path, err)
 	}
-
-	if creds.Keys == nil {
-		creds.Keys = make(map[string]string)
-	}
-	if creds.Sessions == nil {
-		creds.Sessions = make(map[string]BrowserSession)
-	}
-	if creds.OAuth == nil {
-		creds.OAuth = make(map[string]OAuthToken)
-	}
-	if len(creds.Keys) > 0 {
-		normalized := make(map[string]string, len(creds.Keys))
-		for accountID, key := range creds.Keys {
-			id := normalizeAccountID(accountID)
-			if id == "" {
-				continue
-			}
-			if _, exists := normalized[id]; !exists || accountID == id {
-				normalized[id] = key
-			}
-		}
-		creds.Keys = normalized
-	}
-	if len(creds.Sessions) > 0 {
-		normalized := make(map[string]BrowserSession, len(creds.Sessions))
-		for accountID, session := range creds.Sessions {
-			id := normalizeAccountID(accountID)
-			if id == "" {
-				continue
-			}
-			if _, exists := normalized[id]; !exists || accountID == id {
-				normalized[id] = session
-			}
-		}
-		creds.Sessions = normalized
-	}
-	if len(creds.OAuth) > 0 {
-		normalized := make(map[string]OAuthToken, len(creds.OAuth))
-		for accountID, token := range creds.OAuth {
-			id := normalizeAccountID(accountID)
-			if id == "" {
-				continue
-			}
-			if _, exists := normalized[id]; !exists || accountID == id {
-				normalized[id] = token
-			}
-		}
-		creds.OAuth = normalized
-	}
-
+	creds.Keys = normalizeMap(creds.Keys)
+	creds.OAuth = normalizeMap(creds.OAuth)
 	return creds, nil
+}
+
+func normalizeMap[V any](in map[string]V) map[string]V {
+	out := make(map[string]V, len(in))
+	for accountID, val := range in {
+		id := normalizeAccountID(accountID)
+		if id == "" {
+			continue
+		}
+		if _, exists := out[id]; !exists || accountID == id {
+			out[id] = val
+		}
+	}
+	return out
+}
+
+func modifyCredentials(path, accountID string, recoverOnErr bool, mutate func(id string, creds *Credentials) error) error {
+	id := normalizeAccountID(accountID)
+	if id == "" {
+		return fmt.Errorf("account ID is empty")
+	}
+	credMu.Lock()
+	defer credMu.Unlock()
+
+	creds, err := LoadCredentialsFrom(path)
+	if err != nil {
+		if !recoverOnErr {
+			return err
+		}
+		creds = Credentials{Keys: map[string]string{}, OAuth: map[string]OAuthToken{}}
+	}
+	if err := mutate(id, &creds); err != nil {
+		return err
+	}
+	return writeCredentials(path, creds)
 }
 
 func SaveCredential(accountID, apiKey string) error {
@@ -142,27 +93,14 @@ func SaveCredential(accountID, apiKey string) error {
 }
 
 func SaveCredentialTo(path, accountID, apiKey string) error {
-	accountID = normalizeAccountID(accountID)
-	if accountID == "" {
-		return fmt.Errorf("account ID is empty")
-	}
-
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
 		return fmt.Errorf("api key is empty")
 	}
-
-	credMu.Lock()
-	defer credMu.Unlock()
-
-	creds, err := LoadCredentialsFrom(path)
-	if err != nil {
-		creds = Credentials{Keys: make(map[string]string)}
-	}
-
-	creds.Keys[accountID] = apiKey
-
-	return writeCredentials(path, creds)
+	return modifyCredentials(path, accountID, true, func(id string, creds *Credentials) error {
+		creds.Keys[id] = apiKey
+		return nil
+	})
 }
 
 func DeleteCredential(accountID string) error {
@@ -170,111 +108,32 @@ func DeleteCredential(accountID string) error {
 }
 
 func DeleteCredentialFrom(path, accountID string) error {
-	accountID = normalizeAccountID(accountID)
-	if accountID == "" {
-		return fmt.Errorf("account ID is empty")
-	}
-
-	credMu.Lock()
-	defer credMu.Unlock()
-
-	creds, err := LoadCredentialsFrom(path)
-	if err != nil {
-		return err
-	}
-
-	delete(creds.Keys, accountID)
-
-	return writeCredentials(path, creds)
-}
-
-func SaveSessionTo(path, accountID string, session BrowserSession) error {
-	accountID = normalizeAccountID(accountID)
-	if accountID == "" {
-		return fmt.Errorf("account ID is empty")
-	}
-	if strings.TrimSpace(session.Value) == "" {
-		return fmt.Errorf("session value is empty")
-	}
-	if strings.TrimSpace(session.Domain) == "" || strings.TrimSpace(session.CookieName) == "" {
-		return fmt.Errorf("session domain and cookie_name are required")
-	}
-
-	credMu.Lock()
-	defer credMu.Unlock()
-
-	creds, err := LoadCredentialsFrom(path)
-	if err != nil {
-		creds = Credentials{Keys: make(map[string]string), Sessions: make(map[string]BrowserSession)}
-	}
-	if creds.Sessions == nil {
-		creds.Sessions = make(map[string]BrowserSession)
-	}
-	creds.Sessions[accountID] = session
-	return writeCredentials(path, creds)
-}
-
-// LoadSession returns the stored browser-session credential for an account
-// along with a found flag. Use this rather than poking creds.Sessions
-// directly so the normalization / lookup stays in one place.
-func LoadSession(accountID string) (BrowserSession, bool, error) {
-	return LoadSessionFrom(CredentialsPath(), accountID)
-}
-
-func LoadSessionFrom(path, accountID string) (BrowserSession, bool, error) {
-	accountID = normalizeAccountID(accountID)
-	if accountID == "" {
-		return BrowserSession{}, false, fmt.Errorf("account ID is empty")
-	}
-	creds, err := LoadCredentialsFrom(path)
-	if err != nil {
-		return BrowserSession{}, false, err
-	}
-	s, ok := creds.Sessions[accountID]
-	return s, ok, nil
+	return modifyCredentials(path, accountID, false, func(id string, creds *Credentials) error {
+		delete(creds.Keys, id)
+		return nil
+	})
 }
 
 func SaveOAuthTokenTo(path, accountID string, token OAuthToken) error {
-	accountID = normalizeAccountID(accountID)
-	if accountID == "" {
-		return fmt.Errorf("account ID is empty")
-	}
 	if strings.TrimSpace(token.AccessToken) == "" {
 		return fmt.Errorf("access token is empty")
 	}
-
-	credMu.Lock()
-	defer credMu.Unlock()
-
-	creds, err := LoadCredentialsFrom(path)
-	if err != nil {
-		return err
-	}
-	creds.OAuth[accountID] = token
-	return writeCredentials(path, creds)
+	return modifyCredentials(path, accountID, false, func(id string, creds *Credentials) error {
+		creds.OAuth[id] = token
+		return nil
+	})
 }
 
-// DeleteOAuthToken removes an account's OAuth sign-in. Safe to call when no
-// entry exists.
+// DeleteOAuthToken removes an account's OAuth sign-in. Safe when absent.
 func DeleteOAuthToken(accountID string) error {
 	return DeleteOAuthTokenFrom(CredentialsPath(), accountID)
 }
 
 func DeleteOAuthTokenFrom(path, accountID string) error {
-	accountID = normalizeAccountID(accountID)
-	if accountID == "" {
-		return fmt.Errorf("account ID is empty")
-	}
-
-	credMu.Lock()
-	defer credMu.Unlock()
-
-	creds, err := LoadCredentialsFrom(path)
-	if err != nil {
-		return err
-	}
-	delete(creds.OAuth, accountID)
-	return writeCredentials(path, creds)
+	return modifyCredentials(path, accountID, false, func(id string, creds *Credentials) error {
+		delete(creds.OAuth, id)
+		return nil
+	})
 }
 
 func LoadOAuthTokenFrom(path, accountID string) (OAuthToken, bool, error) {
@@ -291,18 +150,14 @@ func LoadOAuthTokenFrom(path, accountID string) (OAuthToken, bool, error) {
 }
 
 func writeCredentials(path string, creds Credentials) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("creating credentials dir: %w", err)
 	}
-
 	data, err := json.MarshalIndent(creds, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling credentials: %w", err)
 	}
-	data = append(data, '\n')
-
-	if err := core.WriteFileAtomic(path, data); err != nil {
+	if err := core.WriteFileAtomic(path, append(data, '\n')); err != nil {
 		return fmt.Errorf("writing credentials: %w", err)
 	}
 	return nil

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +18,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/nurulislamz/agentusage/cmd"
-	"github.com/nurulislamz/agentusage/internal/appupdate"
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
@@ -166,109 +164,6 @@ func TestRootCommands_HelpOutputGroupsAndCompatibility(t *testing.T) {
 		if !strings.Contains(helpOutput, admin) {
 			t.Errorf("visible admin command %q not found in help output", admin)
 		}
-	}
-}
-
-func TestRunStartupUpdateCheckSendsMessageOnUpdate(t *testing.T) {
-	var gotMsg *tui.AppUpdateMsg
-	checkCalled := false
-
-	cmd.RunStartupUpdateCheck(
-		context.Background(),
-		" v1.2.0 ",
-		1200*time.Millisecond,
-		false,
-		func(_ context.Context, opts appupdate.CheckOptions) (appupdate.Result, error) {
-			checkCalled = true
-			if opts.CurrentVersion != "v1.2.0" {
-				t.Fatalf("opts.CurrentVersion = %q, want v1.2.0", opts.CurrentVersion)
-			}
-			if opts.Timeout != 1200*time.Millisecond {
-				t.Fatalf("opts.Timeout = %v, want 1200ms", opts.Timeout)
-			}
-			return appupdate.Result{
-				UpdateAvailable: true,
-				CurrentVersion:  "v1.2.0",
-				LatestVersion:   "v1.3.0",
-				UpgradeHint:     "brew upgrade nurulislamz/tap/agentusage",
-			}, nil
-		},
-		func(msg tui.AppUpdateMsg) {
-			m := msg
-			gotMsg = &m
-		},
-	)
-
-	if !checkCalled {
-		t.Fatal("expected check function to be called")
-	}
-	if gotMsg == nil {
-		t.Fatal("expected AppUpdateMsg to be sent")
-	}
-	if gotMsg.CurrentVersion != "v1.2.0" || gotMsg.LatestVersion != "v1.3.0" {
-		t.Fatalf("got message versions = %+v", *gotMsg)
-	}
-}
-
-func TestRunStartupUpdateCheckNoMessageWhenNoUpdate(t *testing.T) {
-	sent := false
-
-	cmd.RunStartupUpdateCheck(
-		context.Background(),
-		"v1.2.0",
-		time.Second,
-		false,
-		func(_ context.Context, _ appupdate.CheckOptions) (appupdate.Result, error) {
-			return appupdate.Result{UpdateAvailable: false}, nil
-		},
-		func(_ tui.AppUpdateMsg) {
-			sent = true
-		},
-	)
-
-	if sent {
-		t.Fatal("did not expect message when no update is available")
-	}
-}
-
-func TestRunStartupUpdateCheckLogsErrorOnlyInDebug(t *testing.T) {
-	prevWriter := log.Writer()
-	prevFlags := log.Flags()
-	defer log.SetOutput(prevWriter)
-	defer log.SetFlags(prevFlags)
-
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	log.SetFlags(0)
-
-	checkErr := errors.New("boom")
-
-	cmd.RunStartupUpdateCheck(
-		context.Background(),
-		"v1.2.0",
-		time.Second,
-		false,
-		func(_ context.Context, _ appupdate.CheckOptions) (appupdate.Result, error) {
-			return appupdate.Result{}, checkErr
-		},
-		func(_ tui.AppUpdateMsg) {},
-	)
-	if buf.Len() != 0 {
-		t.Fatalf("expected no logs when debug=false, got %q", buf.String())
-	}
-
-	cmd.RunStartupUpdateCheck(
-		context.Background(),
-		"v1.2.0",
-		time.Second,
-		true,
-		func(_ context.Context, _ appupdate.CheckOptions) (appupdate.Result, error) {
-			return appupdate.Result{}, checkErr
-		},
-		func(_ tui.AppUpdateMsg) {},
-	)
-	if !strings.Contains(buf.String(), "app update check failed: boom") {
-		t.Fatalf("expected debug log line, got %q", buf.String())
 	}
 }
 
@@ -565,6 +460,34 @@ func TestBuildGetResponse_WeeklyWindow(t *testing.T) {
 	}
 	if _, ok := resp.Pools["gemini_weekly"]; !ok {
 		t.Errorf("expected gemini_weekly pool in response: %+v", resp.Pools)
+	}
+}
+
+// The headline for a non-5h window is the overall plan pool when present,
+// otherwise the tightest pool (preferring percentages over mixed units), never
+// just the first name alphabetically.
+func TestBuildGetResponse_HeadlinePool(t *testing.T) {
+	pct := func(used float64) core.Metric {
+		limit, rem := 100.0, 100-used
+		return core.Metric{Limit: &limit, Used: &used, Remaining: &rem, Unit: "%", Window: "monthly"}
+	}
+	usd := func(rem float64) core.Metric {
+		return core.Metric{Remaining: &rem, Unit: "USD", Window: "monthly"}
+	}
+	cases := map[string]struct {
+		metrics map[string]core.Metric
+		want    float64
+	}{
+		"cursor plan wins":     {map[string]core.Metric{"plan_api_percent_used": pct(29), "plan_auto_percent_used": pct(6), "plan_percent_used": pct(7)}, 93},
+		"tightest wins":        {map[string]core.Metric{"a_review": pct(1), "b_main": pct(33)}, 67},
+		"mixed units prefer %": {map[string]core.Metric{"a_balance": usd(4.5), "b_quota": pct(20)}, 80},
+	}
+	for name, tc := range cases {
+		snap := core.UsageSnapshot{Status: core.StatusOK, Metrics: tc.metrics}
+		resp := cmd.BuildGetResponse(core.AccountConfig{ID: "x"}, snap, "monthly")
+		if resp.Remaining == nil || *resp.Remaining != tc.want {
+			t.Errorf("%s: remaining = %v, want %v", name, resp.Remaining, tc.want)
+		}
 	}
 }
 

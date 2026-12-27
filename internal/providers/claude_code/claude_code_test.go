@@ -2,6 +2,7 @@ package claude_code
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,21 +19,10 @@ func TestProvider_ID(t *testing.T) {
 	}
 }
 
-func TestProvider_Describe(t *testing.T) {
-	p := New()
-	info := p.Describe()
-	if info.Name != "Claude Code CLI" {
-		t.Errorf("Expected name 'Claude Code CLI', got %q", info.Name)
-	}
-	if len(info.Capabilities) == 0 {
-		t.Error("Expected non-empty capabilities")
-	}
-}
-
 func TestProvider_Fetch_WithAccountFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	accountPath := filepath.Join(tmpDir, ".claude.json")
-	acctData := `{"hasAvailableSubscription": true, "oauthAccount": {"emailAddress": "test@example.com", "displayName": "Test"}}`
+	acctData := `{"hasAvailableSubscription": true, "oauthAccount": {"organizationType": "claude_max"}}`
 	if err := os.WriteFile(accountPath, []byte(acctData), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -46,11 +36,8 @@ func TestProvider_Fetch_WithAccountFile(t *testing.T) {
 	if snap.Status != core.StatusOK {
 		t.Errorf("Expected StatusOK, got %v (message: %s)", snap.Status, snap.Message)
 	}
-	if snap.Raw["account_email"] != "test@example.com" {
-		t.Errorf("Expected email 'test@example.com', got %q", snap.Raw["account_email"])
-	}
-	if snap.Raw["subscription"] != "active" {
-		t.Errorf("Expected subscription 'active', got %q", snap.Raw["subscription"])
+	if got := snap.Attributes["plan_type"]; got != "max" {
+		t.Errorf("plan_type = %q, want max", got)
 	}
 }
 
@@ -74,128 +61,22 @@ func TestProvider_Fetch_NoData(t *testing.T) {
 	}
 }
 
-func TestReadAccount_FullDetails(t *testing.T) {
-	tmpDir := t.TempDir()
-	accountPath := filepath.Join(tmpDir, ".claude.json")
-
-	acctJSON := `{
-		"hasAvailableSubscription": true,
-		"oauthAccount": {
-			"emailAddress": "user@corp.com",
-			"displayName": "Test User",
-			"billingType": "stripe",
-			"hasExtraUsageEnabled": true,
-			"organizationUuid": "org-abc123"
-		},
-		"numStartups": 42,
-		"installMethod": "npm"
-	}`
-	if err := os.WriteFile(accountPath, []byte(acctJSON), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	snap := core.UsageSnapshot{
-		Metrics: make(map[string]core.Metric),
-		Raw:     make(map[string]string),
-	}
-
-	err := readAccount(accountPath, &snap)
-	if err != nil {
-		t.Fatalf("readAccount failed: %v", err)
-	}
-
-	if snap.Raw["account_email"] != "user@corp.com" {
-		t.Errorf("Expected email, got %q", snap.Raw["account_email"])
-	}
-	if snap.Raw["billing_type"] != "stripe" {
-		t.Errorf("Expected billing_type 'stripe', got %q", snap.Raw["billing_type"])
-	}
-	if snap.Raw["extra_usage_enabled"] != "true" {
-		t.Errorf("Expected extra_usage_enabled 'true', got %q", snap.Raw["extra_usage_enabled"])
-	}
-	if snap.Raw["subscription"] != "active" {
-		t.Errorf("Expected subscription 'active', got %q", snap.Raw["subscription"])
-	}
-	if snap.Raw["num_startups"] != "42" {
-		t.Errorf("Expected num_startups '42', got %q", snap.Raw["num_startups"])
-	}
-	if snap.Raw["install_method"] != "npm" {
-		t.Errorf("Expected install_method 'npm', got %q", snap.Raw["install_method"])
-	}
-}
-
-func TestReadAccount_PlanType(t *testing.T) {
-	cases := []struct {
-		name             string
-		acctJSON         string
-		wantSubscription string
-		wantPlanType     string // empty means "must not be set"
-	}{
-		{
-			name: "stripe subscription emits plan_type=pro",
-			acctJSON: `{
-				"hasAvailableSubscription": true,
-				"oauthAccount": {"billingType": "stripe"}
-			}`,
-			wantSubscription: "active",
-			wantPlanType:     "pro",
-		},
-		{
-			name: "non-stripe subscription emits plan_type=subscription",
-			acctJSON: `{
-				"hasAvailableSubscription": true,
-				"oauthAccount": {"billingType": "manual"}
-			}`,
-			wantSubscription: "active",
-			wantPlanType:     "subscription",
-		},
-		{
-			name: "subscription without oauthAccount emits plan_type=subscription",
-			acctJSON: `{
-				"hasAvailableSubscription": true
-			}`,
-			wantSubscription: "active",
-			wantPlanType:     "subscription",
-		},
-		{
-			name: "no subscription does not emit plan_type",
-			acctJSON: `{
-				"hasAvailableSubscription": false,
-				"oauthAccount": {"emailAddress": "x@y.com"}
-			}`,
-			wantSubscription: "none",
-			wantPlanType:     "",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			accountPath := filepath.Join(tmpDir, ".claude.json")
-			if err := os.WriteFile(accountPath, []byte(tc.acctJSON), 0644); err != nil {
-				t.Fatal(err)
-			}
-
-			snap := core.UsageSnapshot{
-				Metrics: make(map[string]core.Metric),
-				Raw:     make(map[string]string),
-			}
-			if err := readAccount(accountPath, &snap); err != nil {
-				t.Fatalf("readAccount failed: %v", err)
-			}
-			if snap.Raw["subscription"] != tc.wantSubscription {
-				t.Errorf("subscription=%q want %q", snap.Raw["subscription"], tc.wantSubscription)
-			}
-			got, present := snap.Raw["plan_type"]
-			if tc.wantPlanType == "" {
-				if present {
-					t.Errorf("expected plan_type to be unset, got %q", got)
-				}
-				return
-			}
-			if got != tc.wantPlanType {
-				t.Errorf("plan_type=%q want %q", got, tc.wantPlanType)
-			}
-		})
+func TestAccountPlan(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"hasAvailableSubscription": true, "oauthAccount": {"billingType": "stripe"}}`:              "pro",
+		`{"hasAvailableSubscription": true, "oauthAccount": {"billingType": "manual"}}`:              "subscription",
+		`{"hasAvailableSubscription": true}`:                                                         "subscription",
+		`{"hasAvailableSubscription": false, "oauthAccount": {"emailAddress": "x@y.com"}}`:           "",
+		`{"oauthAccount": {"billingType": "stripe_subscription"}}`:                                   "subscription",
+		`{"oauthAccount": {"billingType": "stripe_subscription", "organizationType": "claude_pro"}}`: "pro",
+	} {
+		var cfg accountConfig
+		if err := json.Unmarshal([]byte(body), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.plan(); got != want {
+			t.Errorf("plan(%s) = %q, want %q", body, got, want)
+		}
 	}
 }
 
@@ -261,29 +142,6 @@ func TestApplyUsageResponse_KeepsFutureBucketValue(t *testing.T) {
 	}
 	if *fh.Used != 73 {
 		t.Fatalf("expected usage_five_hour to remain 73, got %.1f", *fh.Used)
-	}
-}
-
-func TestSubscriptionPlan(t *testing.T) {
-	tests := []struct {
-		name string
-		acct accountConfig
-		want string
-	}{
-		{"current pro", accountConfig{OAuthAccount: &oauthAcct{OrganizationType: "claude_pro", BillingType: "stripe_subscription"}}, "pro"},
-		{"current max", accountConfig{OAuthAccount: &oauthAcct{OrganizationType: "claude_max"}}, "max"},
-		{"billing only", accountConfig{OAuthAccount: &oauthAcct{BillingType: "stripe_subscription"}}, "subscription"},
-		{"legacy flag stripe", accountConfig{HasAvailableSubscription: true, OAuthAccount: &oauthAcct{BillingType: "stripe"}}, "pro"},
-		{"legacy flag other", accountConfig{HasAvailableSubscription: true}, "subscription"},
-		{"api key user", accountConfig{OAuthAccount: &oauthAcct{}}, ""},
-		{"empty", accountConfig{}, ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := subscriptionPlan(tt.acct); got != tt.want {
-				t.Fatalf("subscriptionPlan() = %q, want %q", got, tt.want)
-			}
-		})
 	}
 }
 

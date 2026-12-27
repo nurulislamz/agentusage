@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -102,38 +101,6 @@ func codexAccount(bin, configDir string) core.AccountConfig {
 	return acct
 }
 
-// detectGHCopilot prefers the gh extension over the standalone copilot CLI.
-func detectGHCopilot(result *Result) {
-	acct := core.AccountConfig{ID: "copilot", Provider: "copilot", Auth: "cli", Binary: FindBinary("gh")}
-	if acct.Binary != "" && runQuietly(acct.Binary, "copilot", "--version") == nil {
-		addTool(result, "GitHub Copilot (gh CLI)", acct.Binary)
-		addAccount(result, acct)
-		return
-	}
-	// ~/.copilot shows that the standalone CLI has been used.
-	bin, dir := FindBinary("copilot"), filepath.Join(homeDir(), ".copilot")
-	if bin == "" || !dirExists(dir) {
-		return
-	}
-	addTool(result, "GitHub Copilot CLI", bin)
-	acct.Binary = cmp.Or(acct.Binary, bin) // the provider queries quotas through gh
-	acct.SetHint("copilot_binary", bin)
-	acct.SetHint("config_dir", dir)
-	addAccount(result, acct)
-}
-
-func detectGeminiCLI(result *Result) {
-	bin, dir := FindBinary("gemini"), filepath.Join(homeDir(), ".gemini")
-	if bin == "" || !fileExists(filepath.Join(dir, "oauth_creds.json")) &&
-		!fileExists(filepath.Join(dir, "google_accounts.json")) && !fileExists(filepath.Join(dir, "settings.json")) {
-		return
-	}
-	addTool(result, "Gemini CLI", bin)
-	acct := core.AccountConfig{ID: "gemini-cli", Provider: "gemini_cli", Auth: "oauth", Binary: bin}
-	acct.SetHint("config_dir", dir)
-	addAccount(result, acct)
-}
-
 func detectAntigravity(result *Result) {
 	bin := FindBinary("agy")
 	hasBoxes := addBoxes(result, ".agy-containers", "antigravity", func(name, dir string) core.AccountConfig {
@@ -174,78 +141,4 @@ func detectCursor(result *Result) {
 	if !hasBoxes && (bin != "" || dirExists(configDir)) {
 		addAccount(result, account(homeDir(), configDir))
 	}
-}
-
-var commandCodeKeyRE = regexp.MustCompile(`(?m)^\s*COMMAND_CODE_API_KEY=["' ]*([^"'\s]+)`)
-
-func detectCommandCode(result *Result) {
-	home := homeDir()
-	bin := cmp.Or(FindBinary("command-code"), FindBinary("cmdc"), FindBinary("commandcode"))
-	if bin == "" && !dirExists(filepath.Join(home, ".commandcode")) {
-		return
-	}
-	addTool(result, "Command Code CLI", bin)
-
-	acct := core.AccountConfig{
-		ID: "command_code", Provider: "command_code", Auth: "api_key",
-		APIKeyEnv: "COMMAND_CODE_API_KEY", Token: strings.TrimSpace(os.Getenv("COMMAND_CODE_API_KEY")),
-	}
-	if acct.Token == "" {
-		var auth struct{ APIKey, Key string }
-		readJSON(filepath.Join(home, ".commandcode", "auth.json"), &auth)
-		acct.Token = core.FirstNonEmpty(auth.APIKey, auth.Key)
-	}
-	if acct.Token == "" {
-		secrets, _ := os.ReadFile(filepath.Join(home, ".secrets", "commandcode.env"))
-		if m := commandCodeKeyRE.FindSubmatch(secrets); m != nil {
-			acct.Token = string(m[1])
-		}
-	}
-	if acct.Token != "" {
-		acct.SetHint("credential_source", "command_code_detected")
-	}
-	addAccount(result, acct)
-}
-
-// opencodeAuth is OpenCode's auth.json. OAuth entries carry no key; they are
-// scoped to chat and of no use against the usage endpoints.
-type opencodeAuth map[string]struct {
-	Key string `json:"key"`
-}
-
-// openCodeKey is the Go subscription's key or else the Zen catalog's; both
-// work against the same endpoints.
-func (a opencodeAuth) openCodeKey() string { return cmp.Or(a["opencode-go"].Key, a["opencode"].Key) }
-
-func detectOpenCodeAuth(result *Result) {
-	home := homeDir()
-	dirs := []string{filepath.Join(home, ".local", "share")}
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
-		dirs = append([]string{xdg}, dirs...)
-	}
-	if configDir, err := os.UserConfigDir(); err == nil {
-		dirs = append(dirs, configDir)
-	}
-	for _, dir := range dirs {
-		if path := filepath.Join(dir, "opencode", "auth.json"); dir != "" && fileExists(path) {
-			var auth opencodeAuth
-			readJSON(path, &auth)
-			for provider, key := range map[string]string{"opencode": auth.openCodeKey(), "openrouter": auth["openrouter"].Key} {
-				if key != "" {
-					adoptKey(result, provider, "", key, "opencode_auth_json")
-				}
-			}
-			break
-		}
-	}
-
-	addBoxes(result, ".opencode-containers", "opencode", func(_, dir string) core.AccountConfig {
-		var auth opencodeAuth
-		readJSON(filepath.Join(dir, "share", "auth.json"), &auth)
-		acct := core.AccountConfig{Auth: "api_key", Token: auth.openCodeKey()}
-		if acct.Token != "" {
-			acct.SetHint("credential_source", "opencode_box_auth_json")
-		}
-		return acct
-	})
 }

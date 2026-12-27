@@ -35,13 +35,6 @@ type RefreshRequest struct {
 	AccountID string
 }
 
-// AppUpdateMsg announces a newer agentusage release.
-type AppUpdateMsg struct {
-	CurrentVersion string
-	LatestVersion  string
-	UpgradeHint    string
-}
-
 type tickMsg time.Time
 
 // Model is the Bubble Tea model for the terminal dashboard.
@@ -59,7 +52,6 @@ type Model struct {
 	filtering bool
 
 	daemon     daemon.DaemonState
-	update     *AppUpdateMsg
 	updatedAt  time.Time
 	refreshing bool
 	toast      string
@@ -102,8 +94,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 	case daemon.DaemonState:
 		m.daemon = msg
-	case AppUpdateMsg:
-		m.update = &msg
 	case tea.KeyMsg:
 		if m.filtering {
 			return m.updateFilter(msg)
@@ -334,9 +324,6 @@ func (m Model) headerView(st styles) string {
 	}
 	if !m.updatedAt.IsZero() {
 		right += st.dim.Render(" · updated " + ago(m.updatedAt))
-	}
-	if m.update != nil {
-		right = st.accent.Render("update "+m.update.LatestVersion+" available") + st.dim.Render(" · ") + right
 	}
 	return spread(left, right+" ", m.width)
 }

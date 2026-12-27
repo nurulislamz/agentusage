@@ -46,17 +46,12 @@ func (p *Provider) fetchLiveUsage(ctx context.Context, acct core.AccountConfig, 
 		return false, fmt.Errorf("codex: live usage: %w", err)
 	}
 
-	if applyUsagePayload(&payload, snap) > 0 {
-		snap.Raw["rate_limit_source"] = "live"
-	} else {
+	if applyUsagePayload(&payload, snap) == 0 {
 		// Session numbers must not outlive a live answer without windows.
 		isRateLimit := func(key string) bool { return strings.HasPrefix(key, "rate_limit_") }
 		maps.DeleteFunc(snap.Metrics, func(key string, _ core.Metric) bool { return isRateLimit(key) })
 		maps.DeleteFunc(snap.Resets, func(key string, _ time.Time) bool { return isRateLimit(key) })
-		snap.Raw["rate_limit_source"] = "live_unavailable"
-		snap.Raw["rate_limit_warning"] = "live usage payload did not include limit windows"
 	}
-	snap.Raw["quota_api"] = "live"
 	return true, nil
 }
 
@@ -65,11 +60,7 @@ func applyUsagePayload(payload *usagePayload, snap *core.UsageSnapshot) int {
 	limits := []*usageLimits{&payload.usageLimits}
 	nested := cmp.Or(payload.RateLimitStatus, &usageLimits{})
 	limits = append(limits, nested)
-	shared.SetNonEmpty(snap.Raw, map[string]string{
-		"account_email": payload.Email,
-		"account_id":    payload.AccountID,
-		"plan_type":     cmp.Or(payload.PlanType, nested.PlanType),
-	})
+	snap.SetAttribute("plan_type", cmp.Or(payload.PlanType, nested.PlanType))
 	applied := 0
 	for _, l := range limits {
 		applied += applyUsageLimitDetails(l.RateLimit, "rate_limit", snap)
@@ -80,27 +71,55 @@ func applyUsagePayload(payload *usagePayload, snap *core.UsageSnapshot) int {
 				continue
 			}
 			applied += applyUsageLimitDetails(extra.RateLimit, "rate_limit_"+id, snap)
-			shared.SetNonEmpty(snap.Raw, map[string]string{"rate_limit_" + id + "_name": extra.LimitName})
 		}
-		applyCreditLimitDetails(cmp.Or(l.IndividualLimitV2, l.IndividualLimit), snap, "live")
+		applyCreditLimitDetails(cmp.Or(l.IndividualLimitV2, l.IndividualLimit), snap)
 	}
-	applyUsageCredits(cmp.Or(payload.Credits, nested.Credits), snap)
 	return applied
 }
 
-func applyUsageCredits(credits *usageCredits, snap *core.UsageSnapshot) {
-	switch {
-	case credits == nil:
-	case credits.Unlimited:
-		snap.Raw["credits"] = "unlimited"
-	case credits.HasCredits || credits.HasCreditsV2:
-		snap.Raw["credits"] = "available"
-		if balance, ok := parseNumber(credits.Balance); ok {
-			snap.Raw["credit_balance"] = fmt.Sprintf("$%.2f", balance)
-		}
-	default:
-		snap.Raw["credits"] = "none"
+// creditLimitDetails is the shape returned by the Codex app-server
+// individualLimit object. The CLI has returned both numeric JSON values and
+// numeric strings across versions, so these fields intentionally stay flexible.
+type creditLimitDetails struct {
+	Limit              any `json:"limit,omitempty"`
+	Used               any `json:"used,omitempty"`
+	RemainingPercent   any `json:"remaining_percent,omitempty"`
+	RemainingPercentV2 any `json:"remainingPercent,omitempty"`
+	ResetsAt           any `json:"resets_at,omitempty"`
+	ResetsAtV2         any `json:"resetsAt,omitempty"`
+}
+
+func applyCreditLimitDetails(details *creditLimitDetails, snap *core.UsageSnapshot) bool {
+	if details == nil {
+		return false
 	}
+	limit, ok := parseNumber(details.Limit)
+	if !ok || limit <= 0 {
+		return false
+	}
+	used, ok := parseNumber(details.Used)
+	if !ok {
+		remaining, ok := parseNumber(details.RemainingPercent)
+		if !ok {
+			if remaining, ok = parseNumber(details.RemainingPercentV2); !ok {
+				return false
+			}
+		}
+		used = limit * (100 - remaining) / 100
+	}
+	used = min(max(used, 0), limit)
+	remaining := limit - used
+	snap.Metrics["codex_credit_limit"] = core.Metric{Limit: &limit, Used: &used, Remaining: &remaining, Unit: "credits", Window: "current-period"}
+	snap.Metrics["codex_credit_percent_used"] = shared.Percent(100-used/limit*100, "current-period")
+
+	resetAt, ok := parseNumber(details.ResetsAt)
+	if !ok {
+		resetAt, _ = parseNumber(details.ResetsAtV2)
+	}
+	if resetAt > 0 {
+		snap.Resets["codex_credit_limit"] = time.Unix(int64(resetAt), 0)
+	}
+	return true
 }
 
 // applyUsageLimitDetails records both windows as <prefix>_primary and
@@ -170,7 +189,7 @@ func usageURLForBase(baseURL string) string {
 }
 
 type codexCLIRateLimitsSnapshot struct {
-	Credits           *usageCredits       `json:"credits,omitempty"`
+	Credits           json.RawMessage     `json:"credits,omitempty"`
 	IndividualLimit   *creditLimitDetails `json:"individual_limit,omitempty"`
 	IndividualLimitV2 *creditLimitDetails `json:"individualLimit,omitempty"`
 	PlanType          string              `json:"plan_type,omitempty"`
@@ -210,15 +229,11 @@ func applyCodexCLIRateLimits(result codexCLIRateLimitsResult, snap *core.UsageSn
 	applied, creditLimitApplied := false, false
 	for _, c := range candidates {
 		if plan := core.FirstNonEmpty(c.PlanTypeV2, c.PlanType); plan != "" {
-			snap.Raw["plan_type"] = plan
+			snap.SetAttribute("plan_type", plan)
 			applied = true
 		}
-		applyUsageCredits(c.Credits, snap)
-		creditLimitApplied = creditLimitApplied || applyCreditLimitDetails(cmp.Or(c.IndividualLimitV2, c.IndividualLimit), snap, "cli")
+		creditLimitApplied = creditLimitApplied || applyCreditLimitDetails(cmp.Or(c.IndividualLimitV2, c.IndividualLimit), snap)
 		applied = applied || c.Credits != nil || creditLimitApplied
-	}
-	if applied {
-		snap.Raw["quota_api"] = "cli_rpc"
 	}
 	return applied
 }

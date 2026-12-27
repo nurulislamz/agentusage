@@ -148,9 +148,7 @@ func checkDoctorConfig(d *DoctorChecker) {
 		if credErr != nil {
 			d.Fail("Credentials: %s (unparseable: %v)", credPath, credErr)
 		} else {
-			keyCount := len(creds.Keys)
-			sessCount := len(creds.Sessions)
-			d.OK("Credentials: %s (%d API keys, %d browser sessions)", credPath, keyCount, sessCount)
+			d.OK("Credentials: %s (%d API keys, %d OAuth tokens)", credPath, len(creds.Keys), len(creds.OAuth))
 		}
 	} else if os.IsNotExist(err) {
 		d.Info("Credentials: %s (no manual keys stored)", credPath)

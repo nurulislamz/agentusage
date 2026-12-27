@@ -441,18 +441,53 @@ func metricRemaining(m core.Metric) *float64 {
 	return &remaining
 }
 
+func isPercentUnit(unit string) bool {
+	u := strings.ToLower(strings.TrimSpace(unit))
+	return u == "%" || u == "percent"
+}
+
+// selectFirstPoolMetric headlines the overall plan pool when there is one,
+// otherwise the pool with the least remaining (ties go to the first name).
+// When pools mix units, percentage pools take precedence and comparisons stay
+// within matching units.
 func selectFirstPoolMetric(resp *GetResponse, now time.Time) {
 	poolNames := slices.Sorted(maps.Keys(resp.Pools))
-
-	if len(poolNames) > 0 {
-		first := resp.Pools[poolNames[0]]
-		resp.Limit = first.Limit
-		resp.Used = first.Used
-		resp.Remaining = first.Remaining
-		resp.Unit = first.Unit
-		resp.ResetsAt = first.ResetsAt
-		resp.ResetsIn = first.ResetsIn
+	if len(poolNames) == 0 {
+		return
 	}
+	pick := poolNames[0]
+	if _, ok := resp.Pools["plan_percent_used"]; ok {
+		pick = "plan_percent_used"
+	} else {
+		hasPct := false
+		for _, name := range poolNames {
+			if p := resp.Pools[name]; p.Remaining != nil && isPercentUnit(p.Unit) {
+				hasPct = true
+				break
+			}
+		}
+		bestSet := false
+		for _, name := range poolNames {
+			cand := resp.Pools[name]
+			if cand.Remaining == nil || (hasPct && !isPercentUnit(cand.Unit)) {
+				continue
+			}
+			if !bestSet {
+				pick, bestSet = name, true
+				continue
+			}
+			if (hasPct || cand.Unit == resp.Pools[pick].Unit) && *cand.Remaining < *resp.Pools[pick].Remaining {
+				pick = name
+			}
+		}
+	}
+	first := resp.Pools[pick]
+	resp.Limit = first.Limit
+	resp.Used = first.Used
+	resp.Remaining = first.Remaining
+	resp.Unit = first.Unit
+	resp.ResetsAt = first.ResetsAt
+	resp.ResetsIn = first.ResetsIn
 }
 
 func findResetTime(resets map[string]time.Time, metricKey string) time.Time {

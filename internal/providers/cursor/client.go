@@ -55,19 +55,12 @@ type planInfoResponse struct {
 	BillingCycleEnd json.RawMessage `json:"billingCycleEnd"`
 }
 
-type hardLimitResponse struct {
-	NoUsageBasedAllowed *bool    `json:"noUsageBasedAllowed"`
-	HardLimit           *float64 `json:"hardLimit"`
-	HardLimitUSD        *float64 `json:"hardLimitUSD"`
-}
-
 type livePlanUsage struct {
 	Included *float64
 	Auto     *float64
 	API      *float64
 	ResetAt  time.Time
 	PlanName string
-	Ondemand string // "disabled", "enabled", or empty
 }
 
 func (c *Client) dashboardPOST(ctx context.Context, token, method string, dest any) error {
@@ -97,18 +90,6 @@ func (c *Client) fetchLivePlanUsage(ctx context.Context, token string) (livePlan
 			if out.ResetAt.IsZero() {
 				out.ResetAt = parseFlexibleTime(end)
 			}
-		}
-	}
-
-	var hard hardLimitResponse
-	if c.dashboardPOST(ctx, token, "GetHardLimit", &hard) == nil {
-		zero := func(v *float64) bool { return v == nil || *v == 0 }
-		switch {
-		case hard.NoUsageBasedAllowed != nil && *hard.NoUsageBasedAllowed,
-			hard.HardLimit != nil && zero(hard.HardLimit) && zero(hard.HardLimitUSD):
-			out.Ondemand = "disabled"
-		case hard.NoUsageBasedAllowed != nil || hard.HardLimit != nil || hard.HardLimitUSD != nil:
-			out.Ondemand = "enabled"
 		}
 	}
 	return out, nil

@@ -4,20 +4,6 @@ import (
 	"testing"
 )
 
-func TestAllProviders_ContainsOpenCode(t *testing.T) {
-	all := AllProviders()
-	found := false
-	for _, p := range all {
-		if p.ID() == "opencode" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatal("expected opencode provider in registry")
-	}
-}
-
 func TestAllProviders_HaveUniqueAndConsistentIDs(t *testing.T) {
 	seen := make(map[string]bool)
 	for _, p := range AllProviders() {
@@ -33,6 +19,11 @@ func TestAllProviders_HaveUniqueAndConsistentIDs(t *testing.T) {
 		spec := p.Spec()
 		if spec.ID != "" && spec.ID != id {
 			t.Fatalf("provider %q spec.ID = %q, want %q", id, spec.ID, id)
+		}
+	}
+	for _, id := range []string{"antigravity", "claude_code", "codex", "cursor"} {
+		if !seen[id] {
+			t.Errorf("missing provider %q", id)
 		}
 	}
 }
