@@ -346,6 +346,80 @@ func TestReadingsFile(t *testing.T) {
 	}
 }
 
+// A new process that never loaded a damaged snapshots.json must not replace it
+// with only the accounts it just fetched (or an empty write after Close).
+func TestCorruptFileIsNotReplacedFromEmpty(t *testing.T) {
+	path := setup(t)
+	seed, _ := start(t, path, reading(50, time.Time{}))
+	seed.Poll(t.Context(), "", true)
+	before, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(before), `"b"`) {
+		t.Fatalf("seed: %s, %v", before, err)
+	}
+	write(t, path, `{"snap`)
+
+	fresh, asked := start(t, path, reading(10, time.Time{}))
+	fresh.Poll(t.Context(), "a", true)
+	if got := asked(); len(got) != 0 {
+		t.Errorf("polled over a damaged file: %q", got)
+	}
+	if data, _ := os.ReadFile(path); string(data) != `{"snap` {
+		t.Errorf("damaged file was replaced: %s", data)
+	}
+	// The process that already held a good copy can still rewrite it.
+	seed.Poll(t.Context(), "a", true)
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), `"polls"`) || !strings.Contains(string(data), `"b"`) {
+		t.Errorf("same-process repair lost accounts: %s", data)
+	}
+}
+
+// Without the file lock, two engines can each load, mutate, and write; the
+// later write drops whatever the earlier one added. Prefer skipping the poll.
+func TestPollSkipsWithoutLock(t *testing.T) {
+	path := setup(t)
+	seed, _ := start(t, path, reading(50, time.Time{}))
+	seed.Poll(t.Context(), "", true)
+
+	lock, err := core.Lock(t.Context(), path+".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	old := lockWait
+	lockWait = 40 * time.Millisecond
+	t.Cleanup(func() { lockWait = old })
+
+	blocked, asked := start(t, path, reading(10, time.Time{}))
+	blocked.Poll(t.Context(), "a", true)
+	if got := asked(); len(got) != 0 {
+		t.Errorf("polled without the lock: %q", got)
+	}
+	if got := get(t, seed, "a"); got.Metrics["quota"].Left() != 50 {
+		t.Errorf("holder's reading changed: %+v", got)
+	}
+}
+
+func TestNilMapsDoNotCrash(t *testing.T) {
+	path := setup(t)
+	write(t, path, `{"version":1,"snapshots":null,"polls":null}`)
+	e, asked := start(t, path, reading(50, time.Time{}))
+	e.Poll(t.Context(), "a", true)
+	if got := asked(); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("asked for %q", got)
+	}
+	if got := get(t, e, "a"); got.Metrics["quota"].Left() != 50 {
+		t.Errorf("got %+v", got)
+	}
+
+	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	write(t, path, `{"version":1,"snapshots":{"a":{"provider_id":"fake","account_id":"a","status":"OK","metrics":null,"resets":{"quota":"`+past+`"}}},"polls":{}}`)
+	view, _ := start(t, path, nil)
+	if got := get(t, view, "a"); got.Metrics["quota"].Left() != 100 || len(got.Resets) != 0 {
+		t.Errorf("nil metrics roll-over: %+v", got)
+	}
+}
+
 func TestDetectedAccountsAreSaved(t *testing.T) {
 	e, _ := start(t, setup(t), reading(50, time.Time{}))
 	write(t, config.Path(), `{"accounts":[{"id":"codex-manual","provider":"codex"}]}`)

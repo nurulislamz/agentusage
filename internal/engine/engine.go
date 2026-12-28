@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"maps"
 	"os"
@@ -23,6 +24,9 @@ import (
 	"github.com/nurulislamz/agentusage/internal/providers"
 )
 
+// lockWait is how long a poll waits for snapshots.json.lock. Tests shorten it.
+var lockWait = 30 * time.Second
+
 type Engine struct {
 	path     string
 	interval time.Duration
@@ -35,9 +39,10 @@ type Engine struct {
 
 	detected []byte // the accounts saveDetected saw last
 
-	mu    sync.Mutex // guards the fields below
-	saved state
-	dirty bool // saved is newer than the file: a poll is running, or didn't write it
+	mu     sync.Mutex // guards the fields below
+	saved  state
+	dirty  bool // saved is newer than the file: a poll is running, or didn't write it
+	loaded bool // saved came from a successful read (or an absent file)
 }
 
 // state is snapshots.json.
@@ -110,13 +115,24 @@ func (e *Engine) Poll(ctx context.Context, target string, force bool) {
 func (e *Engine) poll(asked time.Time, target string, force bool) {
 	e.pollMu.Lock()
 	defer e.pollMu.Unlock()
+	heldLock := false
 	if e.path != "" {
-		// Poll without the lock when the folder can't be written, or a process
-		// that holds it is stopped.
-		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+		// Without the lock, another engine can load, mutate, and write the same
+		// file; the later write would drop whatever the earlier one added.
+		// Skip when a live holder keeps the lock. If the lock file itself can't
+		// be created, keep readings in memory — the write below will fail.
+		ctx, cancel := context.WithTimeout(e.ctx, lockWait)
 		defer cancel()
-		if lock, err := core.Lock(ctx, e.path+".lock"); err == nil {
+		lock, err := core.Lock(ctx, e.path+".lock")
+		switch {
+		case err == nil:
 			defer lock.Close()
+			heldLock = true
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+			log.Printf("not polling: %v", err)
+			return
+		default:
+			log.Printf("polling without lock: %v", err)
 		}
 	}
 	cfg, err := config.Load()
@@ -133,7 +149,13 @@ func (e *Engine) poll(asked time.Time, target string, force bool) {
 	})
 
 	e.mu.Lock()
-	e.load()
+	// A damaged file must not be replaced from empty memory: a new process
+	// that never loaded would wipe every account it did not just fetch.
+	// A process that already holds a good copy may poll and rewrite it.
+	if err := e.load(); err != nil && !e.loaded && !e.dirty {
+		e.mu.Unlock()
+		return
+	}
 	var fetches sync.WaitGroup
 	for i, acct := range accounts {
 		if named >= 0 && i != named || named < 0 && cfg.Hidden(acct.ID) {
@@ -154,6 +176,13 @@ func (e *Engine) poll(asked time.Time, target string, force bool) {
 	e.mu.Unlock()
 	fetches.Wait()
 	if !changed || e.path == "" {
+		return
+	}
+	// Never rewrite the shared file without the lock: a peer may have written
+	// newer accounts while we fetched unlocked (unwritable lock path). Leave
+	// dirty set so the next locked poll still treats memory as newer.
+	if e.path != "" && !heldLock {
+		log.Printf("not saving %s: no lock", e.path)
 		return
 	}
 
@@ -231,10 +260,12 @@ func failed(snap *core.UsageSnapshot, err error, previous core.UsageSnapshot) {
 	}
 }
 
-// load reads the file, unless what is in memory is newer.
-func (e *Engine) load() {
+// load reads the file, unless what is in memory is newer. It returns an error
+// when the file exists but cannot be read or parsed, so a virgin engine does
+// not replace it. A path that isn't a file at all is treated as empty.
+func (e *Engine) load() error {
 	if e.dirty {
-		return
+		return nil
 	}
 	fresh := emptyState()
 	if e.path != "" {
@@ -244,10 +275,22 @@ func (e *Engine) load() {
 		}
 		if err != nil && !os.IsNotExist(err) {
 			log.Printf("reading %s: %v", e.path, err)
-			return
+			if info, statErr := os.Stat(e.path); statErr == nil && !info.IsDir() {
+				return err
+			}
+			fresh = emptyState()
+		}
+		// JSON null clears a map that emptyState allocated.
+		if fresh.Snapshots == nil {
+			fresh.Snapshots = map[string]core.UsageSnapshot{}
+		}
+		if fresh.Polls == nil {
+			fresh.Polls = map[string]poll{}
 		}
 	}
 	e.saved = fresh
+	e.loaded = true
+	return nil
 }
 
 // Snapshots returns the latest reading of every account, hidden ones too, in
@@ -256,7 +299,7 @@ func (e *Engine) Snapshots(cfg config.Config) []core.UsageSnapshot {
 	accounts := providers.Accounts(cfg)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.load()
+	_ = e.load()
 	out := make([]core.UsageSnapshot, 0, len(accounts))
 	for _, acct := range accounts {
 		snap, ok := e.saved.Snapshots[acct.ID]
@@ -272,6 +315,9 @@ func (e *Engine) Snapshots(cfg config.Config) []core.UsageSnapshot {
 func rollOver(snap core.UsageSnapshot, now time.Time) core.UsageSnapshot {
 	resets := snap.Resets
 	snap.Metrics, snap.Resets = maps.Clone(snap.Metrics), maps.Clone(resets)
+	if snap.Metrics == nil {
+		snap.Metrics = map[string]core.Metric{}
+	}
 	for key, reset := range resets {
 		if !reset.After(now) {
 			snap.SetQuota(key, snap.Metrics[key].Window, 100, time.Time{})
