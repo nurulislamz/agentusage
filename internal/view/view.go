@@ -1,9 +1,4 @@
-// Package view turns provider usage snapshots into display-ready panels.
-//
-// It is the single place that decides what an account panel shows: quota
-// gauges, resets, the plan and a short error. The terminal
-// dashboard (internal/tui) and the web dashboard (internal/webserve) both
-// render these structs, so the two always show the same information.
+// Package view decides what both dashboards show, so that they always agree.
 package view
 
 import (
@@ -11,19 +6,20 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers"
 )
 
-// Tone is the severity colour of a value.
+// Tone is the colour of a value.
 type Tone string
 
 const (
@@ -33,7 +29,7 @@ const (
 	ToneDim  Tone = "dim"
 )
 
-// Account is everything a dashboard shows for one provider account.
+// Account is one account as the dashboards show it.
 type Account struct {
 	Key          string      `json:"key"`
 	ProviderID   string      `json:"provider_id"`
@@ -43,31 +39,205 @@ type Account struct {
 	Badge        string      `json:"badge"`
 	Tone         Tone        `json:"tone"`
 	Plan         string      `json:"plan,omitempty"`
-	// Error says in one line what needs attention; empty when all is well.
-	Error     string    `json:"error,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
-	// StaleFor is the age of the quota numbers ("3h 20m") when the provider is
-	// reusing saved ones because live fetches fail; empty when they're live.
-	StaleFor string `json:"stale_for,omitempty"`
-
-	Gauges []Gauge `json:"gauges,omitempty"`
-	// Resets lists every upcoming reset (quota windows and billing cycles),
-	// soonest first.
-	Resets []Reset `json:"resets,omitempty"`
+	Error        string      `json:"error,omitempty"`     // what needs attention, in one line
+	UpdatedAt    time.Time   `json:"updated_at"`          // zero before the first reading
+	StaleFor     string      `json:"stale_for,omitempty"` // the age of numbers that can't be renewed
+	Gauges       []Gauge     `json:"gauges,omitempty"`
+	Resets       []Reset     `json:"resets,omitempty"` // soonest first
 }
 
-// Reset is one upcoming reset, such as the 5h window or a billing cycle.
+// Gauge is one quota window.
+type Gauge struct {
+	Key         string    `json:"key"`
+	Title       string    `json:"-"`     // "Gemini"
+	Label       string    `json:"label"` // "Gemini 5h"
+	UsedPercent float64   `json:"used_percent"`
+	Percent     float64   `json:"percent"` // what to draw: used or left, as the user chose
+	Caption     string    `json:"caption"` // "62% left"
+	ResetAt     time.Time `json:"reset_at,omitempty"`
+	ResetIn     string    `json:"reset_in,omitempty"`
+	Window      string    `json:"window,omitempty"` // "5h", "7d", "30d"
+	Tone        Tone      `json:"tone"`
+}
+
+// Reset is an upcoming reset, of a gauge or of a limit that has none.
 type Reset struct {
-	// Label is short for chips: "5h", "7d", "30d", or the metric label.
-	Label  string    `json:"label"`
-	Title  string    `json:"title"` // full label, e.g. "Usage 5h"
-	In     string    `json:"in"`    // "1h 58m"
+	Label  string    `json:"label"` // "5h", or the title without a known window
+	Title  string    `json:"title"`
+	In     string    `json:"in"` // "1h 58m"
 	At     time.Time `json:"at"`
 	Urgent bool      `json:"urgent,omitempty"` // under an hour away
 }
 
-// UpdatedAgo is how long ago the usage numbers were pulled: "10 seconds ago".
+// Accounts builds the accounts that aren't hidden, grouped by provider, both
+// in the order the user chose.
+func Accounts(cfg config.Config, snaps []core.UsageSnapshot) []Account {
+	out := []Account{} // "[]" in JSON, not null
+	for _, snap := range snaps {
+		if !cfg.Hidden(snap.AccountID) {
+			out = append(out, Build(cfg, snap))
+		}
+	}
+	var order []string
+	for _, p := range cfg.Dashboard.Providers {
+		order = append(order, p.AccountID)
+	}
+	SortBy(out, order, func(a Account) string { return a.AccountID })
+	SortBy(out, cfg.Dashboard.ProviderOrder, func(a Account) string { return a.ProviderID })
+	return out
+}
+
+// SortBy sorts items by the place of their key in order. Keys that aren't in
+// it follow, grouped, as they come.
+func SortBy[T any](items []T, order []string, key func(T) string) {
+	order = slices.Clone(order)
+	for _, item := range items {
+		if !slices.Contains(order, key(item)) {
+			order = append(order, key(item))
+		}
+	}
+	slices.SortStableFunc(items, func(a, b T) int {
+		return cmp.Compare(slices.Index(order, key(a)), slices.Index(order, key(b)))
+	})
+}
+
+// Filter keeps the accounts whose ID, provider or badge contains query.
+func Filter(accounts []Account, query string) []Account {
+	query = strings.ToLower(strings.TrimSpace(query))
+	return slices.DeleteFunc(slices.Clone(accounts), func(a Account) bool {
+		return !strings.Contains(strings.ToLower(a.AccountID+" "+a.ProviderID+" "+a.ProviderName+" "+a.Badge), query)
+	})
+}
+
+// Build describes one account, hidden or not.
+func Build(cfg config.Config, snap core.UsageSnapshot) Account {
+	provider, _ := providers.Get(snap.ProviderID)
+	a := Account{
+		Key:        snap.ProviderID + ":" + snap.AccountID,
+		ProviderID: snap.ProviderID, ProviderName: provider.Name, AccountID: snap.AccountID,
+		Status: snap.Status, UpdatedAt: snap.Timestamp,
+	}
+	if plan := cmp.Or(snap.Attributes["plan_tier"], snap.Attributes["plan_type"]); plan != "" {
+		a.Plan = strings.ToUpper(plan[:1]) + plan[1:]
+	}
+	addReset := func(key, title string) {
+		at, ok := snap.Resets[key]
+		// One reset often comes under several keys.
+		if ok && !slices.ContainsFunc(a.Resets, func(r Reset) bool { return r.At.Unix()/60 == at.Unix()/60 }) {
+			in, label := time.Until(at), cmp.Or(period(snap.Metrics[key]), title)
+			a.Resets = append(a.Resets, Reset{Label: label, Title: title, In: FormatDuration(in), At: at, Urgent: in < time.Hour})
+		}
+	}
+	worst := Gauge{Tone: ToneOK} // the one with the least left
+	for _, quota := range provider.Quotas {
+		key, title := quota[0], quota[1]
+		met, ok := snap.Metrics[key]
+		if !ok {
+			continue
+		}
+		g := Gauge{Key: key, Title: title, Window: period(met), UsedPercent: met.Used, ResetAt: snap.Resets[key], Tone: ToneOK}
+		g.Label = strings.TrimSpace(title + " " + g.Window)
+		g.Percent, g.Caption = met.Left(), formatPercent(met.Left())+" left"
+		if cfg.Dashboard.UsageMode == config.UsageModeUsed {
+			g.Percent, g.Caption = met.Used, formatPercent(met.Used)+" used"
+		}
+		if !g.ResetAt.IsZero() {
+			g.ResetIn = FormatDuration(time.Until(g.ResetAt))
+		}
+		if met.Left() <= cfg.UI.CritThreshold*100 {
+			g.Tone = ToneCrit
+		} else if met.Left() <= cfg.UI.WarnThreshold*100 {
+			g.Tone = ToneWarn
+		}
+		if len(a.Gauges) == 0 || g.UsedPercent > worst.UsedPercent {
+			worst = g
+		}
+		a.Gauges = append(a.Gauges, g)
+		addReset(key, g.Label)
+	}
+	for _, key := range slices.Sorted(maps.Keys(snap.Resets)) {
+		addReset(key, strings.ReplaceAll(key, "_", " "))
+	}
+	slices.SortStableFunc(a.Resets, func(x, y Reset) int { return x.At.Compare(y.At) })
+
+	// A failed poll or two is no reason to call the numbers stale.
+	if age := time.Since(snap.Timestamp); snap.Stale && age >= 5*time.Minute {
+		a.StaleFor = FormatDuration(age)
+	}
+	a.Badge, a.Tone = badge(a, worst)
+	a.Error = errorLine(a, worst, snap.Message)
+	return a
+}
+
+func badge(a Account, worst Gauge) (string, Tone) {
+	switch {
+	case a.Status == core.StatusAuth:
+		return "SIGN IN", ToneWarn
+	case a.Status == core.StatusError:
+		return "ERROR", ToneCrit
+	case a.StaleFor != "":
+		return "STALE " + a.StaleFor, ToneWarn
+	case a.Status == core.StatusLimited && worst.UsedPercent >= 99.5:
+		return strings.ToUpper(worst.Label) + " LIMIT", ToneCrit
+	case a.Status == core.StatusLimited:
+		return "LIMIT", ToneCrit
+	case a.Status == core.StatusNearLimit, a.Status == core.StatusOK && worst.Tone != ToneOK:
+		return "LOW", ToneWarn
+	case a.Status == core.StatusOK:
+		return "OK", ToneOK
+	}
+	return "…", ToneDim
+}
+
+func errorLine(a Account, worst Gauge, message string) string {
+	message = strings.Join(strings.Fields(message), " ")
+	switch {
+	case a.StaleFor != "":
+		message = strings.TrimSuffix("Quota numbers are "+a.StaleFor+" old · "+message, " · ")
+	case a.Status == core.StatusLimited && worst.UsedPercent >= 100: // the empty bar says it
+		return ""
+	case a.Status != core.StatusAuth && a.Status != core.StatusError && a.Status != core.StatusLimited:
+		return ""
+	}
+	return ansi.Truncate(message, 160, "…")
+}
+
+var periodRe = regexp.MustCompile(`^\d+[mhd]`)
+
+// period is the short name of a quota's window, or "" when it isn't known.
+func period(met core.Metric) string {
+	if met.Window == "monthly" {
+		return "30d"
+	}
+	return periodRe.FindString(met.Window)
+}
+
+func formatPercent(p float64) string {
+	if p >= 10 {
+		p = math.Round(p)
+	}
+	return strings.TrimSuffix(strconv.FormatFloat(p, 'f', 1, 64), ".0") + "%"
+}
+
+// FormatDuration gives the two largest units, down to minutes: 9d 4h, 1h 4m.
+func FormatDuration(d time.Duration) string {
+	days, hours, minutes := int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	case minutes > 0:
+		return fmt.Sprintf("%dm", minutes)
+	}
+	return "<1m"
+}
+
+// UpdatedAgo is the age of the numbers, "10 seconds ago", or "" without any.
 func (a Account) UpdatedAgo() string {
+	if a.UpdatedAt.IsZero() {
+		return ""
+	}
 	age := max(0, time.Since(a.UpdatedAt))
 	n, unit := int(age.Seconds()), "second"
 	switch {
@@ -82,455 +252,4 @@ func (a Account) UpdatedAgo() string {
 		unit += "s"
 	}
 	return fmt.Sprintf("%d %s ago", n, unit)
-}
-
-// Gauge is one quota window, such as "Usage 5h".
-type Gauge struct {
-	Key         string  `json:"key"`
-	Label       string  `json:"label"`
-	UsedPercent float64 `json:"used_percent"`
-	// Percent is the value to draw: used or remaining, per the usage mode.
-	Percent float64   `json:"percent"`
-	Caption string    `json:"caption"`
-	ResetAt time.Time `json:"reset_at,omitempty"`
-	ResetIn string    `json:"reset_in,omitempty"`
-	// Window is the short period name ("5h", "7d", "30d") when known.
-	Window string `json:"window,omitempty"`
-	Tone   Tone   `json:"tone"`
-}
-
-// RemainingPercent is the share of the window still available.
-func (g Gauge) RemainingPercent() float64 { return 100 - g.UsedPercent }
-
-// tightest returns the gauge with the least remaining headroom.
-func (a Account) tightest() (Gauge, bool) {
-	if len(a.Gauges) == 0 {
-		return Gauge{}, false
-	}
-	best := a.Gauges[0]
-	for _, g := range a.Gauges[1:] {
-		if g.UsedPercent > best.UsedPercent {
-			best = g
-		}
-	}
-	return best, true
-}
-
-// BuildAll builds panels for snaps, preserving order.
-func BuildAll(snaps []core.UsageSnapshot, opt Options) []Account {
-	out := make([]Account, 0, len(snaps))
-	for _, s := range snaps {
-		out = append(out, Build(s, opt))
-	}
-	return out
-}
-
-// Build turns one snapshot into a panel.
-func Build(snap core.UsageSnapshot, opt Options) Account {
-	b := builder{snap: snap, widget: specs()[snap.ProviderID].Dashboard, opt: opt, now: opt.now(), used: map[string]bool{}}
-
-	a := Account{
-		Key:          snap.ProviderID + ":" + snap.AccountID,
-		ProviderID:   snap.ProviderID,
-		ProviderName: ProviderName(snap.ProviderID),
-		AccountID:    snap.AccountID,
-		Status:       snap.Status,
-		Plan:         planName(snap),
-		UpdatedAt:    snap.Timestamp,
-	}
-	a.Gauges = b.gauges()
-	a.Resets = b.allResets(a.Gauges)
-	a.StaleFor = staleFor(snap, b.now)
-	a.Error = errorLine(a, snap.Message)
-	a.Badge, a.Tone = badge(a)
-	return a
-}
-
-// Filter returns accounts matching query across account ID, provider, and badge.
-func Filter(accounts []Account, query string) []Account {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
-		return accounts
-	}
-	var out []Account
-	for _, a := range accounts {
-		hay := strings.ToLower(a.AccountID + " " + a.ProviderID + " " + a.ProviderName + " " + a.Badge)
-		if strings.Contains(hay, q) {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-type builder struct {
-	snap   core.UsageSnapshot
-	widget core.DashboardWidget
-	opt    Options
-	now    time.Time
-	// used marks metric keys drawn as gauges.
-	used map[string]bool
-}
-
-// gauges lists the provider's quota windows in widget priority order.
-func (b *builder) gauges() []Gauge {
-	var out []Gauge
-	for _, spec := range b.widget {
-		key, label := spec[0], spec[1]
-		met, ok := b.snap.Metrics[key]
-		if !ok {
-			continue
-		}
-		usedPct := met.UsedPercent()
-		if usedPct < 0 {
-			continue
-		}
-		b.used[key] = true
-		resetAt := resetFor(b.snap, key)
-		if !resetAt.IsZero() && !resetAt.After(b.now) {
-			usedPct = 0 // the window rolled over since the last poll
-		}
-		usedPct = math.Max(0, math.Min(100, usedPct))
-		g := Gauge{
-			Key:         key,
-			Label:       label,
-			UsedPercent: usedPct,
-			Percent:     100 - usedPct,
-			Caption:     fmt.Sprintf("%s%% left", formatPercent(100-usedPct)),
-			ResetAt:     resetAt,
-			Window:      shortWindow(key, met.Window),
-			Tone:        b.opt.remainingTone(100 - usedPct),
-		}
-		if b.opt.UsedMode {
-			g.Percent = usedPct
-			g.Caption = fmt.Sprintf("%s%% used", formatPercent(usedPct))
-		}
-		if resetAt.After(b.now) {
-			g.ResetIn = formatDuration(resetAt.Sub(b.now))
-		}
-		out = append(out, g)
-	}
-	return out
-}
-
-func resetFor(snap core.UsageSnapshot, key string) time.Time {
-	if t, ok := snap.Resets[key]; ok {
-		return t
-	}
-	return snap.Resets[key+"_reset"]
-}
-
-// extraResets lists reset times not already shown on a gauge, such as
-// billing cycles.
-func (b *builder) extraResets() []Reset {
-	onGauge := map[string]bool{}
-	gaugeTimes := map[int64]bool{}
-	for _, spec := range b.widget {
-		if key := spec[0]; b.used[key] {
-			onGauge[key] = true
-			onGauge[key+"_reset"] = true
-			if t := resetFor(b.snap, key); !t.IsZero() {
-				gaugeTimes[t.Unix()/60] = true
-			}
-		}
-	}
-	var out []Reset
-	for _, key := range slices.Sorted(maps.Keys(b.snap.Resets)) {
-		t := b.snap.Resets[key]
-		if onGauge[key] || t.IsZero() || !t.After(b.now) || gaugeTimes[t.Unix()/60] {
-			continue
-		}
-		title := titleCase(key)
-		out = append(out, b.reset(core.FirstNonEmpty(shortWindow(key, ""), title), title, t))
-	}
-	return out
-}
-
-func (b *builder) reset(label, title string, at time.Time) Reset {
-	in := at.Sub(b.now)
-	return Reset{Label: label, Title: title, In: formatDuration(in), At: at, Urgent: in < time.Hour}
-}
-
-// allResets merges gauge resets with other reset times, soonest first.
-func (b *builder) allResets(gauges []Gauge) []Reset {
-	var out []Reset
-	for _, g := range gauges {
-		if g.ResetAt.After(b.now) {
-			out = append(out, b.reset(core.FirstNonEmpty(g.Window, g.Label), g.Label, g.ResetAt))
-		}
-	}
-	out = append(out, b.extraResets()...)
-	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
-	// Providers often report one reset under several keys; show it once.
-	seen := map[int64]bool{}
-	uniq := out[:0]
-	for _, r := range out {
-		k := r.At.Unix() / 60
-		if !seen[k] {
-			seen[k] = true
-			uniq = append(uniq, r)
-		}
-	}
-	return uniq
-}
-
-// shortWindow names a quota period compactly ("5h", "7d", "30d") from its
-// metric key and window, or "" when it can't tell.
-func shortWindow(key, window string) string {
-	s := strings.ToLower(key + " " + window)
-	switch {
-	case strings.Contains(s, "5h"), strings.Contains(s, "five_hour"), strings.Contains(s, "5-hour"), strings.Contains(s, "primary"), strings.Contains(s, "block"):
-		return "5h"
-	case strings.Contains(s, "7d"), strings.Contains(s, "seven_day"), strings.Contains(s, "week"), strings.Contains(s, "secondary"):
-		return "7d"
-	case strings.Contains(s, "30d"), strings.Contains(s, "month"), strings.Contains(s, "billing"), strings.Contains(s, "cycle"):
-		return "30d"
-	case strings.Contains(s, "24h"), strings.Contains(s, "daily"), strings.Contains(s, "1d"):
-		return "1d"
-	}
-	return ""
-}
-
-func planName(snap core.UsageSnapshot) string {
-	for _, key := range []string{"plan_tier", "plan_type", "plan", "plan_name", "membership_type"} {
-		if v := strings.TrimSpace(snap.Attributes[key]); v != "" {
-			return strings.ToUpper(v[:1]) + v[1:]
-		}
-	}
-	return ""
-}
-
-// staleAfter lets a failed poll or two pass before quotas are called stale.
-const staleAfter = 5 * time.Minute
-
-// staleFor returns the age of reused quota numbers, or "" when they're live.
-func staleFor(snap core.UsageSnapshot, now time.Time) string {
-	asOf, err := time.Parse(time.RFC3339, snap.Diagnostics[core.DiagnosticQuotaAsOf])
-	if err != nil || now.Sub(asOf) < staleAfter {
-		return ""
-	}
-	return formatDuration(now.Sub(asOf))
-}
-
-func badge(a Account) (string, Tone) {
-	if a.StaleFor != "" && a.Status != core.StatusAuth && a.Status != core.StatusError {
-		return "STALE " + a.StaleFor, ToneWarn
-	}
-	switch a.Status {
-	case core.StatusOK:
-		if g, ok := a.tightest(); ok && g.Tone != ToneOK {
-			return "LOW", ToneWarn
-		}
-		return "OK", ToneOK
-	case core.StatusNearLimit:
-		return "LOW", ToneWarn
-	case core.StatusLimited:
-		if g, ok := a.tightest(); ok && g.RemainingPercent() <= 0.5 {
-			return strings.ToUpper(g.Label) + " LIMIT", ToneCrit
-		}
-		return "LIMIT", ToneCrit
-	case core.StatusAuth:
-		return "SIGN IN", ToneWarn
-	case core.StatusError:
-		return "ERROR", ToneCrit
-	default:
-		return "…", ToneDim
-	}
-}
-
-const maxErrorLen = 160
-
-// errorLine is the short note shown on a row that needs attention. Healthy
-// accounts have none.
-func errorLine(a Account, message string) string {
-	msg := strings.Join(strings.Fields(message), " ")
-	switch {
-	case a.StaleFor != "":
-		note := "Quota numbers are " + a.StaleFor + " old"
-		if msg != "" {
-			note += " · " + msg
-		}
-		msg = note
-	case a.Status == core.StatusLimited && anyExhausted(a.Gauges):
-		return "" // the empty bar already says it
-	case a.Status == core.StatusAuth, a.Status == core.StatusError, a.Status == core.StatusLimited:
-	default:
-		return ""
-	}
-	if r := []rune(msg); len(r) > maxErrorLen {
-		msg = string(r[:maxErrorLen-1]) + "…"
-	}
-	return msg
-}
-
-func anyExhausted(gauges []Gauge) bool {
-	return slices.ContainsFunc(gauges, func(g Gauge) bool { return g.UsedPercent >= 100 })
-}
-
-func formatPercent(p float64) string {
-	if p >= 10 || p == math.Trunc(p) {
-		return strconv.FormatFloat(math.Round(p), 'f', 0, 64)
-	}
-	s := fmt.Sprintf("%.1f", p)
-	return strings.TrimRight(strings.TrimRight(s, "0"), ".")
-}
-
-// formatDuration renders a countdown with its two largest units: 9d 4h, 1h 4m.
-func formatDuration(d time.Duration) string {
-	if d < time.Minute {
-		return "<1m"
-	}
-	days := int(d.Hours()) / 24
-	hours := int(d.Hours()) % 24
-	mins := int(d.Minutes()) % 60
-	switch {
-	case days > 0:
-		return fmt.Sprintf("%dd %dh", days, hours)
-	case hours > 0:
-		return fmt.Sprintf("%dh %dm", hours, mins)
-	default:
-		return fmt.Sprintf("%dm", mins)
-	}
-}
-
-// Options carries the dashboard settings that affect what is shown.
-type Options struct {
-	// UsedMode draws gauges as used percent instead of remaining.
-	UsedMode bool
-	// WarnThreshold and CritThreshold are remaining fractions (e.g. 0.20).
-	WarnThreshold float64
-	CritThreshold float64
-	Now           time.Time
-}
-
-// OptionsFromConfig derives display options from the user's config.
-func OptionsFromConfig(cfg config.Config) Options {
-	return Options{
-		UsedMode:      cfg.Dashboard.UsageMode == config.UsageModeUsed,
-		WarnThreshold: cfg.UI.WarnThreshold,
-		CritThreshold: cfg.UI.CritThreshold,
-	}
-}
-
-func (o Options) now() time.Time {
-	if o.Now.IsZero() {
-		return time.Now()
-	}
-	return o.Now
-}
-
-func (o Options) thresholds() (warn, crit float64) {
-	warn, crit = o.WarnThreshold, o.CritThreshold
-	if warn <= 0 {
-		warn = 0.20
-	}
-	if crit <= 0 {
-		crit = 0.05
-	}
-	return warn, crit
-}
-
-// remainingTone colours a quota by how much of it is left.
-func (o Options) remainingTone(remainingPct float64) Tone {
-	warn, crit := o.thresholds()
-	switch {
-	case remainingPct <= crit*100:
-		return ToneCrit
-	case remainingPct <= warn*100:
-		return ToneWarn
-	default:
-		return ToneOK
-	}
-}
-
-var specs = sync.OnceValue(func() map[string]core.ProviderSpec {
-	out := map[string]core.ProviderSpec{}
-	for _, p := range providers.AllProviders() {
-		out[p.ID()] = p.Spec()
-	}
-	return out
-})
-
-// ProviderName returns the provider's display name.
-func ProviderName(providerID string) string {
-	return cmp.Or(specs()[providerID].Name, providerID)
-}
-
-// titleCase turns a metric key such as key_expires into "Key Expires".
-func titleCase(key string) string {
-	words := strings.Split(key, "_")
-	for i, w := range words {
-		if w != "" {
-			words[i] = strings.ToUpper(w[:1]) + w[1:]
-		}
-	}
-	return strings.Join(words, " ")
-}
-
-// Visible returns the snapshots the dashboard should show, in display order:
-// configured accounts first (in dashboard order), then any others by ID.
-// Accounts hidden in the dashboard settings are dropped.
-func Visible(cfg config.Config, snaps []core.UsageSnapshot) []core.UsageSnapshot {
-	enabled := map[string]bool{}
-	rank := map[string]int{}
-	next := 0
-	for _, p := range cfg.Dashboard.Providers {
-		if p.AccountID == "" {
-			continue
-		}
-		enabled[p.AccountID] = p.Enabled
-		if _, ok := rank[p.AccountID]; !ok {
-			rank[p.AccountID] = next
-			next++
-		}
-	}
-	for _, a := range core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts) {
-		if _, ok := rank[a.ID]; !ok && a.ID != "" {
-			rank[a.ID] = next
-			next++
-		}
-	}
-
-	out := make([]core.UsageSnapshot, 0, len(snaps))
-	for _, s := range snaps {
-		id := strings.TrimSpace(s.AccountID)
-		if id == "" {
-			continue
-		}
-		if on, ok := enabled[id]; ok && !on {
-			continue
-		}
-		out = append(out, s)
-	}
-	rankOf := func(s core.UsageSnapshot) int {
-		if r, ok := rank[s.AccountID]; ok {
-			return r
-		}
-		return len(rank)
-	}
-	slices.SortStableFunc(out, func(a, b core.UsageSnapshot) int {
-		return cmp.Or(cmp.Compare(rankOf(a), rankOf(b)), cmp.Compare(a.AccountID, b.AccountID))
-	})
-	return out
-}
-
-// OrderByProvider groups accounts by provider. Providers named in order come
-// first, in that order; the rest follow in first-seen order. Account order
-// within a provider is kept.
-func OrderByProvider(accounts []Account, order []string) []Account {
-	rank := map[string]int{}
-	for i, id := range order {
-		if id = strings.TrimSpace(id); id != "" {
-			if _, ok := rank[id]; !ok {
-				rank[id] = i - len(order)
-			}
-		}
-	}
-	for i, a := range accounts {
-		if _, ok := rank[a.ProviderID]; !ok {
-			rank[a.ProviderID] = i
-		}
-	}
-	out := slices.Clone(accounts)
-	slices.SortStableFunc(out, func(a, b Account) int { return cmp.Compare(rank[a.ProviderID], rank[b.ProviderID]) })
-	return out
 }

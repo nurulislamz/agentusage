@@ -1,231 +1,97 @@
 #!/usr/bin/env bash
-# Tests for scripts/box.sh. Run from repo root: ./scripts/box_test.sh
-set -euo pipefail
+# Tests box.sh with fake tools in a temporary home: ./scripts/box_test.sh
+set -uo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BOX="$ROOT/scripts/box.sh"
-PASS=0
-FAIL=0
+box=$(cd "$(dirname "$0")" && pwd)/box.sh
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export HOME=$work/home XDG_RUNTIME_DIR=$work/run BWRAP_BIN=$work/tools/bwrap PATH=$work/home/.local/bin:$work/tools:/usr/bin:/bin
+unset NAME BOX_INSTALL_DIR
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$work/tools"
+printf '#!/bin/bash\nprintf "[%%s]" "$@"\n' >"$BWRAP_BIN"
+for tool in agent agy codex; do printf '#!/bin/sh\n' >"$work/tools/$tool"; done
+chmod +x "$work"/tools/*
+checks=0 failed=0
 
-assert_eq() {
-  local got="$1" want="$2" msg="$3"
-  if [ "$got" = "$want" ]; then
-    PASS=$((PASS + 1))
-    return 0
-  fi
-  FAIL=$((FAIL + 1))
-  printf 'FAIL: %s\n  got:  %q\n  want: %q\n' "$msg" "$got" "$want" >&2
-}
-
-assert_fail() {
-  local msg="$1"
+# check STATUS TEXT... -- COMMAND... looks for each text in the output, or its
+# absence after "!".
+check() {
+  local want=$1 texts=() out got text
   shift
-  if "$@" >/tmp/box_test_out.$$ 2>/tmp/box_test_err.$$; then
-    FAIL=$((FAIL + 1))
-    printf 'FAIL: %s (expected non-zero)\n' "$msg" >&2
-    return 0
-  fi
-  PASS=$((PASS + 1))
-}
-
-assert_ok() {
-  local msg="$1"
+  while [ "$1" != -- ]; do texts+=("$1") && shift; done
   shift
-  if "$@"; then
-    PASS=$((PASS + 1))
-    return 0
-  fi
-  FAIL=$((FAIL + 1))
-  printf 'FAIL: %s\n' "$msg" >&2
+  out=$("$@" 2>&1)
+  got=$?
+  checks=$((checks + 1))
+  [ $got = "$want" ] || texts+=("exit status $want, not $got")
+  for text in "${texts[@]}"; do
+    if [[ $text == !* && $out != *"${text#!}"* || $text != !* && $out == *"$text"* ]]; then continue; fi
+    failed=$((failed + 1))
+    printf 'FAIL: %s\n  want: %s\n  got:  %s\n' "$*" "$text" "$out" >&2
+  done
 }
 
-if [ ! -x "$BOX" ]; then
-  echo "FAIL: $BOX is missing or not executable" >&2
-  exit 1
-fi
+# `make box` installs the CLI and passes the command on.
+echo '# mine' >"$HOME/.bashrc"
+check 0 "Installed agent-box" "export PATH=" "Created Cursor box 'physics'" "Launch with: agent-box physics" -- env PATH=/usr/bin:/bin "$box" add agent-box physics
+check 0 '# mine' 'export PATH="$HOME/.local/bin:$PATH"' -- cat "$HOME/.bashrc"
+check 0 "!Installed" "!export" "'more' in" -- "$box" cursor more
+check 0 "agy-box chaos" -- "$box" add Agy chaos
+check 0 "codex-box env" -- env NAME=env "$box" codex-box
+check 0 "Usage:" -- "$box"
+check 1 "missing box name" -- "$box" add agent-box
+check 1 "unknown box kind 'nope'" -- "$box" add nope x
+check 1 "unknown box kind ''" -- "$box" rm
+check 0 "Installed codex-box -> $work/bin/codex-box" "!export" -- env BOX_INSTALL_DIR="$work/bin" PATH=/usr/bin:/bin "$box" list codex
+check 0 "Cursor Boxes" "Antigravity Boxes" "Codex Boxes" "physics              Initialized        $HOME/.agent-containers/physics" -- "$box" list
+check 0 "Removed box 'more'" -- "$box" rm cursor-box more
+check 0 "does not exist" -- "$box" rm cursor-box more
 
-WORKDIR="$(mktemp -d)"
-SCRIPTS="$WORKDIR/scripts"
-BINDST="$WORKDIR/bin"
-trap 'rm -rf "$WORKDIR" /tmp/box_test_out.$$ /tmp/box_test_err.$$' EXIT
+# States, names and help.
+touch "$HOME/.agent-containers/physics/.cursor/cli-config.json" "$HOME/.agy-containers/chaos/.gemini/oauth_creds.json" "$HOME/.codex-containers/env/.codex/config.toml"
+mkdir "$HOME/.codex-containers/bare"
+check 0 "physics              Configured" "!more" -- agent-box list
+check 0 "chaos                Authenticated" -- agy-box ls
+check 0 "env                  Configured" "bare                 Ready" -- codex-box -l
+check 0 "already exists" -- codex-box add env
+check 0 "none yet" -- env HOME="$work/new" "$work/home/.local/bin/agy-box" list
+check 0 "Usage:" "cursor-box add" -- cursor-box
+check 1 "does not exist (create it with: agy-box add gone)" -- agy-box gone
+for name in "" -x .. ../../home a/b; do check 1 "invalid box name '$name'" -- codex-box rm "$name"; done
+check 0 "chaos" -- agy-box list
 
-mkdir -p "$SCRIPTS" "$BINDST"
-for kind in agent-box agy-box codex-box; do
-  cat >"$SCRIPTS/$kind" <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "\$*" >"$WORKDIR/${kind}.invoked"
-printf '%s\n' "\$0" >"$WORKDIR/${kind}.exe"
-EOF
-  chmod +x "$SCRIPTS/$kind"
-done
+# A box gets the user's skills. Its own files stay, unless they are older.
+mkdir -p "$HOME"/.gemini/config/other "$HOME"/.codex/{rules,packages/bin} "$work/skills"
+ln -s "$work/skills" "$HOME/.gemini/config/skills"
+echo skill >"$work/skills/a"
+echo rule >"$HOME/.codex/rules/r"
+echo agents >"$HOME/.codex/AGENTS.md"
+echo secret >"$HOME/.codex/auth.json"
+check 0 "Created" -- agy-box add second
+check 0 skill -- cat "$HOME/.agy-containers/second/.gemini/config/skills/a"
+check 2 "No such file" -- ls "$HOME/.agy-containers/second/.gemini/config/other"
+echo own | tee "$HOME"/.agy-containers/second/.gemini/config/skills/{a,b} >/dev/null
+touch -d '1 hour ago' "$work/skills/a" "$HOME/.agy-containers/second/.gemini/config/skills/b"
+echo new >"$work/skills/b"
+check 0 skill -- cat "$work/skills/a"
 
-# Isolated PATH: make box must install the bundled CLI, not require it already on PATH.
-export PATH="/usr/bin:/bin"
-export BOX_SCRIPTS_DIR="$SCRIPTS"
-export BOX_INSTALL_DIR="$BINDST"
-unset NAME || true
+# Launching.
+home="[--bind][$HOME][$HOME]"
+check 0 "[--ro-bind][/][/][--dev][/dev]" "$home" "[--bind][$HOME/.agent-containers/physics/.cursor][$HOME/.cursor]" "[$HOME/.config/cursor]" "[$HOME/.config/Cursor]" "!$XDG_RUNTIME_DIR" \
+  "[--setenv][AGENT_CLI_CREDENTIAL_STORE][file]" "[CURSOR_ACCOUNT][physics]" "[--chdir][$PWD][$work/tools/agent][--auto-review][--trust][--approve-mcps][-p][two words]" -- agent-box physics -p "two words"
+check 0 "[AGENT_ACCOUNT][physics]" -- cursor-box physics
+check 0 "[--dev-bind][/dev][/dev]" "![--dev][/dev]" "$home[--bind][$XDG_RUNTIME_DIR][$XDG_RUNTIME_DIR]" "[--bind][$HOME/.agy-containers/second/.gemini][$HOME/.gemini]" \
+  "[AGY_ACCOUNT][second]" "[$work/tools/agy][--dangerously-skip-permissions][go]" -- agy-box second go
+check 0 $'own\nnew' -- cat "$HOME"/.agy-containers/second/.gemini/config/skills/{a,b}
+check 0 "[--bind][$HOME/.codex-containers/env/.codex][$HOME/.codex][--setenv][CODEX_ACCOUNT][env][--ro-bind][$HOME/.codex/packages][$HOME/.codex/packages]" "[$work/tools/codex][login][--device]" -- codex-box login env --device
+check 0 "rule" "agents" -- cat "$HOME"/.codex-containers/env/.codex/{rules/r,AGENTS.md}
+check 2 "No such file" -- ls "$HOME/.codex-containers/env/.codex/auth.json"
+mkdir "$HOME/.codex/own"
+mv "$work/tools/codex" "$HOME/.codex/own/codex"
+ln -s "$HOME/.codex/own/codex" "$HOME/.local/bin/codex"
+check 0 "[--ro-bind][$HOME/.codex/own][$HOME/.codex/own]" "[$HOME/.local/bin/codex]" -- codex-box env
+rm "$work/tools/agy"
+check 1 "not installed" -- agy-box second
 
-run_box() {
-  env -u NAME PATH="$PATH" BOX_SCRIPTS_DIR="$BOX_SCRIPTS_DIR" BOX_INSTALL_DIR="$BOX_INSTALL_DIR" "$BOX" "$@"
-}
-
-# add with positional name — installs CLI then invokes it
-assert_ok "add agent-box positional" run_box add agent-box physics
-assert_eq "$(cat "$WORKDIR/agent-box.invoked")" "add physics" "agent-box invoked with add physics"
-assert_ok "installed agent-box to BOX_INSTALL_DIR" test -x "$BINDST/agent-box"
-assert_eq "$(cat "$WORKDIR/agent-box.exe")" "$BINDST/agent-box" "invoked the installed copy, not PATH"
-
-# aliases
-assert_ok "add agy alias" run_box add agy chaos
-assert_eq "$(cat "$WORKDIR/agy-box.invoked")" "add chaos" "agy-box invoked"
-assert_ok "installed agy-box" test -x "$BINDST/agy-box"
-
-assert_ok "add cursor alias" run_box add cursor-box nurulz
-assert_eq "$(cat "$WORKDIR/agent-box.invoked")" "add nurulz" "cursor-box maps to agent-box"
-
-assert_ok "add codex alias" run_box add codex dev
-assert_eq "$(cat "$WORKDIR/codex-box.invoked")" "add dev" "codex maps to codex-box"
-assert_ok "installed codex-box" test -x "$BINDST/codex-box"
-
-# NAME env
-assert_ok "add NAME env" env PATH="$PATH" BOX_SCRIPTS_DIR="$SCRIPTS" BOX_INSTALL_DIR="$BINDST" NAME=fromenv "$BOX" add agent-box
-assert_eq "$(cat "$WORKDIR/agent-box.invoked")" "add fromenv" "NAME env used when no positional"
-
-# missing name
-assert_fail "add without name" run_box add agent-box
-grep -q "missing box name" /tmp/box_test_err.$$ || {
-  FAIL=$((FAIL + 1))
-  echo "FAIL: missing-name error should mention 'missing box name'" >&2
-}
-
-# unknown kind
-assert_fail "unknown kind" run_box add nope-box foo
-grep -qi "unknown" /tmp/box_test_err.$$ || {
-  FAIL=$((FAIL + 1))
-  echo "FAIL: unknown kind should say unknown" >&2
-}
-
-# missing bundled CLI
-assert_fail "missing bundled cli" env PATH="/usr/bin:/bin" BOX_SCRIPTS_DIR="$WORKDIR/empty" BOX_INSTALL_DIR="$BINDST" "$BOX" add agent-box physics
-grep -qi "bundled" /tmp/box_test_err.$$ || {
-  FAIL=$((FAIL + 1))
-  echo "FAIL: missing bundled CLI should mention bundled" >&2
-}
-
-# list
-assert_ok "list agent-box" run_box list agent-box
-assert_eq "$(cat "$WORKDIR/agent-box.invoked")" "list" "list invokes kind list"
-
-# rm
-assert_ok "rm agent-box" run_box rm agent-box physics
-assert_eq "$(cat "$WORKDIR/agent-box.invoked")" "rm physics" "rm invokes kind rm"
-
-# kind as first arg means add
-assert_ok "implicit add" run_box agent-box implicit
-assert_eq "$(cat "$WORKDIR/agent-box.invoked")" "add implicit" "bare kind is add"
-
-# persist ~/.local/bin on PATH in shell rc when installing to the default location
-RC_HOME="$WORKDIR/home"
-mkdir -p "$RC_HOME"
-touch "$RC_HOME/.bashrc"
-assert_ok "install updates bashrc" \
-  env HOME="$RC_HOME" PATH="/usr/bin:/bin" BOX_SCRIPTS_DIR="$SCRIPTS" BOX_INSTALL_DIR="$RC_HOME/.local/bin" \
-  "$BOX" add agent-box rcpath
-assert_ok "bashrc mentions .local/bin" grep -q 'HOME/.local/bin' "$RC_HOME/.bashrc"
-# --- Real box script shell fixture tests (fake tools, temporary HOME) ---
-BOX_HOME="$WORKDIR/box_home"
-FAKE_BIN="$WORKDIR/fake_bin"
-mkdir -p "$BOX_HOME" "$FAKE_BIN"
-
-cat >"$FAKE_BIN/bwrap" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >"$BOX_TEST_LOG"
-EOF
-chmod +x "$FAKE_BIN/bwrap"
-
-cat >"$FAKE_BIN/agy" <<'EOF'
-#!/usr/bin/env bash
-exit 0
-EOF
-chmod +x "$FAKE_BIN/agy"
-
-cat >"$FAKE_BIN/agent" <<'EOF'
-#!/usr/bin/env bash
-exit 0
-EOF
-chmod +x "$FAKE_BIN/agent"
-
-cat >"$FAKE_BIN/codex" <<'EOF'
-#!/usr/bin/env bash
-exit 0
-EOF
-chmod +x "$FAKE_BIN/codex"
-
-export BOX_TEST_LOG="$WORKDIR/bwrap.log"
-REAL_AGY_BOX="$ROOT/scripts/boxes/agy-box"
-REAL_AGENT_BOX="$ROOT/scripts/boxes/agent-box"
-REAL_CODEX_BOX="$ROOT/scripts/boxes/codex-box"
-
-# 1. Shell syntax check
-assert_ok "agy-box syntax" bash -n "$REAL_AGY_BOX"
-assert_ok "agent-box syntax" bash -n "$REAL_AGENT_BOX"
-assert_ok "codex-box syntax" bash -n "$REAL_CODEX_BOX"
-
-# 2. agy-box add does not inject statusline
-assert_ok "agy-box add devbox" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" BWRAP_BIN="$FAKE_BIN/bwrap" "$REAL_AGY_BOX" add devbox
-AGY_SETTINGS="$BOX_HOME/.agy-containers/devbox/.gemini/antigravity-cli/settings.json"
-if [ -f "$AGY_SETTINGS" ]; then
-  assert_fail "agy-box add does not create statusLine" grep -q '"statusLine"' "$AGY_SETTINGS"
-else
-  PASS=$((PASS + 1))
-fi
-
-# 3. agy-box launch preserves custom settings and does not inject statusline
-mkdir -p "$(dirname "$AGY_SETTINGS")"
-cat >"$AGY_SETTINGS" <<'EOF'
-{
-  "customKey": "customVal"
-}
-EOF
-assert_ok "agy-box launch devbox" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" BWRAP_BIN="$FAKE_BIN/bwrap" "$REAL_AGY_BOX" devbox
-assert_ok "agy-box invoked fake bwrap" test -s "$BOX_TEST_LOG"
-assert_fail "agy-box launch did not inject statusLine" grep -q '"statusLine"' "$AGY_SETTINGS"
-assert_ok "agy-box launch preserved customKey" grep -q '"customVal"' "$AGY_SETTINGS"
-
-# 4. agent-box add does not inject statusline
-assert_ok "agent-box add devbox" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" BWRAP_BIN="$FAKE_BIN/bwrap" "$REAL_AGENT_BOX" add devbox
-CURSOR_CONFIG="$BOX_HOME/.agent-containers/devbox/.cursor/cli-config.json"
-if [ -f "$CURSOR_CONFIG" ]; then
-  assert_fail "agent-box add does not create statusLine" grep -q '"statusLine"' "$CURSOR_CONFIG"
-else
-  PASS=$((PASS + 1))
-fi
-
-# 5. agent-box launch preserves custom statusLine command and does not overwrite
-mkdir -p "$(dirname "$CURSOR_CONFIG")"
-cat >"$CURSOR_CONFIG" <<'EOF'
-{
-  "statusLine": {
-    "command": "custom-status-cmd"
-  }
-}
-EOF
-: >"$BOX_TEST_LOG"
-assert_ok "agent-box launch devbox" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" BWRAP_BIN="$FAKE_BIN/bwrap" "$REAL_AGENT_BOX" devbox
-assert_ok "agent-box invoked fake bwrap" test -s "$BOX_TEST_LOG"
-assert_ok "agent-box launch preserved custom statusLine command" grep -q 'custom-status-cmd' "$CURSOR_CONFIG"
-assert_fail "agent-box launch did not inject openusage statusline" grep -q 'openusage cursor statusline' "$CURSOR_CONFIG"
-
-# 6. codex-box add creates profile and .codex dir
-assert_ok "codex-box add devbox" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" BWRAP_BIN="$FAKE_BIN/bwrap" "$REAL_CODEX_BOX" add devbox
-assert_ok "codex-box creates .codex directory" test -d "$BOX_HOME/.codex-containers/devbox/.codex"
-
-# 7. codex-box launch invokes bwrap
-: >"$BOX_TEST_LOG"
-assert_ok "codex-box launch devbox" env HOME="$BOX_HOME" PATH="$FAKE_BIN:$PATH" BWRAP_BIN="$FAKE_BIN/bwrap" "$REAL_CODEX_BOX" devbox
-assert_ok "codex-box invoked fake bwrap" test -s "$BOX_TEST_LOG"
-assert_ok "codex-box binds profile .codex" grep -q -- "$BOX_HOME/.codex-containers/devbox/.codex" "$BOX_TEST_LOG"
-
-echo
-echo "passed=$PASS failed=$FAIL"
-[ "$FAIL" -eq 0 ]
+echo "$checks checks, $failed failed"
+[ $failed = 0 ]

@@ -2,564 +2,451 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/daemon"
-	"github.com/nurulislamz/agentusage/internal/webserve"
 )
 
-var removedCommands = []string{
-	"blocks",
-	"completion",
-	"cursor",
-	"export",
-	"hub",
-	"hub-view",
-	"integrations",
-	"monthly",
-	"daily",
-	"detect",
-	"pricing",
-	"session",
-	"statusline",
-	"telemetry",
-	"tmux",
-	"version",
-	"weekly",
+// This binary is also agentusage itself, for tests that need it to run.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && (os.Args[1] == "serve" || os.Args[1] == "daemon") {
+		if NewRootCommand().Execute() != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
 }
 
-var retainedCommands = []string{
-	"daemon",
-	"doctor",
-	"get",
-	"help",
-	"list",
-	"login",
-	"logout",
-	"serve",
-}
-
-var visibleEverydayCommands = []string{"doctor", "get", "list", "serve"}
-var visibleAdminCommands = []string{"daemon"}
-
-func TestRootCommands_RemovedCommandsNotPresent(t *testing.T) {
-	var commandNames []string
-	for _, c := range NewRootCommand().Commands() {
-		commandNames = append(commandNames, c.Name())
-	}
-	for _, removed := range removedCommands {
-		if slices.Contains(commandNames, removed) {
-			t.Errorf("expected command %q to be removed, but it was present", removed)
-		}
-	}
-}
-
-func TestRootCommands_RetainedCommandsPresent(t *testing.T) {
-	var commandNames []string
-	for _, c := range NewRootCommand().Commands() {
-		commandNames = append(commandNames, c.Name())
-	}
-	for _, retained := range retainedCommands {
-		if !slices.Contains(commandNames, retained) {
-			t.Errorf("expected command %q to be present, missing from %v", retained, commandNames)
-		}
-	}
-	if len(commandNames) != len(retainedCommands) {
-		t.Errorf("expected %d commands (%v), got %d (%v)", len(retainedCommands), retainedCommands, len(commandNames), commandNames)
-	}
-}
-
-func TestRootCommands_ExecuteRemovedCommandsReturnError(t *testing.T) {
-	for _, removed := range removedCommands {
-		t.Run(removed, func(t *testing.T) {
-			root := NewRootCommand()
-			var out bytes.Buffer
-			root.SetOut(&out)
-			root.SetErr(&out)
-			root.SetArgs([]string{removed})
-
-			err := root.Execute()
-			if err == nil || !strings.Contains(err.Error(), "unknown command") {
-				t.Fatalf("executing %q: err = %v, want unknown command", removed, err)
-			}
-		})
-	}
-}
-
-func TestRootCommands_HelpOutputGroupsAndCompatibility(t *testing.T) {
-	root := NewRootCommand()
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(&out)
-	root.SetArgs([]string{"--help"})
-
-	if err := root.Execute(); err != nil {
-		t.Fatalf("unexpected error running --help: %v", err)
-	}
-	helpOutput := out.String()
-	for _, heading := range []string{"Everyday Commands:", "Advanced Service Administration:"} {
-		if !strings.Contains(helpOutput, heading) {
-			t.Errorf("missing %q in help output", heading)
-		}
-	}
-	for _, removed := range removedCommands {
-		if strings.Contains(helpOutput, "\n  "+removed+" ") {
-			t.Errorf("removed command %q found in help output", removed)
-		}
-	}
-	for _, c := range append(visibleEverydayCommands, visibleAdminCommands...) {
-		if !strings.Contains(helpOutput, c) {
-			t.Errorf("visible command %q missing from help output", c)
-		}
-	}
-}
-
-func TestDoctorCommandExecution(t *testing.T) {
-	var buf bytes.Buffer
-	runDoctorDiagnostics(&buf)
-	output := buf.String()
-
-	for _, want := range []string{"agentUsage Doctor", "[ OK ] System:", "Result:"} {
-		if !strings.Contains(output, want) {
-			t.Errorf("missing %q in doctor output:\n%s", want, output)
-		}
-	}
-	for _, gone := range []string{"Statusline", "tmux Integration"} {
-		if strings.Contains(output, gone) {
-			t.Errorf("doctor output should not contain %q", gone)
-		}
-	}
-}
-
-func TestDoctorCheckerFormatting(t *testing.T) {
-	var buf bytes.Buffer
-	d := &doctorChecker{out: &buf}
-
-	d.ok("check 1: %s", "passed")
-	d.info("check 2: %s", "informational")
-	d.warn("check 3: %s", "warning")
-	d.fail("check 4: %s", "failed")
-
-	if d.okCount != 1 || d.warnCount != 1 || d.failCount != 1 {
-		t.Errorf("counts = ok:%d warn:%d fail:%d, want 1/1/1", d.okCount, d.warnCount, d.failCount)
-	}
-	out := buf.String()
-	for _, want := range []string{"[ OK ] check 1: passed", "[INFO] check 2: informational", "[WARN] check 3: warning", "[FAIL] check 4: failed"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q in %s", want, out)
-		}
-	}
-}
-
-func TestFormatFileSize(t *testing.T) {
-	for _, tt := range []struct {
-		bytes    int64
-		expected string
-	}{
-		{500, "500 B"},
-		{1024, "1.0 KB"},
-		{1024 * 1024, "1.0 MB"},
-		{5 * 1024 * 1024, "5.0 MB"},
+// newHome makes an empty home folder, where only scripts are found as tools.
+func newHome(t *testing.T, scripts map[string]string) string {
+	t.Helper()
+	home := t.TempDir()
+	bin := filepath.Join(home, "bin")
+	for name, value := range map[string]string{
+		"HOME": home, "XDG_STATE_HOME": home + "/state", "PATH": bin + ":/usr/bin:/bin", "AGENTUSAGE_DETECT_BIN_DIRS": bin,
+		"CODEX_CONFIG_DIR": "", "CURSOR_CONFIG_DIR": "", "ANTIGRAVITY_CONFIG_DIR": "", "AGENTUSAGE_SERVE_TOKEN": "", "AGENTUSAGE_SERVE_BASE_PATH": "",
 	} {
-		if got := formatFileSize(tt.bytes); got != tt.expected {
-			t.Errorf("formatFileSize(%d) = %q, want %q", tt.bytes, got, tt.expected)
-		}
+		t.Setenv(name, value)
+	}
+	for name, script := range scripts {
+		write(t, filepath.Join(bin, name), "#!/bin/sh\n"+script+"\n")
+	}
+	return home
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestDoctorCommand_DetectFlag(t *testing.T) {
-	command := newDoctorCommand()
-	var buf bytes.Buffer
-	command.SetOut(&buf)
-	command.SetArgs([]string{"--detect"})
+func run(args ...string) (string, error) {
+	var out bytes.Buffer
+	root := NewRootCommand()
+	root.SetOut(&out)
+	root.SetErr(io.Discard)
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), err
+}
 
-	if err := command.Execute(); err != nil {
-		t.Fatalf("unexpected error running doctor --detect: %v", err)
+// want runs a command that works, and looks for texts in its output.
+func want(t *testing.T, args string, texts ...string) string {
+	t.Helper()
+	out, err := run(strings.Fields(args)...)
+	if err != nil {
+		t.Fatalf("%s: %v", args, err)
 	}
-	out := buf.String()
-	if !strings.Contains(out, "Tools detected:") || !strings.Contains(out, "Accounts detected:") {
-		t.Errorf("unexpected doctor --detect output:\n%s", out)
+	for _, text := range texts {
+		if !strings.Contains(out, text) {
+			t.Errorf("%s: no %q in\n%s", args, text, out)
+		}
+	}
+	return out
+}
+
+func wantError(t *testing.T, args, text string) {
+	t.Helper()
+	if _, err := run(strings.Fields(args)...); err == nil || !strings.Contains(err.Error(), text) {
+		t.Errorf("%s: error %v, want %q", args, err, text)
+	}
+}
+
+func TestCommands(t *testing.T) {
+	newHome(t, nil)
+	help := want(t, "--help", "Everyday Commands:", "Advanced Service Administration:")
+	var names []string
+	for _, m := range regexp.MustCompile(`(?m)^  (\w+)  +[A-Z]`).FindAllStringSubmatch(help, -1) {
+		names = append(names, m[1])
+	}
+	if got := strings.Join(names, " "); got != "doctor get list login logout serve daemon help" {
+		t.Errorf("commands: %s", got)
+	}
+	want(t, "--version", "agentusage version dev")
+	want(t, "daemon --help", "install", "uninstall", "status", "run ", "--interval", "--snapshots-path", "--verbose")
+	wantError(t, "nonsense", "unknown command")
+	wantError(t, "get", "accepts 1 arg")
+	wantError(t, "login codex", "invalid argument")
+	wantError(t, "logout", "accepts 1 arg")
+	wantError(t, "serve --detach --stop", "none of the others can be")
+
+	write(t, config.Path(), "{")
+	wantError(t, "", config.Path())
+	want(t, "list -q")
+	want(t, "doctor", "[FAIL] Config: "+config.Path())
+}
+
+func TestList(t *testing.T) {
+	home := newHome(t, map[string]string{"claude": "", "codex": ""})
+	write(t, home+"/.claude/.credentials.json", `{"claudeAiOauth":{"accessToken":"x"}}`)
+	write(t, home+"/.codex-containers/work/.codex/auth.json", "{}")
+	write(t, home+"/.agent-containers/work/.cursor/x", "")
+	write(t, config.Path(), `{"accounts":[{"id":"extra","provider":"codex","auth":"oauth"}]}`)
+	var items []listItem
+	if err := json.Unmarshal([]byte(want(t, "list")), &items); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(items, []listItem{
+		{ID: "claude-code", Provider: "claude_code", Auth: "local", Status: "Ready", Source: "file:" + home + "/.claude/.credentials.json"},
+		{ID: "codex-work", Provider: "codex", Auth: "local", Status: "Ready", BoxName: "work"},
+		{ID: "extra", Provider: "codex", Auth: "oauth", Status: "Configured"},
+		{ID: "cursor-work", Provider: "cursor", Auth: "local", Status: "Ready", BoxName: "work"},
+	}) {
+		t.Errorf("accounts: %+v", items)
+	}
+	if got := want(t, "ls -q"); got != "claude-code\ncodex-work\nextra\ncursor-work\n" {
+		t.Errorf("IDs: %q", got)
+	}
+	if want(t, "list --format JSON") != want(t, "list --json -q") || want(t, "list --format ids") != want(t, "list -q") {
+		t.Error("the flags for a format don't match the format")
+	}
+	want(t, "list --format table", "ID           PROVIDER     AUTH   STATUS\n", "\nextra        codex        oauth  Configured\n")
+	wantError(t, "list --format xml", `unknown format "xml"`)
+
+	newHome(t, nil)
+	if got := want(t, "list --json"); got != "[]\n" {
+		t.Errorf("without accounts: %q", got)
 	}
 }
 
 func TestFindAccount(t *testing.T) {
-	accounts := []core.AccountConfig{
-		{ID: "antigravity", Provider: "antigravity"},
-		{ID: "antigravity-nurulz", Provider: "antigravity"},
-		{ID: "cursor-physics", Provider: "cursor"},
-		{ID: "codex-work", Provider: "codex"},
+	var accounts []core.AccountConfig
+	for _, id := range []string{"claude-code", "cursor-shared", "cursor-Physics", "codex-cli", "codex-solo", "antigravity", "antigravity-shared", "antigravity-chaos"} {
+		provider, _, _ := strings.Cut(id, "-")
+		accounts = append(accounts, core.AccountConfig{ID: id, Provider: provider})
 	}
-	accounts[1].SetHint("box_name", "nurulz")
-	accounts[2].SetHint("box_name", "physics")
-
-	for target, want := range map[string]string{
-		"antigravity-nurulz": "antigravity-nurulz",
-		"ANTIGRAVITY-NURULZ": "antigravity-nurulz",
-		"nurulz":             "antigravity-nurulz",
-		"physics":            "cursor-physics",
-		"agy-nurulz":         "antigravity-nurulz",
-		"cursor/physics":     "cursor-physics",
-		"agy/nurulz":         "antigravity-nurulz",
+	for name, want := range map[string]string{
+		"claude-code": "claude-code", " Codex-CLI ": "codex-cli", "antigravity": "antigravity",
+		"agy-chaos": "antigravity-chaos", "AGY-Chaos": "antigravity-chaos", "agy/chaos": "antigravity-chaos", "chaos": "antigravity-chaos",
+		"shared": "antigravity-shared", "cursor/shared": "cursor-shared", "cursor:physics": "cursor-Physics", "physics": "cursor-Physics", "solo": "codex-solo",
+		"cla": "claude-code", "cursor-p": "cursor-Physics", "antigravity-c": "antigravity-chaos",
+		"cursor": "", "co": "", "nothing": "", "": "", " ": "",
 	} {
-		acct, ok := findAccount(accounts, target)
-		if !ok || acct.ID != want {
-			t.Errorf("findAccount(%q) = (%q, %v), want %q", target, acct.ID, ok, want)
+		if got, ok := findAccount(accounts, name); got.ID != want || ok != (want != "") {
+			t.Errorf("%q finds %q, want %q", name, got.ID, want)
 		}
 	}
-	if _, ok := findAccount(accounts, "nonexistent-box"); ok {
-		t.Error("expected nonexistent-box to return false")
+	if _, ok := findAccount(accounts[:1], ""); ok {
+		t.Error("no name finds the only account")
 	}
 }
 
-func TestBuildGetResponse_FiveHourDefault(t *testing.T) {
-	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
-	limit, geminiRem, geminiUsed, claudeRem, claudeUsed := 100.0, 85.0, 15.0, 95.0, 5.0
-	resetTime := time.Now().UTC().Add(2 * time.Hour)
-
-	snap := core.UsageSnapshot{
-		ProviderID: "antigravity",
-		AccountID:  "antigravity-nurulz",
-		Status:     core.StatusOK,
-		Metrics: map[string]core.Metric{
-			"quota_gemini_5h": {Limit: &limit, Used: &geminiUsed, Remaining: &geminiRem, Unit: "%", Window: "5h"},
-			"quota_claude_5h": {Limit: &limit, Used: &claudeUsed, Remaining: &claudeRem, Unit: "%", Window: "5h"},
-		},
-		Resets: map[string]time.Time{"quota_gemini_5h": resetTime},
-	}
-
-	resp := buildGetResponse(acct, snap, "5h")
-	if resp.ID != "antigravity-nurulz" || resp.Window != "5h" {
-		t.Fatalf("unexpected header: %+v", resp)
-	}
-	if resp.Remaining == nil || *resp.Remaining != 85.0 {
-		t.Errorf("expected bottleneck remaining 85.0, got %v", resp.Remaining)
-	}
-	if len(resp.Pools) != 2 || *resp.Pools["gemini_5h"].Remaining != 85.0 || *resp.Pools["claude_5h"].Remaining != 95.0 {
-		t.Errorf("unexpected pools: %+v", resp.Pools)
-	}
-	if resp.ResetsIn == "" || !strings.Contains(resp.ResetsIn, "h") {
-		t.Errorf("expected formatted ResetsIn countdown, got %q", resp.ResetsIn)
-	}
-}
-
-func TestBuildGetResponse_FiveHourDerivesRemainingFromLimit(t *testing.T) {
-	limit, used, blockCost := 100.0, 65.0, 0.16
-	resetAt := time.Now().Add(2*time.Hour + 30*time.Minute)
-
-	snap := core.UsageSnapshot{
-		Status: core.StatusOK,
-		Metrics: map[string]core.Metric{
-			"usage_five_hour": {Limit: &limit, Used: &used, Unit: "%", Window: "5h"},
-			"5h_block_cost":   {Used: &blockCost, Unit: "USD", Window: "22:00 – 03:00"},
-		},
-		Resets: map[string]time.Time{"usage_five_hour": resetAt},
-	}
-
-	resp := buildGetResponse(core.AccountConfig{ID: "claude-code", Provider: "claude_code"}, snap, "5h")
-	if resp.Remaining == nil || *resp.Remaining != 35.0 || resp.Unit != "%" {
-		t.Fatalf("remaining=%v unit=%q, want 35%%", resp.Remaining, resp.Unit)
-	}
-	if !strings.HasPrefix(resp.ResetsIn, "2h") {
-		t.Errorf("resets_in = %q, want about 2h 30m", resp.ResetsIn)
-	}
-	if p := resp.Pools["5h_block_cost"]; p.Remaining != nil {
-		t.Errorf("5h_block_cost pool remaining = %v, want nil", *p.Remaining)
-	}
-}
-
-func TestBuildGetResponse_WeeklyWindow(t *testing.T) {
-	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
-	limit, weeklyRem, weeklyUsed := 100.0, 60.0, 40.0
-
-	snap := core.UsageSnapshot{
-		ProviderID: "antigravity",
-		AccountID:  "antigravity-nurulz",
-		Status:     core.StatusOK,
-		Metrics: map[string]core.Metric{
-			"quota_gemini_5h":     {Limit: &limit, Window: "5h"},
-			"quota_gemini_weekly": {Limit: &limit, Used: &weeklyUsed, Remaining: &weeklyRem, Unit: "%", Window: "7d"},
-		},
-	}
-
-	resp := buildGetResponse(acct, snap, "weekly")
-	if resp.Window != "weekly" || resp.Remaining == nil || *resp.Remaining != 60.0 {
-		t.Fatalf("resp = %+v, want weekly 60", resp)
-	}
-	if _, ok := resp.Pools["gemini_weekly"]; !ok {
-		t.Errorf("expected gemini_weekly pool in %+v", resp.Pools)
-	}
-}
-
-func TestBuildGetResponse_HeadlinePool(t *testing.T) {
-	pct := func(used float64) core.Metric {
-		limit, rem := 100.0, 100-used
-		return core.Metric{Limit: &limit, Used: &used, Remaining: &rem, Unit: "%", Window: "monthly"}
-	}
-	usd := func(rem float64) core.Metric {
-		return core.Metric{Remaining: &rem, Unit: "USD", Window: "monthly"}
-	}
-	cases := map[string]struct {
-		metrics map[string]core.Metric
-		want    float64
+func TestGetPicksAWindow(t *testing.T) {
+	soon, later := time.Now().Add(2*time.Hour+30*time.Second), time.Now().Add(80*time.Hour)
+	antigravity := core.NewUsageSnapshot("antigravity", "a")
+	antigravity.SetQuota("quota_gemini_5h", "5h", 70, soon)
+	antigravity.SetQuota("quota_3p_5h", "5h", 40, time.Time{})
+	antigravity.SetQuota("quota_gemini_weekly", "7d", 20, later)
+	antigravity.SetQuota("quota", "quota", 40, soon)
+	cursor := core.NewUsageSnapshot("cursor", "c")
+	cursor.SetQuota("plan_percent_used", "monthly", 83, later)
+	cursor.SetQuota("plan_api_percent_used", "monthly", 2, later)
+	codex := core.NewUsageSnapshot("codex", "x")
+	codex.SetQuota("rate_limit_primary", "5h", 50, soon)
+	codex.SetQuota("rate_limit_other", "5h", 50, later)
+	codex.Metrics["credits"] = core.Metric{Limit: 10, Used: 9, Unit: "credits", Window: "monthly"}
+	for _, tc := range []struct {
+		snap         core.UsageSnapshot
+		window       string
+		shown, pools string
+		left         float64 // -1 for no reading
+		resets       string
 	}{
-		"cursor plan wins":     {map[string]core.Metric{"plan_api_percent_used": pct(29), "plan_auto_percent_used": pct(6), "plan_percent_used": pct(7)}, 93},
-		"tightest wins":        {map[string]core.Metric{"a_review": pct(1), "b_main": pct(33)}, 67},
-		"mixed units prefer %": {map[string]core.Metric{"a_balance": usd(4.5), "b_quota": pct(20)}, 80},
-	}
-	for name, tc := range cases {
-		snap := core.UsageSnapshot{Status: core.StatusOK, Metrics: tc.metrics}
-		resp := buildGetResponse(core.AccountConfig{ID: "x"}, snap, "monthly")
-		if resp.Remaining == nil || *resp.Remaining != tc.want {
-			t.Errorf("%s: remaining = %v, want %v", name, resp.Remaining, tc.want)
-		}
-	}
-}
-
-func TestFormatDuration(t *testing.T) {
-	for _, c := range []struct {
-		d    time.Duration
-		want string
-	}{
-		{0, "now"},
-		{-5 * time.Minute, "now"},
-		{30 * time.Second, "30s"},
-		{2*time.Minute + 15*time.Second, "2m 15s"},
-		{3*time.Hour + 20*time.Minute, "3h 20m"},
-		{26 * time.Hour, "1d 2h"},
+		{antigravity, "", "5h", "3p_5h gemini_5h", 40, ""},
+		{antigravity, " 5H ", "5h", "3p_5h gemini_5h", 40, ""},
+		{antigravity, "session", "session", "3p_5h gemini_5h", 40, ""},
+		{antigravity, "weekly", "weekly", "gemini_weekly", 20, "3d 7h"},
+		{antigravity, "gemini", "gemini", "gemini_5h gemini_weekly", 20, "3d 7h"},
+		{antigravity, "all", "all", "3p_5h gemini_5h gemini_weekly quota", 20, "3d 7h"},
+		{antigravity, "monthly", "quota", "", 40, "2h 0m"},
+		{cursor, "all", "all", "plan_api_percent_used plan_percent_used", 83, "3d 7h"},
+		{cursor, "5h", "5h", "", -1, ""},
+		{codex, "all", "all", "credits rate_limit_other rate_limit_primary", 50, "3d 7h"},
+		{codex, "monthly", "monthly", "credits", 1, ""},
 	} {
-		if got := formatDuration(c.d); got != c.want {
-			t.Errorf("formatDuration(%v) = %q, want %q", c.d, got, c.want)
+		res := newGetResult(tc.snap, tc.window)
+		var pools []string
+		for name := range res.Pools {
+			pools = append(pools, name)
+		}
+		slices.Sort(pools)
+		left, resets := -1.0, ""
+		if res.reading != nil {
+			left, resets = res.Remaining, res.ResetsIn
+		}
+		if res.Window != tc.shown || strings.Join(pools, " ") != tc.pools || left != tc.left || resets != tc.resets {
+			t.Errorf("%s %q: %s, pools %v, %v left, resets in %q; want %+v", tc.snap.ProviderID, tc.window, res.Window, pools, left, resets, tc)
 		}
 	}
 }
 
-type mockDaemonRT func(*http.Request) (*http.Response, error)
-
-func (m mockDaemonRT) RoundTrip(r *http.Request) (*http.Response, error) { return m(r) }
-
-func TestFetchAccountSnapshot_SuccessAndPolling(t *testing.T) {
-	pollCount, readModelCount := 0, 0
-	expectedSnap := core.UsageSnapshot{ProviderID: "antigravity", AccountID: "antigravity-nurulz", Status: core.StatusOK}
-
-	mockClient := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.Path {
-		case "/v1/poll":
-			pollCount++
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader([]byte(`{"status":"polled"}`))), Header: make(http.Header)}, nil
-		case "/v1/read-model":
-			readModelCount++
-			body, _ := json.Marshal(daemon.ReadModelResponse{Snapshots: map[string]core.UsageSnapshot{"antigravity-nurulz": expectedSnap}})
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
+func TestGet(t *testing.T) {
+	home := newHome(t, nil)
+	var mu sync.Mutex
+	polls := map[string]int{}
+	slow := make(chan struct{})
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		polls[r.Header.Get("Authorization")]++
+		mu.Unlock()
+		if r.Header.Get("Authorization") == "Bearer slow" {
+			<-slow
 		}
-		return &http.Response{StatusCode: http.StatusNotFound}, nil
+		fmt.Fprint(w, `{"planUsage":{"totalPercentUsed":37.6}}`)
 	}))
+	defer api.Close()
+	defer close(slow)
+	cfg := config.DefaultConfig()
+	cfg.AutoDetect = false
+	for _, id := range []string{"one", "other", "slow"} {
+		dir := filepath.Join(home, id)
+		write(t, dir+"/auth.json", `{"accessToken":"`+id+`"}`)
+		cfg.Accounts = append(cfg.Accounts, core.AccountConfig{ID: "cursor-" + id, Provider: "cursor", BaseURL: api.URL, ProviderPaths: map[string]string{"config_dir": dir, "auth_file": dir + "/auth.json"}})
+	}
+	cfg.Accounts = append(cfg.Accounts, core.AccountConfig{ID: "old", Provider: "gone"})
+	data, _ := json.Marshal(cfg)
+	write(t, config.Path(), string(data))
 
-	origEnsure := ensureDaemonClientFunc
-	ensureDaemonClientFunc = func(context.Context) (*daemon.Client, error) { return mockClient, nil }
-	defer func() { ensureDaemonClientFunc = origEnsure }()
+	if got := want(t, "get one -w all"); got != `{
+  "id": "cursor-one",
+  "provider": "cursor",
+  "status": "OK",
+  "window": "all",
+  "limit": 100,
+  "used": 37.6,
+  "remaining": 62.4,
+  "unit": "%",
+  "pools": {
+    "plan_percent_used": {
+      "limit": 100,
+      "used": 37.6,
+      "remaining": 62.4,
+      "unit": "%",
+      "window": "monthly"
+    }
+  }
+}
+` {
+		t.Errorf("get: %s", got)
+	}
+	if got := want(t, "get cursor/one -w monthly --plain"); got != "62%\n" {
+		t.Errorf("--plain: %q", got)
+	}
+	mu.Lock()
+	if polls["Bearer one"] != 4 || polls["Bearer other"] != 0 { // each reads two things
+		t.Errorf("polls: %v", polls)
+	}
+	mu.Unlock()
+	want(t, "get one --window monthly --format table", "Account ID:  cursor-one\n", "Remaining:   62.4%\nUsed:        37.6%\n", "\nPools:\n  plan_percent_used:  62.4% remaining  (resets in unknown)\n")
+	if got := want(t, "get one -p"); got != "unknown\n" {
+		t.Errorf("without a 5h quota: %q", got)
+	}
+	if got := want(t, "get old --format PLAIN"); got != "unsupported provider gone\n" {
+		t.Errorf("of an unknown provider: %q", got)
+	}
+	if got := want(t, "get old"); strings.Contains(got, "remaining") || strings.Contains(got, "pools") {
+		t.Errorf("made up a reading: %s", got)
+	}
+	wantError(t, "get slow --timeout 50ms", "fetch usage for cursor-slow (cursor): context deadline exceeded")
+	wantError(t, "get nobody", `unknown account or box "nobody"`)
+	wantError(t, "get one --format yaml", `unknown format "yaml"`)
+}
 
-	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
-	snap, err := fetchAccountSnapshot(context.Background(), acct)
+func TestDoctor(t *testing.T) {
+	home := newHome(t, map[string]string{"codex": ""})
+	t.Setenv("COLORTERM", "")
+	t.Setenv("TERM", "dumb")
+	want(t, "doctor", "[ OK ] System: linux/", "(dev (unknown) built unknown)", "[ OK ] Binary: ", "[WARN] Terminal: standard ANSI", "[INFO] Config: "+config.Path(), "[INFO] Credentials: ",
+		"[INFO] Daemon Service: not installed", "[INFO] Daemon Runtime: not running", "[INFO] Snapshots File: ", "[ OK ] Detected Tools (1): Codex", "[WARN] Active Accounts: no", "Result: Healthy with 2 warning(s) (3 passed).")
+
+	t.Setenv("TERM", "xterm-256color")
+	write(t, home+"/.codex/auth.json", "{}")
+	write(t, config.Path(), `{"theme":"Nord","accounts":[{"id":"a","provider":"codex"}]}`)
+	write(t, config.CredentialsPath(), `{"oauth":{"x":{}}}`)
+	write(t, config.SnapshotsPath(), "nonsense")
+	write(t, unitPath(), "")
+	want(t, "doctor", "[INFO] Terminal: 256-color mode", "(1 configured accounts, theme: Nord, 0.1 KB)", "(1 OAuth tokens, 0.0 KB)", "has mode 0755 (recommended: 0600)",
+		"[ OK ] Daemon Service: installed", "[WARN] Daemon Runtime: service installed but not running", "[FAIL] Snapshots File: ", "[ OK ] Active Accounts (1 across 1 providers): codex", "Result: Issues detected (1 failed, 2 warning(s), ")
+
+	want(t, "doctor --detect", "Tools detected:\n  Codex  "+home+"/bin/codex\n", "  codex     codex-cli  local  "+home+"/.codex/auth.json\n", "No accounts found for:\n  - antigravity\n  - claude_code\n  - cursor\n")
+	want(t, "doctor --detect --all", "All registered providers:\n", "  - codex\n")
+}
+
+func TestDashboardURL(t *testing.T) {
+	for addr, want := range map[string]string{
+		"127.0.0.1:8080": "http://127.0.0.1:8080/x/", "0.0.0.0:80": "http://127.0.0.1:80/x/", "[::]:80": "http://127.0.0.1:80/x/", ":80": "http://127.0.0.1:80/x/",
+		"[::1]:80": "http://[::1]:80/x/", "10.0.0.5:80": "http://10.0.0.5:80/x/",
+	} {
+		if got := dashboardURL(addr, "/x"); got != want {
+			t.Errorf("%s: %s, want %s", addr, got, want)
+		}
+	}
+}
+
+func TestServeInTheBackground(t *testing.T) {
+	newHome(t, nil)
+	t.Setenv("AGENTUSAGE_SERVE_BASE_PATH", "/usage")
+	args := os.Args
+	defer func() { os.Args = args }()
+	command := func(text string) string {
+		os.Args = append([]string{args[0]}, strings.Fields(text)...)
+		return text
+	}
+	want(t, "serve --stop", "is not running")
+	wantError(t, command("serve --detach --listen :0"), "refusing to listen")
+	wantError(t, command("serve --detach --source nowhere"), "unsupported source")
+
+	out := want(t, command("serve --demo --detach --listen 127.0.0.1:0"), "detached pid=", "/usage/\n", "serve.log")
+	defer func() { _, _ = run("serve", "--stop") }()
+	url := regexp.MustCompile(`http://127\.0\.0\.1:\d+/usage/`).FindString(out)
+	resp, err := http.Get(url + "api/v1/snapshots")
 	if err != nil {
-		t.Fatalf("fetchAccountSnapshot unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	if snap.AccountID != "antigravity-nurulz" || pollCount != 1 || readModelCount != 1 {
-		t.Errorf("snap=%q poll=%d readModel=%d", snap.AccountID, pollCount, readModelCount)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("%s: %s", url, resp.Status)
 	}
+	wantError(t, command("serve --demo --detach --listen 127.0.0.1:0"), "already running")
+	addr := strings.TrimSuffix(strings.TrimPrefix(url, "http://"), "/usage/")
+	if err := os.Rename(pidPath("serve"), pidPath("other")); err != nil {
+		t.Fatal(err)
+	}
+	wantError(t, command("serve --demo --detach --listen "+addr), "address already in use")
+	if err := os.Rename(pidPath("other"), pidPath("serve")); err != nil {
+		t.Fatal(err)
+	}
+	want(t, "serve --stop", "stopped agentUsage web dashboard (pid ")
+	if resp, err := http.Get(url); err == nil {
+		_ = resp.Body.Close()
+		t.Error("still serving after --stop")
+	}
+	want(t, "serve --stop", "is not running")
 }
 
-func TestFetchAccountSnapshot_ErrorSemantics(t *testing.T) {
-	origEnsure := ensureDaemonClientFunc
-	defer func() { ensureDaemonClientFunc = origEnsure }()
-	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
-
-	ensureDaemonClientFunc = func(context.Context) (*daemon.Client, error) {
-		return nil, errors.New("daemon process failed to start")
-	}
-	if snap, err := fetchAccountSnapshot(context.Background(), acct); err == nil || snap.Status != "" {
-		t.Fatalf("unavailable: snap=%+v err=%v", snap, err)
-	}
-
-	mockClientTimeout := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/v1/poll" {
-			time.Sleep(50 * time.Millisecond)
+func TestRunningPID(t *testing.T) {
+	newHome(t, nil)
+	for _, text := range []string{"", "x", "0", "-1", "999999999", strconv.Itoa(os.Getpid())} { // the last is no server
+		write(t, pidPath("serve"), text)
+		if pid, _ := runningPID("serve"); pid != 0 {
+			t.Errorf("%q: running as %d", text, pid)
 		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader([]byte(`{}`)))}, nil
-	}))
-	ensureDaemonClientFunc = func(context.Context) (*daemon.Client, error) { return mockClientTimeout, nil }
-	ctxTimeout, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	if _, err := fetchAccountSnapshot(ctxTimeout, acct); err == nil {
-		t.Fatal("expected timeout error")
-	}
-
-	mockClientEmpty := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(*http.Request) (*http.Response, error) {
-		body, _ := json.Marshal(daemon.ReadModelResponse{Snapshots: map[string]core.UsageSnapshot{}})
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
-	}))
-	ensureDaemonClientFunc = func(context.Context) (*daemon.Client, error) { return mockClientEmpty, nil }
-	if _, err := fetchAccountSnapshot(context.Background(), acct); err == nil || !strings.Contains(err.Error(), "no usage snapshot found") {
-		t.Fatalf("missing snapshot err = %v", err)
 	}
 }
 
-func TestFixture_GetAndViewAgree(t *testing.T) {
-	fixedNow := time.Now().UTC().Truncate(time.Second)
-	resetTime := fixedNow.Add(2 * time.Hour)
-	limit, used, remaining := 100.0, 15.0, 85.0
-
-	snap := core.UsageSnapshot{
-		ProviderID: "antigravity",
-		AccountID:  "antigravity-nurulz",
-		Status:     core.StatusOK,
-		Timestamp:  fixedNow,
-		Metrics: map[string]core.Metric{
-			"quota_gemini_5h": {Limit: &limit, Used: &used, Remaining: &remaining, Unit: "%", Window: "5h"},
-		},
-		Resets: map[string]time.Time{"quota_gemini_5h": resetTime},
+func TestDaemonRuns(t *testing.T) {
+	home := newHome(t, nil)
+	write(t, config.Path(), `{"auto_detect":false,"accounts":[{"id":"a","provider":"gone"}]}`)
+	// The service that earlier versions installed passes a socket.
+	daemon := exec.Command(os.Args[0], "daemon", "run", "--socket-path", home+"/sock", "--snapshots-path", home+"/readings.json", "--verbose")
+	var logs bytes.Buffer
+	daemon.Stderr = &logs
+	if err := daemon.Start(); err != nil {
+		t.Fatal(err)
 	}
-
-	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
-	getResp := buildGetResponse(acct, snap, "5h")
-	if getResp.Remaining == nil || *getResp.Remaining != 85.0 || !strings.EqualFold(getResp.Status, "ok") {
-		t.Fatalf("getResp = %+v", getResp)
+	defer daemon.Process.Kill()
+	for deadline := time.Now().Add(10 * time.Second); !core.FileExists(home + "/readings.json"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no readings")
+		}
 	}
+	want(t, "daemon status", fmt.Sprintf("Running: yes (pid %d, version dev)", daemon.Process.Pid))
+	want(t, "doctor", fmt.Sprintf("[ OK ] Daemon Runtime: active (pid: %d, version: dev)", daemon.Process.Pid))
+	_ = daemon.Process.Signal(syscall.SIGTERM)
+	if err := daemon.Wait(); err != nil || !strings.Contains(logs.String(), "polled a in") {
+		t.Errorf("daemon: %v, log:\n%s", err, &logs)
+	}
+	want(t, "daemon status", "Running: no")
+}
 
-	srv, err := webserve.NewServer(webserve.Options{
-		Now: func() time.Time { return fixedNow },
-		Collect: func() (webserve.Envelope, error) {
-			return webserve.Envelope{Snapshots: []core.UsageSnapshot{snap}}, nil
-		},
+func TestDaemonService(t *testing.T) {
+	home := newHome(t, map[string]string{
+		"systemctl":  `echo "$@" >> "$HOME/calls"; [ ! -e "$HOME/broken" ] || { echo oops; exit 1; }; [ "$2" != status ] || echo active`,
+		"journalctl": "echo a log line",
 	})
-	if err != nil {
-		t.Fatalf("webserve.NewServer: %v", err)
-	}
-	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/snapshots", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("web serve status = %d", w.Code)
-	}
-	var env webserve.Envelope
-	if err := json.NewDecoder(w.Body).Decode(&env); err != nil {
-		t.Fatalf("decode web envelope: %v", err)
-	}
-	if len(env.Views) != 1 || env.Views[0].AccountID != "antigravity-nurulz" || env.Views[0].Status != core.StatusOK {
-		t.Fatalf("web views = %+v", env.Views)
-	}
-	found := false
-	for _, g := range env.Views[0].Gauges {
-		if g.Key == "quota_gemini_5h" {
-			found = true
-			if math.Abs(g.RemainingPercent()-85) > 0.01 {
-				t.Errorf("gauge remaining = %v, want 85", g.RemainingPercent())
-			}
-		}
-	}
-	if !found {
-		t.Errorf("view has no quota_gemini_5h gauge: %+v", env.Views[0].Gauges)
-	}
-}
-
-func TestBuildListItems_SortingAndFields(t *testing.T) {
-	accounts := []core.AccountConfig{
-		{ID: "cursor-physics", Provider: "cursor", Auth: "local"},
-		{ID: "antigravity-nurulz", Provider: "antigravity", Auth: "local"},
-		{ID: "antigravity", Provider: "antigravity", Auth: "local"},
-		{ID: "claude-code", Provider: "claude_code", Auth: "local"},
-	}
-
-	items := buildListItems(accounts)
-	if len(items) != 4 || items[0].ID != "antigravity" || items[1].ID != "antigravity-nurulz" || items[2].Provider != "claude_code" || items[3].Provider != "cursor" {
-		t.Fatalf("unexpected sorted items: %+v", items)
-	}
-}
-
-func TestRunList_Formats(t *testing.T) {
-	isolatedListConfig(t)
-
-	var jsonBuf bytes.Buffer
-	if err := runList(&jsonBuf, listOptions{Format: "json"}); err != nil {
-		t.Fatalf("runList json: %v", err)
-	}
-	var items []accountListItem
-	if err := json.Unmarshal(jsonBuf.Bytes(), &items); err != nil || len(items) == 0 || items[0].ID != "antigravity" {
-		t.Fatalf("json items = %+v, err=%v", items, err)
-	}
-
-	var quietBuf bytes.Buffer
-	if err := runList(&quietBuf, listOptions{IDsOnly: true}); err != nil {
-		t.Fatalf("runList quiet: %v", err)
-	}
-	if strings.TrimSpace(quietBuf.String()) != "antigravity" {
-		t.Errorf("quiet output = %q", quietBuf.String())
-	}
-
-	var tableBuf bytes.Buffer
-	if err := runList(&tableBuf, listOptions{Format: "table"}); err != nil {
-		t.Fatalf("runList table: %v", err)
-	}
-	for _, h := range []string{"ID", "PROVIDER", "STATUS"} {
-		if !strings.Contains(tableBuf.String(), h) {
-			t.Errorf("table output missing %q", h)
-		}
-	}
-
-	if err := runList(&bytes.Buffer{}, listOptions{Format: "xml"}); err == nil || !strings.Contains(err.Error(), "unknown format") {
-		t.Errorf("invalid format err = %v", err)
-	}
-}
-
-func isolatedListConfig(t *testing.T) {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	if err := os.MkdirAll(config.ConfigDir(), 0o755); err != nil {
+	want(t, "daemon status", "Installed: no", "Running: no", "updated never", "Rerun with --details")
+	wantError(t, "daemon install", "a temporary build") // this test
+	if err := installDaemon("/opt/agentusage"); err != nil {
 		t.Fatal(err)
 	}
-	settings := `{"auto_detect": false, "accounts": [{"id": "antigravity", "provider": "antigravity", "auth": "local"}]}`
-	if err := os.WriteFile(filepath.Join(config.ConfigDir(), "settings.json"), []byte(settings), 0o600); err != nil {
+	unit, err := os.ReadFile(home + "/.config/systemd/user/agentusage-telemetry.service")
+	if err != nil || !strings.Contains(string(unit), "\nExecStart=/opt/agentusage daemon run\n") {
+		t.Errorf("unit: %s, %v", unit, err)
+	}
+	write(t, config.SnapshotsPath(), "{}")
+	want(t, "daemon status --details", "Installed: yes ("+unitPath()+")", "updated 0s ago", "\nactive\n", "a log line")
+	want(t, "daemon uninstall", "daemon service uninstalled")
+	want(t, "daemon uninstall", "daemon service uninstalled")
+	calls, _ := os.ReadFile(home + "/calls")
+	if want := "--user daemon-reload\n--user enable U\n--user restart U\n--user status --no-pager --lines=0 U\n" + strings.Repeat("--user disable --now U\n--user daemon-reload\n", 2); string(calls) != strings.ReplaceAll(want, "U", daemonUnit) {
+		t.Errorf("systemctl calls:\n%s", calls)
+	}
+	if core.FileExists(unitPath()) {
+		t.Error("the unit is still there")
+	}
+	write(t, home+"/broken", "")
+	if err := installDaemon("/opt/agentusage"); err == nil || !strings.Contains(err.Error(), "systemctl --user daemon-reload: exit status 1 (oops)") {
+		t.Errorf("a failing systemctl: %v", err)
+	}
+}
+
+func TestLoginAsksForACode(t *testing.T) {
+	newHome(t, nil)
+	root := NewRootCommand()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(io.Discard)
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs([]string{"login", "claude"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "reading code") || !strings.Contains(out.String(), "https://claude.ai/oauth/authorize?") {
+		t.Errorf("login: %v\n%s", err, &out)
+	}
+	if err := config.SaveOAuthToken("claude-code", config.OAuthToken{AccessToken: "x"}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestServeURL(t *testing.T) {
-	for in, want := range map[string]string{
-		"127.0.0.1:8080": "http://127.0.0.1:8080",
-		"localhost:9090": "http://localhost:9090",
-		":8080":          "http://127.0.0.1:8080",
-		"0.0.0.0:8080":   "http://127.0.0.1:8080",
-		"[::1]:8080":     "http://[::1]:8080",
-	} {
-		if got := serveURL(in); got != want {
-			t.Errorf("serveURL(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestNewServeCommandFlags(t *testing.T) {
-	command := newServeCommand()
-	for _, name := range []string{"listen", "source", "demo", "open", "no-open", "allow-public", "base-path", "detach", "stop"} {
-		if command.Flags().Lookup(name) == nil {
-			t.Errorf("missing flag --%s", name)
-		}
-	}
-	command.SetArgs([]string{"--detach", "--stop"})
-	if err := command.Execute(); err == nil {
-		t.Fatal("expected --detach and --stop to be mutually exclusive")
+	want(t, "logout claude", "Removed agentusage's Claude sign-in")
+	if creds, err := config.LoadCredentials(); err != nil || len(creds.OAuth) != 0 {
+		t.Errorf("after logout: %v, %v", creds, err)
 	}
 }

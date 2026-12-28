@@ -1,58 +1,41 @@
-# Binary
-/openusage
+# Builds
 /agentusage
-/agentquota
 bin/
 dist/
-
-# Go
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
 *.test
 *.out
+*.prof
 vendor/
-# IDE
+.testbin/
+.gotmp/
+build-errors.log
+__pycache__/
+
+# Editors and tools
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
-#.claude/
-#.opencode/
-# OS
 .DS_Store
-Thumbs.db
-# Debug / temp
-.testbin/
-.gotmp/
-*.har
-*.prof
 .aider/
-.claude/worktrees/
-.claude/scheduled_tasks.lock
-.tmp/
-tmp/
-build-errors.log
+.commandcode/
 .continuerules
 .windsurfrules
-/demo
-/tmp_*
-.playwright-mcp/
-# Playwright screenshots
+.claude/worktrees/
+.claude/scheduled_tasks.lock
 .playwright-mcp/
 mobile-*.png
-moonshotkey.txt
-perplexitykey.txt
-# Captured HAR/cookie files for provider reverse-engineering — must never be committed
-perplexity-cookies.txt
-pplx-cookies.txt
-# Local drafts / scratch — never commit
+
+# Scratch files
+.tmp/
+tmp/
+/tmp_*
+/demo
 drafts/
 scratch/
 
-# Python bytecode
-__pycache__/
-.commandcode/
+# Captured traffic, cookies and keys: never commit these
+*.har
+*cookies.txt
+*key.txt

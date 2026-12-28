@@ -1,156 +1,235 @@
 package tui
 
 import (
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/theme"
 )
 
-func float64Ptr(v float64) *float64 { return &v }
-
-func snap(provider, id string, usedPct float64) core.UsageSnapshot {
-	s := core.NewUsageSnapshot(provider, id)
-	s.Status = core.StatusOK
-	s.Metrics = map[string]core.Metric{
-		"usage_five_hour": {Used: float64Ptr(usedPct), Limit: float64Ptr(100), Unit: "%", Window: "rolling-5h"},
-	}
-	return s
+// source is what the dashboard under test reads and polls.
+type source struct {
+	cfg    config.Config
+	snaps  []core.UsageSnapshot
+	polled []string
 }
 
-func newTestModel(t *testing.T) Model {
+func (s *source) add(provider, id string, left float64) *core.UsageSnapshot {
+	snap := core.NewUsageSnapshot(provider, id)
+	snap.Status = core.StatusOK
+	snap.SetQuota("usage_five_hour", "5h", left, time.Now().Add(90*time.Minute+time.Second))
+	snap.SetQuota("usage_seven_day_sonnet", "7d-sonnet", left, time.Time{})
+	s.snaps = append(s.snaps, snap)
+	return &s.snaps[len(s.snaps)-1]
+}
+
+// start returns a dashboard of 120×40 with two accounts, and keeps settings
+// out of the real home folder.
+func start(t *testing.T) (Model, *source) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir()) // keep config saves out of the real config
-	m := NewModel(config.DefaultConfig())
-	var tm tea.Model = m
-	tm, _ = tm.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	tm, _ = tm.Update(SnapshotsMsg{Snapshots: map[string]core.UsageSnapshot{
-		"claude-a": snap("claude_code", "claude-a", 30),
-		"claude-b": snap("claude_code", "claude-b", 96),
-	}})
-	return tm.(Model)
+	t.Setenv("HOME", t.TempDir())
+	s := &source{cfg: config.DefaultConfig()}
+	s.add("claude_code", "claude-a", 70)
+	s.add("claude_code", "claude-b", 4)
+	m := New(s.cfg, func() (config.Config, []core.UsageSnapshot) { return s.cfg, s.snaps }, func(id string) { s.polled = append(s.polled, id) })
+	return send(m, tea.WindowSizeMsg{Width: 120, Height: 40}), s
+}
+
+func send(m Model, msgs ...tea.Msg) Model {
+	for _, msg := range msgs {
+		next, _ := m.Update(msg)
+		m = next.(Model)
+	}
+	return m
 }
 
 func press(m Model, keys ...string) Model {
-	var tm tea.Model = m
-	for _, k := range keys {
-		var msg tea.KeyMsg
-		switch k {
-		case "enter":
-			msg = tea.KeyMsg{Type: tea.KeyEnter}
-		case "esc":
-			msg = tea.KeyMsg{Type: tea.KeyEsc}
-		default:
-			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+	special := map[string]tea.KeyType{"enter": tea.KeyEnter, "esc": tea.KeyEsc, "down": tea.KeyDown, "up": tea.KeyUp, "home": tea.KeyHome, "end": tea.KeyEnd, "back": tea.KeyBackspace, "space": tea.KeySpace}
+	for _, key := range keys {
+		msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+		if kind, ok := special[key]; ok {
+			msg = tea.KeyMsg{Type: kind}
 		}
-		tm, _ = tm.Update(msg)
+		m = send(m, msg)
 	}
-	return tm.(Model)
+	return m
 }
 
 func plain(m Model) string { return ansi.Strip(m.View()) }
 
-func TestNavigationMovesSelection(t *testing.T) {
-	m := newTestModel(t)
-	if a, _ := m.current(); a.AccountID != "claude-a" {
-		t.Fatalf("initial selection = %q", a.AccountID)
+func TestNavigation(t *testing.T) {
+	m, s := start(t)
+	s.add("codex", "codex-c", 50)
+	m = send(m, tickMsg{})
+	for _, step := range []struct{ key, want string }{
+		{"k", "claude-a"}, {"j", "claude-b"}, {"down", "codex-c"}, {"j", "codex-c"}, {"up", "claude-b"},
+		{"g", "claude-a"}, {"G", "codex-c"}, {"home", "claude-a"}, {"end", "codex-c"},
+	} {
+		if m = press(m, step.key); m.selected != step.want {
+			t.Fatalf("after %s: %q, want %q", step.key, m.selected, step.want)
+		}
 	}
-	m = press(m, "j")
-	if a, _ := m.current(); a.AccountID != "claude-b" {
-		t.Fatalf("after j = %q", a.AccountID)
+	s.snaps = s.snaps[:2] // the selected account is gone
+	if m = send(m, tickMsg{}); m.selected != "claude-a" {
+		t.Errorf("selected %q after the account was removed", m.selected)
 	}
-	m = press(m, "j", "k")
-	if a, _ := m.current(); a.AccountID != "claude-a" {
-		t.Fatalf("after j,k = %q", a.AccountID)
+	for _, msg := range []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("q")}, {Type: tea.KeyCtrlC}} {
+		if _, cmd := m.Update(msg); cmd == nil {
+			t.Errorf("%s doesn't quit", msg)
+		} else if _, quit := cmd().(tea.QuitMsg); !quit {
+			t.Errorf("%s doesn't quit", msg)
+		}
 	}
 }
 
-func TestViewShowsEveryAccountsQuota(t *testing.T) {
-	out := plain(press(newTestModel(t), "j"))
-	for _, want := range []string{"CLAUDE CODE CLI", "claude-a", "claude-b", "Usage 5h", "70% left", "4% left", "LOW"} {
+func TestShowsEveryAccount(t *testing.T) {
+	m, s := start(t)
+	s.snaps[0].SetAttribute("plan_type", "pro")
+	s.snaps[0].Resets["other_limit"] = time.Now().Add(30*time.Minute + time.Second)
+	s.snaps[0].Metrics["other_limit"] = core.Metric{Window: "7d"}
+	s.snaps[1].Timestamp = time.Now().Add(-time.Hour)
+	out := plain(send(m, tickMsg{}))
+	for _, want := range []string{"agentUsage", "updated 0 seconds ago", "CLAUDE CODE CLI", "▌ claude-a  Pro", "  claude-b", "Usage 5h", "Sonnet Usage 7d",
+		"70% left", "↻ 1h 30m", "7d ↻ 30m", "4% left", "LOW", "2 accounts"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("view missing %q:\n%s", want, out)
+			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
-}
-
-func TestFilterNarrowsAccounts(t *testing.T) {
-	m := press(newTestModel(t), "/", "b", "enter")
-	if len(m.accounts) != 1 || m.accounts[0].AccountID != "claude-b" {
-		t.Fatalf("filtered = %+v", m.accounts)
+	if strings.Contains(out, "5h ↻") {
+		t.Errorf("the reset of a gauge is listed again:\n%s", out)
 	}
-	m = press(m, "esc")
-	if len(m.accounts) != 2 {
-		t.Fatalf("esc should clear filter, got %d accounts", len(m.accounts))
+	s.cfg.Dashboard.Providers = []config.DashboardProviderConfig{{AccountID: "claude-a"}} // hidden in the web dashboard
+	if out = plain(send(m, tickMsg{})); strings.Contains(out, "claude-a") || !strings.Contains(out, "updated 1 hour ago") {
+		t.Errorf("claude-a should be gone:\n%s", out)
 	}
-}
-
-func TestUsageModeToggle(t *testing.T) {
-	m := press(newTestModel(t), "u")
-	if !strings.Contains(plain(m), "30% used") {
-		t.Errorf("used mode not shown:\n%s", plain(m))
+	s.snaps = nil
+	if out = plain(send(m, tickMsg{})); !strings.Contains(out, "No accounts to show") {
+		t.Errorf("no accounts:\n%s", out)
 	}
 }
 
-func TestRefreshKeysCallBack(t *testing.T) {
-	m := newTestModel(t)
-	var got []RefreshRequest
-	m.SetOnRefresh(func(r RefreshRequest) { got = append(got, r) })
-	press(m, "r", "R")
-	if len(got) != 2 || got[0].AccountID != "claude-a" || got[1].AccountID != "" {
-		t.Fatalf("refresh requests = %+v", got)
+func TestFilter(t *testing.T) {
+	m, _ := start(t)
+	m = press(m, "/", "b", "x", "back")
+	if out := plain(m); len(m.accounts) != 1 || m.selected != "claude-b" || !strings.Contains(out, "/b") {
+		t.Fatalf("selected %q while typing:\n%s", m.selected, out)
+	}
+	m = press(m, "enter")
+	if out := plain(m); !strings.Contains(out, "filter: b") || strings.Contains(out, "claude-a") {
+		t.Errorf("filtered:\n%s", out)
+	}
+	if m = press(m, "esc"); len(m.accounts) != 2 || m.selected != "claude-b" {
+		t.Errorf("esc keeps %d accounts, selected %q", len(m.accounts), m.selected)
+	}
+	if out := plain(press(m, "/", "q", "enter")); !strings.Contains(out, "No accounts match “q”") {
+		t.Errorf("no match:\n%s", out)
+	}
+	if m = press(m, "/", "q", "esc"); m.filter != "" || m.filtering {
+		t.Errorf("esc while typing leaves %q", m.filter)
 	}
 }
 
-func TestThemeCycleSavesCleanName(t *testing.T) {
-	m := newTestModel(t)
-	press(m, "t")
-	loaded, err := config.Load()
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
+func TestRefresh(t *testing.T) {
+	m, s := start(t)
+	for _, key := range []string{"r", "R"} {
+		next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		if m = next.(Model); !strings.Contains(plain(m), "Usage  refreshing…") {
+			t.Errorf("%s isn't shown:\n%s", key, plain(m))
+		}
+		s.snaps[0].SetQuota("usage_five_hour", "5h", 33, time.Time{})
+		m = send(m, cmd())
+		if out := plain(m); strings.Contains(out, "Usage  refreshing…") || !strings.Contains(out, "33% left") {
+			t.Errorf("after %s:\n%s", key, out)
+		}
 	}
-	if !theme.SetThemeByName(loaded.Theme) {
-		t.Fatalf("saved theme %q cannot be loaded back by SetThemeByName", loaded.Theme)
+	if strings.Join(s.polled, ",") != "claude-a," {
+		t.Errorf("polled %q, want claude-a and then all", s.polled)
+	}
+	s.snaps = nil
+	if _, cmd := send(m, tickMsg{}).Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")}); cmd != nil {
+		t.Error("r polls without an account")
 	}
 }
 
-func TestRowShowsErrorAndFitsWidth(t *testing.T) {
-	m := newTestModel(t)
-	bad := snap("claude_code", "claude-c", 50)
-	bad.Status = core.StatusError
-	bad.Message = "token expired " + strings.Repeat("x ", 40)
-	var tm tea.Model = m
-	tm, _ = tm.Update(SnapshotsMsg{Snapshots: map[string]core.UsageSnapshot{"claude-c": bad}})
+func TestSettingsAreSaved(t *testing.T) {
+	m, _ := start(t)
+	m = press(m, "u")
+	if out := plain(m); !strings.Contains(out, "30% used") || !strings.Contains(out, "showing used quota") {
+		t.Errorf("used mode:\n%s", out)
+	}
+	m = press(m, "t")
+	next := theme.Next("Gruvbox", 1).Name
+	cfg, err := config.Load()
+	if err != nil || cfg.Theme != next || cfg.Dashboard.UsageMode != config.UsageModeUsed || !strings.Contains(plain(m), "theme: "+next) {
+		t.Errorf("saved %q, %q: %v", cfg.Theme, cfg.Dashboard.UsageMode, err)
+	}
+	m = press(m, "T", "u")
+	if cfg, _ = config.Load(); cfg.Theme != "Gruvbox" || cfg.Dashboard.UsageMode != config.UsageModeRemaining {
+		t.Errorf("saved %q, %q after switching back", cfg.Theme, cfg.Dashboard.UsageMode)
+	}
+	// What can't be saved still works here.
+	if err := os.WriteFile(config.Path(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m = send(press(m, "u"), tickMsg{})
+	if out := plain(m); !strings.Contains(out, "30% used") || !strings.Contains(out, "not saved") {
+		t.Errorf("unsaved mode:\n%s", out)
+	}
+}
+
+func TestFitsTheScreen(t *testing.T) {
+	m, s := start(t)
+	bad := s.add("claude_code", "claude-with-a-very-long-name-that-does-not-fit", 50)
+	bad.Status, bad.Message = core.StatusError, "token expired "+strings.Repeat("x ", 60)
+	bad.SetAttribute("plan_type", "some plan with a long name")
 	for _, w := range []int{40, 80, 200} {
-		tm, _ = tm.Update(tea.WindowSizeMsg{Width: w, Height: 20})
-		out := plain(tm.(Model))
+		m = send(m, tickMsg{}, tea.WindowSizeMsg{Width: w, Height: 24})
+		out := plain(m)
 		if !strings.Contains(out, "token expired") || !strings.Contains(out, "ERROR") {
-			t.Errorf("width %d: error not on the row:\n%s", w, out)
+			t.Errorf("width %d: no error:\n%s", w, out)
 		}
-		for _, l := range strings.Split(out, "\n")[1:] {
-			if n := ansi.StringWidth(l); n > w && !strings.Contains(l, "j/k") {
-				t.Errorf("width %d: line is %d wide: %q", w, n, l)
+		lines := strings.Split(out, "\n")
+		if len(lines) != 24 {
+			t.Errorf("width %d: %d lines", w, len(lines))
+		}
+		for _, line := range lines {
+			if n := ansi.StringWidth(line); n > w {
+				t.Errorf("width %d: %d wide: %q", w, n, line)
 			}
 		}
 	}
+	for _, id := range strings.Split("defghij", "") {
+		s.add("claude_code", "acct-"+id, 10)
+	}
+	m = send(m, tickMsg{}, tea.WindowSizeMsg{Width: 80, Height: 10})
+	for _, key := range []string{"G", "g"} {
+		if m = press(m, key); !strings.Contains(plain(m), m.selected) {
+			t.Errorf("%s is scrolled off the screen:\n%s", m.selected, plain(m))
+		}
+	}
 }
 
-func TestSelectionStaysVisibleWhenScrolling(t *testing.T) {
-	m := newTestModel(t)
-	snaps := map[string]core.UsageSnapshot{}
-	for _, id := range strings.Split("abcdefghij", "") {
-		snaps["acct-"+id] = snap("claude_code", "acct-"+id, 10)
+func TestPaintsTheBackground(t *testing.T) {
+	m, _ := start(t)
+	if strings.Contains(m.View(), "48;2;") {
+		t.Error("painted without truecolor")
 	}
-	var tm tea.Model = m
-	tm, _ = tm.Update(SnapshotsMsg{Snapshots: snaps})
-	tm, _ = tm.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
-	m = press(tm.(Model), "G")
-	if out := plain(m); !strings.Contains(out, "acct-j") {
-		t.Errorf("selected account scrolled off screen:\n%s", out)
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(termenv.Ascii)
+	const background, reset = "\x1b[48;2;40;40;40m", "\x1b[0m"
+	for _, line := range strings.Split(m.View(), "\n") {
+		text := strings.TrimSuffix(line, reset)
+		if !strings.HasPrefix(line, background) || ansi.StringWidth(line) != 120 || strings.Contains(strings.ReplaceAll(text, reset+background, ""), reset) {
+			t.Fatalf("line isn't painted from edge to edge: %q", line)
+		}
 	}
 }

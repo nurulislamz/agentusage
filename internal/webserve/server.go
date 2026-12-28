@@ -1,6 +1,8 @@
+// Package webserve is the web dashboard and its JSON API.
 package webserve
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/subtle"
@@ -8,46 +10,264 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/engine"
+	"github.com/nurulislamz/agentusage/internal/providers"
 	"github.com/nurulislamz/agentusage/internal/theme"
 	"github.com/nurulislamz/agentusage/internal/view"
 )
 
-const (
-	schemaVersion     = "1"
-	defaultListenAddr = "127.0.0.1:8080"
-)
-
-//go:embed ui/*
-var uiFS embed.FS
+//go:embed ui page.tmpl
+var files embed.FS
 
 // Options configures a Server.
 type Options struct {
-	ListenAddr  string
-	AuthToken   string
-	Source      string // auto | direct | daemon
+	ListenAddr  string // default 127.0.0.1:8080
+	BasePath    string // URL prefix such as "/agentusage"
+	AuthToken   string // asked for when set
+	AllowPublic bool   // listen on any address without a token
+	Source      string // "auto"; "direct" doesn't share readings; "daemon" leaves polling to others
+	Demo        bool   // made-up accounts
 	Version     string
-	Demo        bool
-	AllowPublic bool
-	BasePath    string                   // URL prefix, e.g. "/agentusage". Empty means "/".
-	Config      *config.Config           // nil means the defaults
-	Collect     func() (Envelope, error) // optional override for tests
-	Now         func() time.Time
+	Config      config.Config // used in demo mode and while the settings can't be read
 }
 
-// Envelope is the JSON payload served at GET /api/v1/snapshots.
+// Server is the dashboard. Close it when done.
+type Server struct {
+	Options
+	engine *engine.Engine // nil in demo mode
+
+	mu     sync.Mutex // guards Config and logins
+	logins map[string]*login
+}
+
+func New(opts Options) (*Server, error) {
+	opts.ListenAddr = cmp.Or(strings.TrimSpace(opts.ListenAddr), "127.0.0.1:8080")
+	opts.AuthToken = strings.TrimSpace(opts.AuthToken)
+	if opts.AuthToken == "" && !opts.AllowPublic && !isLoopback(opts.ListenAddr) {
+		return nil, fmt.Errorf("serve: refusing to listen on %q without auth token.\n"+
+			"  Choose one:\n"+
+			"    1. export AGENTUSAGE_SERVE_TOKEN=<secret> to enable Bearer auth, OR\n"+
+			"    2. bind to loopback only:  --listen 127.0.0.1:8080, OR\n"+
+			"    3. pass --allow-public if you have a network-level firewall in place", opts.ListenAddr)
+	}
+	prefix := strings.Trim(strings.TrimSpace(opts.BasePath), "/")
+	if strings.ContainsAny(prefix, "/{} \t") || prefix == "." || prefix == ".." {
+		return nil, fmt.Errorf("serve: invalid base path %q (use a single segment like /agentusage)", opts.BasePath)
+	}
+	if opts.BasePath = ""; prefix != "" {
+		opts.BasePath = "/" + prefix
+	}
+	opts.Source = cmp.Or(strings.ToLower(strings.TrimSpace(opts.Source)), "auto")
+	if !slices.Contains([]string{"auto", "direct", "daemon"}, opts.Source) {
+		return nil, fmt.Errorf("unsupported source %q (use auto, direct, or daemon)", opts.Source)
+	}
+	s := &Server{Options: opts, logins: map[string]*login{}}
+	if opts.Demo {
+		s.Source = "demo"
+		s.Config.Accounts, s.Config.AutoDetectedAccounts, s.Config.Dashboard.Providers = nil, nil, nil
+		return s, nil
+	}
+	path := config.SnapshotsPath()
+	if opts.Source == "direct" {
+		path = ""
+	}
+	s.engine = engine.New(path, opts.Config.Interval())
+	return s, nil
+}
+
+// isLoopback reports whether addr is only reachable from this machine. ":port"
+// means every interface, and a name other than localhost could be anything.
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	return host == "localhost" || net.ParseIP(host).IsLoopback()
+}
+
+// Serve answers requests, and polls the accounts, until ctx ends.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	if s.engine != nil && s.Source != "daemon" {
+		go s.engine.Run(ctx)
+	}
+	// Requests may wait for a poll or a sign-in, so allow them a while.
+	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: time.Minute}
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(ln) }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+		wait, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(wait) // whatever still runs by then ends with the process
+		return nil
+	}
+}
+
+// Close ends running sign-ins and polls.
+func (s *Server) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.logins {
+		l.stop()
+	}
+	if s.engine != nil {
+		s.engine.Close()
+	}
+}
+
+// handler answers a request. Its error becomes a JSON answer.
+type handler func(w http.ResponseWriter, r *http.Request) error
+
+// statusError is an error with an HTTP status other than 500.
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e statusError) Error() string { return e.msg }
+
+func badRequest(msg string) error { return statusError{http.StatusBadRequest, msg} }
+
+func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if err := h(w, r); err != nil {
+		code := http.StatusInternalServerError
+		if se := (statusError{}); errors.As(err, &se) {
+			code = se.code
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	}
+}
+
+// private asks for the bearer token, if there is one.
+func (s *Server) private(h handler) handler {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if s.AuthToken == "" || ok && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(token)), []byte(s.AuthToken)) == 1 {
+			return h(w, r)
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="agentusage-serve"`)
+		if ok {
+			return statusError{http.StatusUnauthorized, "invalid bearer token"}
+		}
+		return statusError{http.StatusUnauthorized, "missing bearer token"}
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
+		return writeJSON(w, map[string]string{"status": "ok", "source": s.Source})
+	}))
+	mux.Handle("GET /{$}", handler(func(w http.ResponseWriter, _ *http.Request) error {
+		return render(w, "shell", theme.Get(s.settings().Theme))
+	}))
+	ui, _ := fs.Sub(files, "ui")
+	mux.Handle("GET /", handler(func(w http.ResponseWriter, r *http.Request) error {
+		http.FileServerFS(ui).ServeHTTP(w, r)
+		return nil
+	}))
+	for pattern, h := range map[string]handler{
+		"GET /api/v1/snapshots":        s.handleSnapshots,
+		"GET /partial/app":             s.handleApp,
+		"GET /partial/providers":       s.handleProviders,
+		"POST /actions/theme":          s.handleTheme,
+		"POST /actions/usage-mode":     s.handleUsageMode,
+		"POST /actions/providers":      s.handleProvider,
+		"POST /actions/provider-order": s.handleProviderOrder,
+		"POST /actions/auth/start":     s.handleAuthStart,
+		"POST /actions/auth/finish":    s.handleAuthFinish,
+	} {
+		mux.Handle(pattern, s.private(h))
+	}
+	root := http.Handler(mux)
+	if s.BasePath != "" {
+		prefixed := http.NewServeMux()
+		prefixed.Handle(s.BasePath+"/", http.StripPrefix(s.BasePath, mux))
+		root = prefixed
+	}
+	root = http.NewCrossOriginProtection().Handler(root)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("webserve: %s %s from %s (Host: %q)", r.Method, r.URL.RequestURI(), r.RemoteAddr, r.Host)
+		root.ServeHTTP(w, r)
+	})
+}
+
+// param is one trimmed query or form value.
+func param(r *http.Request, name string) string { return strings.TrimSpace(r.FormValue(name)) }
+
+func writeJSON(w http.ResponseWriter, v any) error {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+	return nil
+}
+
+// settings returns the saved settings, or the last ones that could be read.
+func (s *Server) settings() config.Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.Demo {
+		if cfg, err := config.Load(); err == nil {
+			s.Config = cfg
+		}
+	}
+	return s.Config
+}
+
+// modify changes the saved settings, or just this server's in demo mode.
+func (s *Server) modify(change func(*config.Config)) error {
+	if !s.Demo {
+		return config.Modify(change)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := s.Config
+	cfg.Dashboard.Providers = slices.Clone(cfg.Dashboard.Providers) // other requests may be reading it
+	change(&cfg)
+	s.Config = cfg
+	return nil
+}
+
+// state returns the settings and readings to answer with. It polls first when
+// the request asks for that, or an account has no reading yet.
+func (s *Server) state(r *http.Request) (config.Config, []core.UsageSnapshot) {
+	cfg := s.settings()
+	if s.Demo {
+		return cfg, demoSnapshots()
+	}
+	snaps := s.engine.Snapshots(cfg)
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	if param(r, "refresh") == "1" {
+		s.engine.Poll(ctx, cmp.Or(param(r, "account_id"), param(r, "account")), true)
+	} else if s.Source != "daemon" && slices.ContainsFunc(snaps, func(snap core.UsageSnapshot) bool {
+		return snap.Timestamp.IsZero() && !cfg.Hidden(snap.AccountID)
+	}) {
+		s.engine.Poll(ctx, "", false)
+	} else {
+		return cfg, snaps
+	}
+	return cfg, s.engine.Snapshots(cfg)
+}
+
+// Envelope is the answer of GET /api/v1/snapshots.
 type Envelope struct {
 	SchemaVersion          string         `json:"schema_version"`
 	GeneratedAt            time.Time      `json:"generated_at"`
@@ -60,269 +280,250 @@ type Envelope struct {
 	AvailableThemes        []string       `json:"available_themes,omitempty"`
 	Error                  string         `json:"error,omitempty"`
 	Views                  []view.Account `json:"views"`
-	// Snapshots is what Views was built from. It stays in-process: the JSON
-	// carries quotas, not raw provider data.
-	Snapshots []core.UsageSnapshot `json:"-"`
 }
 
-// Server serves the local web dashboard and snapshot JSON API.
-type Server struct {
-	authToken string
-	basePath  string
-	collector *collector
-
-	mu     sync.Mutex // guards the fields below
-	addr   string
-	logins map[string]*pendingLogin // latest sign-in by account
-}
-
-func NewServer(opts Options) (*Server, error) {
-	addr := normalizeListenAddr(opts.ListenAddr)
-	token := strings.TrimSpace(opts.AuthToken)
-	if err := validateExposure(addr, token, opts.AllowPublic); err != nil {
-		return nil, err
+func (s *Server) envelope(cfg config.Config, snaps []core.UsageSnapshot) Envelope {
+	env := Envelope{
+		SchemaVersion: "1", GeneratedAt: time.Now().UTC(), AgentUsageVersion: s.Version, Source: s.Source,
+		Theme: cfg.Theme, ThemeTokens: theme.Get(cfg.Theme), UsageMode: cfg.Dashboard.UsageMode,
+		RefreshIntervalSeconds: cfg.UI.RefreshIntervalSeconds, Views: view.Accounts(cfg, snaps),
 	}
-	basePath, err := normalizeBasePath(opts.BasePath)
-	if err != nil {
-		return nil, err
+	for _, t := range theme.All() {
+		env.AvailableThemes = append(env.AvailableThemes, t.Name)
 	}
-	c := newCollector(opts)
-	if !slices.Contains([]string{"auto", "direct", "daemon"}, c.source) {
-		return nil, fmt.Errorf("unsupported source %q (use auto, direct, or daemon)", c.source)
+	if len(snaps) == 0 {
+		env.Error = "No usage snapshots found: no provider accounts are set up or detected."
 	}
-	return &Server{addr: addr, authToken: token, basePath: basePath, collector: c, logins: map[string]*pendingLogin{}}, nil
-}
-
-func (s *Server) Addr() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.addr
-}
-
-func (s *Server) AuthEnabled() bool { return s.authToken != "" }
-
-// BasePath is the URL prefix the dashboard is mounted at ("" means "/").
-func (s *Server) BasePath() string { return s.basePath }
-
-// handler answers one request; a returned error becomes a JSON error response.
-type handler func(w http.ResponseWriter, r *http.Request) error
-
-// statusError is an error with its own HTTP status (others are 500).
-type statusError struct {
-	code int
-	msg  string
-}
-
-func (e statusError) Error() string { return e.msg }
-
-func badRequest(msg string) error { return statusError{http.StatusBadRequest, msg} }
-
-// open serves h for the listed methods without authentication.
-func open(h handler, methods ...string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		err := error(statusError{http.StatusMethodNotAllowed, "method not allowed"})
-		if slices.Contains(methods, r.Method) {
-			err = h(w, r)
-		}
-		if err != nil {
-			code := http.StatusInternalServerError
-			if se := (statusError{}); errors.As(err, &se) {
-				code = se.code
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(code)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-		}
-	}
-}
-
-// private is open plus the bearer token, and an origin check on POST.
-func (s *Server) private(h handler, methods ...string) http.HandlerFunc {
-	return open(func(w http.ResponseWriter, r *http.Request) error {
-		if err := s.checkAuth(w, r); err != nil {
-			return err
-		}
-		if r.Method == http.MethodPost && !isAllowedOrigin(r) {
-			return statusError{http.StatusForbidden, "cross-origin request forbidden"}
-		}
-		return h(w, r)
-	}, methods...)
-}
-
-func (s *Server) Handler() http.Handler {
-	const get, head, post = http.MethodGet, http.MethodHead, http.MethodPost
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", open(s.handleHealth, get))
-	mux.HandleFunc("/api/v1/snapshots", s.private(s.handleSnapshots, get))
-	mux.HandleFunc("/partial/app", s.private(s.handleAppFragment, get))
-	mux.HandleFunc("/partial/providers", s.private(s.handleProvidersFragment, get))
-	mux.HandleFunc("/actions/theme", s.private(s.handleThemeAction, post))
-	mux.HandleFunc("/actions/usage-mode", s.private(s.handleUsageModeAction, post))
-	mux.HandleFunc("/actions/providers", s.private(s.handleProviderAction, post))
-	mux.HandleFunc("/actions/provider-order", s.private(s.handleProviderOrderAction, post))
-	mux.HandleFunc("/actions/auth/start", s.private(s.handleAuthStart, post))
-	mux.HandleFunc("/actions/auth/finish", s.private(s.handleAuthFinish, post))
-	mux.HandleFunc("/{$}", open(s.handleShell, get, head))
-
-	sub, _ := fs.Sub(uiFS, "ui")
-	files := http.FileServerFS(sub)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Never cached, so an upgraded server shows after a normal reload.
-		w.Header().Set("Cache-Control", "no-store")
-		files.ServeHTTP(w, r)
-	})
-
-	root := mux
-	if s.basePath != "" {
-		root = http.NewServeMux()
-		root.Handle(s.basePath+"/", http.StripPrefix(s.basePath, mux))
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("webserve: %s %s from %s (Host: %q)", r.Method, r.URL.RequestURI(), r.RemoteAddr, r.Host)
-		root.ServeHTTP(w, r)
-	})
-}
-
-func (s *Server) ListenAndServe(ctx context.Context) error {
-	ln, err := net.Listen("tcp", s.Addr())
-	if err != nil {
-		return fmt.Errorf("serve: listen %s: %w", s.Addr(), err)
-	}
-	s.mu.Lock()
-	s.addr = ln.Addr().String()
-	s.mu.Unlock()
-
-	srv := &http.Server{
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       20 * time.Second,
-		// Must exceed the collector's fetchTimeout (12s) plus encode time, or
-		// the snapshots response is cut off just as the collector returns.
-		WriteTimeout: 60 * time.Second,
-		IdleTimeout:  60 * time.Second,
-	}
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ln) }()
-
-	select {
-	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return srv.Shutdown(shutdownCtx)
-	case err := <-errCh:
-		return err
-	}
-}
-
-func (s *Server) checkAuth(w http.ResponseWriter, r *http.Request) error {
-	if s.authToken == "" {
-		return nil
-	}
-	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="agentusage-serve"`)
-		return statusError{http.StatusUnauthorized, "missing bearer token"}
-	}
-	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(got)), []byte(s.authToken)) != 1 {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="agentusage-serve", error="invalid_token"`)
-		return statusError{http.StatusUnauthorized, "invalid bearer token"}
-	}
-	return nil
-}
-
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) error {
-	source := s.collector.source
-	if s.collector.demo {
-		source = "demo"
-	}
-	return writeJSON(w, map[string]string{"status": "ok", "source": source})
+	return env
 }
 
 func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) error {
-	env, err := s.collector.envelopeRefresh(param(r, "refresh") == "1", cmp.Or(param(r, "account_id"), param(r, "account")))
-	if err != nil {
+	return writeJSON(w, s.envelope(s.state(r)))
+}
+
+var templates = template.Must(template.New("").Funcs(template.FuncMap{
+	"pools": func(gauges []view.Gauge) [][]view.Gauge {
+		return split(gauges, func(g view.Gauge) string { return g.Title })
+	},
+	"worst": func(accounts []view.Account) view.Tone {
+		for _, tone := range []view.Tone{view.ToneCrit, view.ToneWarn} {
+			if slices.ContainsFunc(accounts, func(a view.Account) bool { return a.Tone == tone }) {
+				return tone
+			}
+		}
+		return view.ToneOK
+	},
+	"light": func(hex string) bool {
+		rgb, _ := strconv.ParseUint(strings.TrimPrefix(hex, "#"), 16, 24)
+		return 0.2126*float64(rgb>>16)+0.7152*float64(rgb>>8&0xff)+0.0722*float64(rgb&0xff) > 140
+	},
+}).ParseFS(files, "page.tmpl"))
+
+// split cuts items into runs with the same key.
+func split[T any](items []T, key func(T) string) (runs [][]T) {
+	for i, item := range items {
+		if i == 0 || key(item) != key(items[i-1]) {
+			runs = append(runs, nil)
+		}
+		runs[len(runs)-1] = append(runs[len(runs)-1], item)
+	}
+	return runs
+}
+
+// render runs the template before it answers, so that an error in it doesn't
+// leave half a page.
+func render(w http.ResponseWriter, name string, data any) error {
+	var page bytes.Buffer
+	if err := templates.ExecuteTemplate(&page, name, data); err != nil {
 		return err
 	}
-	return writeJSON(w, env)
-}
-
-// param is one trimmed query or form value.
-func param(r *http.Request, name string) string { return strings.TrimSpace(r.FormValue(name)) }
-
-func wantsBackward(r *http.Request) bool {
-	return slices.Contains([]string{"backward", "prev", "true", "1"}, strings.ToLower(param(r, "direction")))
-}
-
-func writeJSON(w http.ResponseWriter, v any) error {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(v)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = page.WriteTo(w)
 	return nil
 }
 
-// isAllowedOrigin rejects cross-site browser requests; requests without an
-// Origin header (same-origin or non-browser) pass.
-func isAllowedOrigin(r *http.Request) bool {
-	if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
-		return false
+// writeApp answers with the dashboard, and with the open providers panel if
+// that changed too.
+func (s *Server) writeApp(w http.ResponseWriter, r *http.Request, toast string, withPanel bool) error {
+	cfg, snaps := s.state(r)
+	page := struct {
+		Envelope
+		Filter, Toast    string
+		Groups           [][]view.Account // by provider
+		Total, Attention int
+		Panel            []*panelGroup
+	}{Envelope: s.envelope(cfg, snaps), Filter: param(r, "q"), Toast: toast}
+	accounts := view.Filter(page.Views, page.Filter)
+	page.Groups, page.Total = split(accounts, func(a view.Account) string { return a.ProviderID }), len(accounts)
+	for _, a := range accounts {
+		if a.Tone == view.ToneCrit {
+			page.Attention++
+		}
 	}
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		return true
+	if withPanel {
+		page.Panel = panel(cfg, snaps)
 	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	host := u.Hostname()
-	return slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, host) ||
-		strings.EqualFold(host, (&url.URL{Host: r.Host}).Hostname())
+	return render(w, "app", page)
 }
 
-// isLoopbackAddr reports whether addr ("host:port" or a bare host) binds only
-// to a loopback interface. ":port" means all interfaces, and hostnames other
-// than "localhost" count as public because they can't be resolved up front.
-func isLoopbackAddr(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		host = addr
+func (s *Server) handleApp(w http.ResponseWriter, r *http.Request) error {
+	toast := param(r, "toast")
+	if toast == "" && param(r, "refresh") == "1" {
+		toast = "Refreshed " + cmp.Or(param(r, "account_id"), "all accounts")
 	}
-	return host == "localhost" || net.ParseIP(host).IsLoopback()
+	return s.writeApp(w, r, toast, false)
 }
 
-// validateExposure refuses a non-loopback bind without a bearer token, unless
-// the operator opts in with allowPublic.
-func validateExposure(addr, authToken string, allowPublic bool) error {
-	if strings.TrimSpace(authToken) != "" || allowPublic || isLoopbackAddr(addr) {
-		return nil
+func (s *Server) handleTheme(w http.ResponseWriter, r *http.Request) error {
+	name := theme.Get(param(r, "theme")).Name
+	if err := s.modify(func(cfg *config.Config) { cfg.Theme = name }); err != nil {
+		return err
 	}
-	return fmt.Errorf(
-		"serve: refusing to listen on %q without auth token.\n"+
-			"  Choose one:\n"+
-			"    1. export AGENTUSAGE_SERVE_TOKEN=<secret> to enable Bearer auth, OR\n"+
-			"    2. bind to loopback only:  --listen 127.0.0.1:8080, OR\n"+
-			"    3. pass --allow-public if you have a network-level firewall in place",
-		addr,
-	)
+	return s.writeApp(w, r, "Theme: "+name, false)
 }
 
-func normalizeListenAddr(addr string) string {
-	return cmp.Or(strings.TrimSpace(addr), defaultListenAddr)
+func (s *Server) handleUsageMode(w http.ResponseWriter, r *http.Request) error {
+	mode := config.UsageModeUsed
+	if s.settings().Dashboard.UsageMode == mode {
+		mode = config.UsageModeRemaining
+	}
+	if err := s.modify(func(cfg *config.Config) { cfg.Dashboard.UsageMode = mode }); err != nil {
+		return err
+	}
+	return s.writeApp(w, r, "Showing "+mode+" quota", false)
 }
 
-var basePathRe = regexp.MustCompile(`^/?([^/\s]+)/*$`)
+// panelGroup is one provider in the providers panel, which also lists the
+// hidden accounts.
+type panelGroup struct {
+	ID, Name string
+	Known    bool   // and so has a browser sign-in
+	Note     string // why to sign in
+	Accounts []panelAccount
+	shown    int
+}
 
-// normalizeBasePath returns a single-segment URL prefix with no trailing slash.
-// Empty and "/" mean the app is served at root (returned as "").
-func normalizeBasePath(p string) (string, error) {
-	p = strings.TrimSpace(p)
-	if strings.Trim(p, "/") == "" {
-		return "", nil
+type panelAccount struct {
+	view.Account
+	Hidden bool
+}
+
+func panel(cfg config.Config, snaps []core.UsageSnapshot) []*panelGroup {
+	byID := map[string]*panelGroup{}
+	var groups []*panelGroup
+	for _, snap := range snaps {
+		g := byID[snap.ProviderID]
+		if g == nil {
+			provider, known := providers.Get(snap.ProviderID)
+			g = &panelGroup{ID: provider.ID, Name: provider.Name, Known: known}
+			byID[g.ID], groups = g, append(groups, g)
+		}
+		hidden := cfg.Hidden(snap.AccountID)
+		g.Accounts = append(g.Accounts, panelAccount{view.Build(cfg, snap), hidden})
+		if !hidden {
+			g.shown++
+			if g.ID == "claude_code" {
+				g.Note = claudeNote(snap)
+			}
+		}
 	}
-	m := basePathRe.FindStringSubmatch(p)
-	if m == nil || m[1] == "." || m[1] == ".." || strings.ContainsAny(m[1], "{}") {
-		return "", fmt.Errorf("serve: invalid base path %q (use a single segment like /agentusage)", p)
+	for _, g := range groups {
+		key := func(a panelAccount) string { return strconv.FormatBool(a.Hidden) + a.AccountID } // "false" sorts first
+		slices.SortFunc(g.Accounts, func(a, b panelAccount) int { return strings.Compare(key(a), key(b)) })
 	}
-	return "/" + m[1], nil
+	// Those the user didn't put in order go by the share that is shown.
+	slices.SortFunc(groups, func(a, b *panelGroup) int {
+		return cmp.Or(cmp.Compare(b.shown*len(a.Accounts), a.shown*len(b.Accounts)), strings.Compare(a.Name, b.Name))
+	})
+	view.SortBy(groups, cfg.Dashboard.ProviderOrder, func(g *panelGroup) string { return g.ID })
+	return groups
+}
+
+// claudeNote says why to sign in to Claude, if there is a reason.
+func claudeNote(snap core.UsageSnapshot) string {
+	if _, live := snap.Metrics["usage_five_hour"]; !live || strings.Contains(snap.Message, "login claude") {
+		return "Live 5h/7d quota unavailable — sign in to Claude"
+	} else if !providers.ClaudeSignedIn() {
+		return "Using Claude Code's login, which stops updating when it expires"
+	}
+	return ""
+}
+
+func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) error {
+	return render(w, "providers", panel(s.state(r)))
+}
+
+func (s *Server) handleProviderOrder(w http.ResponseWriter, r *http.Request) error {
+	var order []string
+	for id := range strings.SplitSeq(param(r, "order"), "|") {
+		if id != "" && !slices.Contains(order, id) {
+			order = append(order, id)
+		}
+	}
+	if len(order) == 0 {
+		return badRequest("empty order")
+	}
+	if err := s.modify(func(cfg *config.Config) { cfg.Dashboard.ProviderOrder = order }); err != nil {
+		return err
+	}
+	return s.writeApp(w, r, "", false)
+}
+
+// handleProvider hides, shows or removes an account.
+func (s *Server) handleProvider(w http.ResponseWriter, r *http.Request) error {
+	op, id := param(r, "op"), param(r, "account_id")
+	toast := map[string]string{"hide": "Hidden: ", "show": "Visible: ", "delete": "Removed: "}[op]
+	if toast == "" || id == "" {
+		return badRequest("needs an account_id and an op: hide, show or delete")
+	}
+	if err := s.modify(func(cfg *config.Config) {
+		if op == "delete" {
+			drop := func(a core.AccountConfig) bool { return a.ID == id }
+			cfg.Accounts, cfg.AutoDetectedAccounts = slices.DeleteFunc(cfg.Accounts, drop), slices.DeleteFunc(cfg.AutoDetectedAccounts, drop)
+		}
+		// A removed account stays hidden, or detection would bring it back.
+		entry := config.DashboardProviderConfig{AccountID: id, Enabled: op == "show"}
+		list := cfg.Dashboard.Providers
+		if i := slices.IndexFunc(list, func(p config.DashboardProviderConfig) bool { return p.AccountID == id }); i >= 0 {
+			list[i] = entry
+		} else {
+			cfg.Dashboard.Providers = append(list, entry)
+		}
+	}); err != nil {
+		return err
+	}
+	if op == "delete" && !s.Demo {
+		_ = config.DeleteOAuthToken(id) // the account is gone either way
+	}
+	if op == "show" {
+		r.Form.Set("refresh", "1") // hidden accounts aren't polled
+	}
+	return s.writeApp(w, r, toast+id, true)
+}
+
+func demoSnapshots() []core.UsageSnapshot {
+	const day = 24 * time.Hour
+	now := time.Now().UTC()
+	account := func(provider, id, plan string) core.UsageSnapshot {
+		snap := core.NewUsageSnapshot(provider, id)
+		snap.Status = core.StatusOK
+		snap.SetAttribute("plan_type", plan)
+		return snap
+	}
+	cursor := account("cursor", "cursor-ide", "Pro")
+	cursor.SetQuota("plan_percent_used", "monthly", 82.75, now.Add(11*day+17*time.Hour))
+	cursor.SetQuota("plan_auto_percent_used", "monthly", 88, now.Add(11*day+17*time.Hour))
+	cursor.SetQuota("plan_api_percent_used", "monthly", 52, now.Add(11*day+17*time.Hour))
+	claude := account("claude_code", "claude-code", "Max 5")
+	claude.SetQuota("usage_five_hour", "5h", 62, now.Add(2*time.Hour+15*time.Minute))
+	claude.SetQuota("usage_seven_day", "7d", 46, now.Add(4*day+time.Hour))
+	codex := account("codex", "codex-cli", "Plus")
+	codex.SetQuota("rate_limit_primary", "5h", 3, now.Add(48*time.Minute))
+	codex.SetQuota("rate_limit_secondary", "7d", 69, now.Add(5*day+2*time.Hour))
+	antigravity := account("antigravity", "antigravity", "Pro")
+	antigravity.SetQuota("quota_gemini_5h", "5h", 78, now.Add(3*time.Hour))
+	antigravity.SetQuota("quota_gemini_weekly", "7d", 60, now.Add(4*day))
+	expired := account("codex", "codex-work", "Team")
+	expired.Status, expired.Message = core.StatusAuth, "Sign-in expired. Run codex login."
+	return []core.UsageSnapshot{antigravity, claude, codex, expired, cursor}
 }

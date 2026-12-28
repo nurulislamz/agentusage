@@ -33,7 +33,6 @@
       "binary": "codex"
     }
   ],
-  "auto_detected_accounts": [],
   "serve": {
     "listen_addr": "127.0.0.1:8080"
   }

@@ -1,373 +1,187 @@
-// agentUsage serve — thin client glue for the server-rendered dashboard.
-// Navigation, refresh, theme and usage-mode actions are htmx requests; this
-// file only adds bearer auth, the filter box, keyboard shortcuts, the
-// providers panel and browser sign-in.
+// The browser's part of the dashboard. The server renders the page and htmx
+// swaps it in. This adds the bearer token, the selected row, the keyboard,
+// provider reordering and sign-in.
 (() => {
   "use strict";
-  const TOKEN_KEY = "au-serve-token";
-  const KEYS_HINT = "j/k move · / filter · u used/remaining · r refresh · R refresh all · t/T theme · p providers";
-  const $ = (id) => document.getElementById(id);
-  const click = (id) => { const el = $(id); if (el) el.click(); };
-  const isOpen = (id) => { const el = $(id); return Boolean(el && !el.hidden); };
+  const $ = (selector) => document.querySelector(selector);
+  const on = (type, handler) => document.addEventListener(type, handler);
+  const query = new URLSearchParams(location.search);
 
-  const postForm = async (url, fields) => {
-    const token = sessionStorage.getItem(TOKEN_KEY);
-    const res = await fetch(url, {
-      method: "POST",
-      headers: token ? { Authorization: "Bearer " + token } : {},
-      body: new URLSearchParams(fields),
-      credentials: "same-origin",
-    });
+  // Bearer token: asked for after a 401 and kept for this tab.
+  const auth = () => (sessionStorage.auToken ? { Authorization: "Bearer " + sessionStorage.auToken } : {});
+  const tokenDialog = $("#token-dialog");
+  on("htmx:configRequest", (ev) => Object.assign(ev.detail.headers, auth()));
+  on("htmx:responseError", (ev) => {
+    if (ev.detail.xhr.status !== 401 || tokenDialog.open) return;
+    $("#token-error").textContent = sessionStorage.auToken ? "Invalid token" : "Token required";
+    tokenDialog.showModal();
+  });
+  tokenDialog.addEventListener("submit", () => {
+    sessionStorage.auToken = $("#token").value.trim();
+    htmx.ajax("GET", "partial/app");
+  });
+
+  // The filter goes along with every request, see hx-include.
+  const filter = $("#filter");
+  filter.value = query.get("q") ?? localStorage.auFilter ?? "";
+  filter.addEventListener("input", () => { localStorage.auFilter = filter.value; });
+  const clearFilter = () => {
+    filter.value = "";
+    filter.dispatchEvent(new Event("input"));
+  };
+
+  // The selected row, marked here because every refresh replaces the rows.
+  let selected = query.get("account") ?? localStorage.auAccount;
+  const select = (step) => {
+    const rows = [...document.querySelectorAll(".row")];
+    const current = rows.findIndex((row) => row.dataset.account === selected);
+    const row = rows[(Math.max(current, 0) + step + rows.length) % rows.length];
+    rows.forEach((other) => other.classList.toggle("selected", other === row));
+    if (!step || !row) return;
+    selected = localStorage.auAccount = row.dataset.account;
+    row.scrollIntoView({ block: "nearest" });
+  };
+  on("htmx:afterSwap", () => select(0));
+
+  on("click", (ev) => {
+    const row = ev.target.closest(".row");
+    if (!row) return;
+    selected = localStorage.auAccount = row.dataset.account;
+    select(0);
+  });
+
+  const cycleTheme = (step) => {
+    const list = $("#theme");
+    list.selectedIndex = (list.selectedIndex + step + list.length) % list.length;
+    list.dispatchEvent(new Event("change"));
+  };
+  const keys = {
+    j: () => select(1), ArrowDown: () => select(1),
+    k: () => select(-1), ArrowUp: () => select(-1),
+    r: () => $(".row.selected .refresh")?.click(),
+    R: () => $("#refresh-all").click(),
+    u: () => $("#mode").click(),
+    t: () => cycleTheme(1), T: () => cycleTheme(-1),
+    p: () => $("#providers").click(),
+    "/": () => { filter.focus(); filter.select(); },
+    "?": () => $("#keys").togglePopover(),
+  };
+  on("keydown", (ev) => {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || tokenDialog.open || !$("#mode")) return;
+    if (ev.key === "Escape" && filter.value && !$(":popover-open")) clearFilter();
+    if (ev.target === filter && (ev.key === "Escape" || ev.key === "Enter")) filter.blur();
+    if (ev.target.matches("input, select")) return;
+    const handle = ev.target.closest(".handle"), action = keys[ev.key] ?? keys[ev.key.toLowerCase()];
+    if (!action) return;
+    ev.preventDefault();
+    if (handle && ev.key.startsWith("Arrow")) move(handle.closest(".group"), ev.key === "ArrowUp");
+    else action();
+  });
+
+  // Reordering providers. The others move around the group, so that it keeps
+  // the focus and the pointer.
+  const order = () => [...document.querySelectorAll(".group")].map((group) => group.dataset.provider).join("|");
+  const saveOrder = () => htmx.ajax("POST", "actions/provider-order", { values: { order: order() } });
+  const move = (group, up) => {
+    if (up && group.previousElementSibling) group.after(group.previousElementSibling);
+    else if (!up && group.nextElementSibling) group.before(group.nextElementSibling);
+    else return;
+    group.animate({ background: ["var(--border-2)", "transparent"] }, 250);
+    saveOrder();
+  };
+  on("click", (ev) => {
+    const button = ev.target.closest(".move");
+    if (button) move(button.closest(".group"), button.value === "up");
+  });
+  on("pointerdown", (ev) => {
+    const handle = ev.target.closest(".handle");
+    if (!handle || ev.button) return;
+    const group = handle.closest(".group"), before = order();
+    const middle = (el) => { const box = el.getBoundingClientRect(); return box.top + box.height / 2; };
+    handle.setPointerCapture(ev.pointerId);
+    group.classList.add("dragging");
+    handle.onpointermove = ({ clientY }) => {
+      let other;
+      while ((other = group.previousElementSibling) && clientY < middle(other)) group.after(other);
+      while ((other = group.nextElementSibling) && clientY > middle(other)) group.before(other);
+    };
+    handle.onpointerup = handle.onpointercancel = () => {
+      handle.onpointermove = handle.onpointerup = handle.onpointercancel = null;
+      group.classList.remove("dragging");
+      if (order() !== before) saveOrder();
+    };
+  });
+
+  // Re-Auth: the server starts the sign-in and returns a link. Depending on the
+  // provider, the user pastes a code back, enters one there, or just approves.
+  const post = async (step, fields) => {
+    const res = await fetch("actions/auth/" + step, { method: "POST", headers: auth(), body: new URLSearchParams(fields) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || "request failed (" + res.status + ")");
     return data;
   };
-
-  document.addEventListener("htmx:configRequest", (ev) => {
-    const token = sessionStorage.getItem(TOKEN_KEY);
-    if (token) ev.detail.headers.Authorization = "Bearer " + token;
+  const make = (tag, text, props) => Object.assign(document.createElement(tag), { textContent: text }, props);
+  const say = (form, state, ...parts) => {
+    form.hidden = false;
+    form.dataset.state = state; // "paste" shows the code field, "bad" is red
+    form.querySelector("output").replaceChildren(...parts);
+  };
+  const finish = async (form, code) => {
+    const attempt = (form.attempt = {}), account_id = form.dataset.account;
+    const current = () => form.isConnected && form.attempt === attempt;
+    try {
+      let data = await post("finish", { account_id, code });
+      while (data.status === "pending" && current()) data = await post("finish", { account_id });
+      if (!current()) return;
+      if (data.status === "choose") {
+        const choose = (i) => () => { say(form, "", "Signing in…"); finish(form, i + 1); };
+        say(form, "", "Choose a plan: ", ...data.plans.map((plan, i) => make("button", plan, { type: "button", className: "btn", onclick: choose(i) })));
+        return;
+      }
+      say(form, "", "✓ Signed in");
+      await htmx.ajax("GET", "partial/app?" + new URLSearchParams({ refresh: 1, account_id, toast: "Signed in: " + account_id }));
+      htmx.ajax("GET", "partial/providers", { swap: "none" });
+    } catch (err) {
+      if (current()) say(form, "bad", err.message + " — click Re-Auth to try again.");
+    }
+  };
+  on("click", async (ev) => {
+    const button = ev.target.closest("[data-reauth]");
+    if (!button) return;
+    const form = button.closest(".panel-row").querySelector(".signin");
+    // Popup blockers only allow a tab that opens right away, so it gets its
+    // address later. Codex shows a code to take along, so it gets a link.
+    const tab = button.dataset.reauth === "codex" ? null : window.open("", "_blank");
+    form.attempt = null;
+    form.reset();
+    button.disabled = true;
+    say(form, "", "Starting sign-in…");
+    try {
+      const data = await post("start", { account_id: form.dataset.account });
+      if (tab) tab.location.href = data.url;
+      const link = make("a", "Open the sign-in page", { href: data.url, target: "_blank", rel: "noopener" });
+      if (data.paste) {
+        say(form, "paste", "Approve in the new tab, then paste the code it shows. ", link);
+        form.elements.code.focus();
+      } else {
+        if (data.code) say(form, "", "Your code is ", make("b", data.code), ". ", link, " and enter it there.");
+        else say(form, "", "Approve in the new tab. ", link);
+        finish(form, "");
+      }
+    } catch (err) {
+      tab?.close();
+      say(form, "bad", err.message);
+    } finally {
+      button.disabled = false;
+    }
   });
-
-  // Bearer-token prompt on 401.
-  document.addEventListener("htmx:responseError", (ev) => {
-    if (!ev.detail.xhr || ev.detail.xhr.status !== 401) return;
-    const error = $("token-error");
-    error.textContent = sessionStorage.getItem(TOKEN_KEY) ? "Invalid token" : "Token required";
-    error.hidden = false;
-    $("token-modal").hidden = false;
-    $("token-input").focus();
-  });
-  $("token-form").addEventListener("submit", (ev) => {
+  on("submit", (ev) => {
+    const form = ev.target.closest(".signin");
+    if (!form) return;
     ev.preventDefault();
-    sessionStorage.setItem(TOKEN_KEY, $("token-input").value.trim());
-    $("token-modal").hidden = true;
-    htmx.ajax("GET", "partial/app", { target: "#app", swap: "outerHTML" });
+    const code = form.elements.code.value.trim();
+    if (!code) return;
+    say(form, "", "Signing in…");
+    finish(form, code);
   });
-
-  // Toasts (#status-bar is re-rendered out-of-band on each swap).
-  let toastTimer = null;
-  const armToast = () => {
-    clearTimeout(toastTimer);
-    const sb = $("status-bar");
-    if (sb && !sb.hidden && sb.textContent.trim()) toastTimer = setTimeout(() => { sb.hidden = true; }, 4000);
-  };
-  const showToast = (msg) => {
-    const sb = $("status-bar");
-    sb.textContent = msg;
-    sb.hidden = false;
-    armToast();
-  };
-  document.addEventListener("htmx:afterSettle", armToast);
-
-  // Filter box.
-  let filterBackup = "";
-  const openFilter = () => {
-    filterBackup = $("filter-input").value;
-    $("filter-bar").hidden = false;
-    $("filter-input").focus();
-    $("filter-input").select();
-  };
-  const closeFilter = (apply) => {
-    const input = $("filter-input");
-    if (!apply) input.value = filterBackup;
-    htmx.trigger(input, "search");
-    $("filter-bar").hidden = true;
-    input.blur();
-  };
-  const clearFilter = () => {
-    $("filter-input").value = "";
-    htmx.trigger($("filter-input"), "search");
-  };
-  $("filter-input").addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") { ev.preventDefault(); closeFilter(true); }
-  });
-
-  // Providers panel.
-  const closeProviders = () => { $("providers-panel").hidden = true; };
-  document.addEventListener("htmx:afterSwap", (ev) => {
-    if (ev.detail.target && ev.detail.target.id === "providers-content") {
-      $("providers-panel").hidden = false;
-      $("providers-close").focus();
-    }
-  });
-  $("providers-close").addEventListener("click", closeProviders);
-  document.addEventListener("click", (ev) => {
-    if (!ev.isTrusted || !isOpen("providers-panel")) return;
-    if (ev.target.closest && (ev.target.closest("#providers-panel") || ev.target.closest("#footer-btn-providers"))) return;
-    closeProviders();
-  });
-
-  // Delegated clicks for controls inside the swapped #app fragment.
-  document.addEventListener("click", (ev) => {
-    const t = ev.target;
-    if (!t || !t.closest) return;
-    if (t.closest(".btn-search-clear")) { ev.preventDefault(); clearFilter(); return; }
-    if (t.closest("#search-box")) { openFilter(); return; }
-    if (t.closest("#footer-btn-keys")) { showToast(KEYS_HINT); return; }
-    if (t.closest("#status-bar")) { $("status-bar").hidden = true; }
-  });
-
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") {
-      if (isOpen("filter-bar")) { ev.preventDefault(); closeFilter(false); }
-      else if (isOpen("providers-panel")) { ev.preventDefault(); closeProviders(); }
-      else if (document.querySelector(".search.has-query")) { ev.preventDefault(); clearFilter(); }
-      return;
-    }
-    if (isOpen("token-modal") || isOpen("filter-bar")) return;
-    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    const t = ev.target;
-    if (t && t.matches && (t.matches("input, textarea, select") || t.isContentEditable)) return;
-    switch (ev.key) {
-      case "ArrowUp": case "k": click("key-prev"); break;
-      case "ArrowDown": case "j": click("key-next"); break;
-      case "/": ev.preventDefault(); openFilter(); break;
-      case "?": ev.preventDefault(); showToast(KEYS_HINT); break;
-      case "r": click("key-refresh"); break;
-      case "R": click("footer-btn-refresh-all"); break;
-      case "u": case "U": click("footer-btn-mode"); break;
-      case "t": click("key-theme-fwd"); break;
-      case "T": click("key-theme-back"); break;
-      case "p": case "P":
-        if (isOpen("providers-panel")) closeProviders(); else click("footer-btn-providers");
-        break;
-    }
-  });
-
-  // Keep the selected row visible after keyboard navigation.
-  document.addEventListener("htmx:afterSettle", () => {
-    const sel = document.querySelector("#app .selected");
-    if (sel) sel.scrollIntoView({ block: "nearest" });
-  });
-
-  // Provider submenu reordering: move provider groups via drag handle
-  // (PointerEvents), ArrowUp/ArrowDown, or Up/Down buttons.
-  (function providerSubmenuReorder() {
-    let activeDrag = null;
-    let saveTimer = null;
-
-    const orderFromDOM = () =>
-      [...document.querySelectorAll(".providers-group")]
-        .map((el) => el.dataset.provider)
-        .filter((id, i, arr) => id && arr.indexOf(id) === i);
-
-    const updateButtonStates = () => {
-      const groups = document.querySelectorAll(".providers-group");
-      groups.forEach((g, idx) => {
-        const upBtn = g.querySelector('.provider-move-btn[data-move="up"]');
-        const downBtn = g.querySelector('.provider-move-btn[data-move="down"]');
-        if (upBtn) {
-          upBtn.disabled = idx === 0;
-          upBtn.setAttribute("aria-disabled", String(idx === 0));
-        }
-        if (downBtn) {
-          downBtn.disabled = idx === groups.length - 1;
-          downBtn.setAttribute("aria-disabled", String(idx === groups.length - 1));
-        }
-      });
-    };
-
-    const flashGroup = (el) => {
-      if (!el) return;
-      el.classList.add("moved-highlight");
-      setTimeout(() => el.classList.remove("moved-highlight"), 250);
-    };
-
-    const scheduleSaveOrder = () => {
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
-        saveTimer = null;
-        const order = orderFromDOM();
-        if (order.length < 2) return;
-        postForm("actions/provider-order", { order: order.join("|"), silent: "1" })
-          .then(() => {
-            if (window.htmx) window.htmx.ajax("GET", "partial/app", { target: "#app", swap: "outerHTML" });
-          })
-          .catch(() => {});
-      }, 200);
-    };
-
-    const moveGroup = (group, dir, focusEl) => {
-      const parent = group?.parentElement;
-      if (!parent) return false;
-      const sibling = dir === "up" ? group.previousElementSibling : group.nextElementSibling;
-      if (!sibling || !sibling.classList.contains("providers-group")) return false;
-      parent.insertBefore(dir === "up" ? group : sibling, dir === "up" ? sibling : group);
-      flashGroup(group);
-      updateButtonStates();
-      focusEl?.focus();
-      scheduleSaveOrder();
-      return true;
-    };
-
-    document.body.addEventListener("click", (ev) => {
-      const btn = ev.target.closest?.(".provider-move-btn");
-      if (!btn) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      moveGroup(btn.closest(".providers-group"), btn.dataset.move, btn);
-    });
-
-    document.body.addEventListener("keydown", (ev) => {
-      const handle = ev.target.closest?.(".provider-drag-handle");
-      if (!handle || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
-      if (moveGroup(handle.closest(".providers-group"), ev.key === "ArrowUp" ? "up" : "down", handle)) {
-        ev.preventDefault();
-      }
-    });
-
-    // PointerEvents-based dragging (works on mouse, trackpad, and touch).
-    document.body.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 && ev.pointerType === "mouse") return;
-      const handle = ev.target.closest?.(".provider-drag-handle");
-      const group = handle?.closest(".providers-group");
-      if (!group?.parentElement) return;
-
-      ev.preventDefault();
-      try { handle.setPointerCapture(ev.pointerId); } catch {}
-      activeDrag = {
-        pointerId: ev.pointerId, handle, group, parent: group.parentElement,
-        initialOrder: orderFromDOM().join("|"), hasMoved: false,
-      };
-      group.classList.add("dragging");
-      document.body.classList.add("is-dragging");
-    });
-
-    document.body.addEventListener("pointermove", (ev) => {
-      if (!activeDrag || ev.pointerId !== activeDrag.pointerId) return;
-      const { group, parent } = activeDrag;
-      const groups = Array.from(parent.children).filter((el) => el.classList.contains("providers-group"));
-      const idxThis = groups.indexOf(group);
-      if (idxThis === -1) return;
-
-      for (let i = 0; i < groups.length; i++) {
-        const target = groups[i];
-        if (target === group) continue;
-        const rect = target.getBoundingClientRect();
-        if (ev.clientY >= rect.top && ev.clientY <= rect.bottom) {
-          const mid = rect.top + rect.height / 2;
-          if (i < idxThis && ev.clientY < mid) {
-            parent.insertBefore(group, target);
-            activeDrag.hasMoved = true;
-            updateButtonStates();
-          } else if (i > idxThis && ev.clientY > mid) {
-            parent.insertBefore(group, target.nextElementSibling);
-            activeDrag.hasMoved = true;
-            updateButtonStates();
-          }
-          break;
-        }
-      }
-    });
-
-    const finishPointerDrag = (ev) => {
-      if (!activeDrag || (ev && ev.pointerId !== activeDrag.pointerId)) return;
-      const { handle, group, initialOrder, hasMoved } = activeDrag;
-      try { handle.releasePointerCapture(activeDrag.pointerId); } catch {}
-      group.classList.remove("dragging");
-      document.body.classList.remove("is-dragging");
-      if (hasMoved && orderFromDOM().join("|") !== initialOrder) {
-        flashGroup(group);
-        scheduleSaveOrder();
-      }
-      updateButtonStates();
-      activeDrag = null;
-    };
-
-    document.body.addEventListener("pointerup", finishPointerDrag);
-    document.body.addEventListener("pointercancel", finishPointerDrag);
-
-    document.body.addEventListener("htmx:afterSwap", (ev) => {
-      const target = ev.detail.target;
-      if (target && (target.id === "providers-content" || target.querySelector?.(".providers-group"))) {
-        updateButtonStates();
-      }
-    });
-
-    updateButtonStates();
-  })();
-
-  // Re-Auth: the server starts the sign-in and returns a link. Depending on the
-  // provider the user pastes a code back, enters one on the page, or just
-  // approves. Delegated because the providers panel is re-rendered by htmx.
-  (function initSignIn() {
-    const say = (row, bad, ...parts) => {
-      const el = row.querySelector("[data-reauth-msg]");
-      el.replaceChildren(...parts);
-      el.classList.toggle("bad", bad);
-    };
-    const make = (tag, text, props) => Object.assign(document.createElement(tag), { textContent: text }, props);
-
-    const attempts = new WeakMap(); // row -> its latest attempt
-    const finish = async (row, account, code) => {
-      const attempt = {};
-      attempts.set(row, attempt);
-      try {
-        let data = await postForm("actions/auth/finish", { account_id: account, code });
-        while (data.status === "pending" && row.isConnected && attempts.get(row) === attempt) {
-          data = await postForm("actions/auth/finish", { account_id: account });
-        }
-        if (attempts.get(row) !== attempt) return;
-        if (data.status === "choose") {
-          row.querySelector("[data-reauth-form]").hidden = true;
-          say(row, false, "Choose a plan: ", ...data.plans.map((plan, i) =>
-            make("button", plan, { type: "button", className: "providers-btn", onclick: () => { say(row, false, "Signing in…"); finish(row, account, String(i + 1)); } })));
-          return;
-        }
-        if (data.status !== "signed_in") return;
-        row.querySelector("[data-reauth-form]").hidden = true;
-        say(row, false, "✓ Signed in");
-        const query = new URLSearchParams({ refresh: "1", focus: account, toast: "Signed in: " + account });
-        await htmx.ajax("GET", "partial/app?" + query, { target: "#app", swap: "outerHTML" });
-        if (isOpen("providers-panel")) htmx.ajax("GET", "partial/providers", { target: "#providers-content", swap: "innerHTML" });
-      } catch (err) {
-        if (attempts.get(row) !== attempt) return;
-        row.querySelector("[data-reauth-form]").hidden = true;
-        say(row, true, err.message + " — click Re-Auth to try again.");
-      }
-    };
-
-    document.body.addEventListener("click", async (ev) => {
-      const btn = ev.target.closest?.("[data-reauth]");
-      if (!btn) return;
-      const row = btn.closest(".providers-row"), form = row.querySelector("[data-reauth-form]"), account = btn.dataset.account;
-      // Open the tab now so popup blockers allow it, and point it at the link
-      // once it's known. Codex needs its code read first, so it gets a link.
-      const tab = btn.dataset.reauth === "codex" ? null : window.open("", "_blank");
-      attempts.delete(row);
-      form.hidden = true;
-      form.reset();
-      btn.disabled = true;
-      say(row, false, "Starting sign-in…");
-      try {
-        const data = await postForm("actions/auth/start", { account_id: account });
-        if (tab) tab.location.href = data.url;
-        const link = make("a", "Open the sign-in page", { href: data.url, target: "_blank", rel: "noopener" });
-        if (data.code) say(row, false, "Your code is ", make("b", data.code), ". ", link, " and enter it there.");
-        else if (data.paste) say(row, false, "Approve in the new tab, then paste the code it shows. ", link);
-        else say(row, false, "Approve in the new tab. ", link);
-        form.hidden = !data.paste;
-        if (data.paste) form.elements.code.focus();
-        else finish(row, account, "");
-      } catch (err) {
-        if (tab) tab.close();
-        say(row, true, err.message);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    document.body.addEventListener("submit", async (ev) => {
-      const form = ev.target.closest?.("[data-reauth-form]");
-      if (!form) return;
-      ev.preventDefault();
-      const code = form.elements.code.value.trim();
-      if (!code) return;
-      const row = form.closest(".providers-row");
-      say(row, false, "Signing in…");
-      finish(row, form.dataset.account, code);
-    });
-  })();
-
-  armToast();
 })();

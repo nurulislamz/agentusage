@@ -1,66 +1,26 @@
+// Package config reads and writes settings.json and credentials.json.
 package config
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
 )
-
-type UIConfig struct {
-	RefreshIntervalSeconds int     `json:"refresh_interval_seconds"`
-	WarnThreshold          float64 `json:"warn_threshold"`
-	CritThreshold          float64 `json:"crit_threshold"`
-}
-
-type DashboardProviderConfig struct {
-	AccountID string `json:"account_id"`
-	Enabled   bool   `json:"enabled"`
-}
 
 const (
 	UsageModeRemaining = "remaining"
 	UsageModeUsed      = "used"
 )
 
-func (p *DashboardProviderConfig) UnmarshalJSON(data []byte) error {
-	var raw struct {
-		AccountID string `json:"account_id"`
-		Enabled   *bool  `json:"enabled"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	p.AccountID = raw.AccountID
-	p.Enabled = raw.Enabled == nil || *raw.Enabled
-	return nil
-}
-
-type DashboardConfig struct {
-	Providers     []DashboardProviderConfig `json:"providers"`
-	UsageMode     string                    `json:"usage_mode,omitempty"`
-	ProviderOrder []string                  `json:"provider_order,omitempty"`
-}
-
-// ServeConfig configures the local web dashboard started by `agentusage serve`.
-type ServeConfig struct {
-	// ListenAddr is the TCP address to bind. Empty means 127.0.0.1:8080 at
-	// runtime. Overridden by --listen.
-	ListenAddr string `json:"listen_addr"`
-	// BasePath is an optional URL prefix (e.g. "/agentusage") for reverse
-	// proxies such as Tailscale Serve. Empty or "/" means the app is at "/".
-	// Overridden by --base-path or AGENTUSAGE_SERVE_BASE_PATH. No trailing slash.
-	BasePath string `json:"base_path,omitempty"`
-	// AuthToken is the optional Bearer token required on /api/v1/* endpoints.
-	// It must NOT be persisted to settings.json — supply it via
-	// AGENTUSAGE_SERVE_TOKEN at runtime. Empty disables auth.
-	AuthToken string `json:"-"`
-}
-
+// Config is settings.json.
 type Config struct {
 	UI                   UIConfig             `json:"ui"`
 	Theme                string               `json:"theme"`
@@ -68,240 +28,223 @@ type Config struct {
 	AutoDetect           bool                 `json:"auto_detect"`
 	Accounts             []core.AccountConfig `json:"accounts"`
 	AutoDetectedAccounts []core.AccountConfig `json:"auto_detected_accounts"`
-	Serve                ServeConfig          `json:"serve,omitempty"`
+	Serve                ServeConfig          `json:"serve"`
+}
+
+type UIConfig struct {
+	RefreshIntervalSeconds int `json:"refresh_interval_seconds"`
+	// A quota turns yellow or red when this fraction of it is left.
+	WarnThreshold float64 `json:"warn_threshold"`
+	CritThreshold float64 `json:"crit_threshold"`
+}
+
+type DashboardConfig struct {
+	Providers     []DashboardProviderConfig `json:"providers"` // account order and visibility
+	UsageMode     string                    `json:"usage_mode,omitempty"`
+	ProviderOrder []string                  `json:"provider_order,omitempty"`
+}
+
+type DashboardProviderConfig struct {
+	AccountID string `json:"account_id"`
+	Enabled   bool   `json:"enabled"` // false hides the account; a missing value means true
+}
+
+func (p *DashboardProviderConfig) UnmarshalJSON(data []byte) error {
+	type plain DashboardProviderConfig
+	p.Enabled = true
+	return json.Unmarshal(data, (*plain)(p))
+}
+
+// ServeConfig holds the defaults of `agentusage serve`. The token is only ever
+// read from AGENTUSAGE_SERVE_TOKEN.
+type ServeConfig struct {
+	ListenAddr string `json:"listen_addr"`         // empty means 127.0.0.1:8080
+	BasePath   string `json:"base_path,omitempty"` // URL prefix behind a reverse proxy
 }
 
 func DefaultConfig() Config {
 	return Config{
 		AutoDetect: true,
 		Theme:      "Gruvbox",
-		UI: UIConfig{
-			RefreshIntervalSeconds: 30,
-			WarnThreshold:          0.20,
-			CritThreshold:          0.05,
-		},
-		Dashboard: DashboardConfig{UsageMode: UsageModeRemaining},
+		UI:         UIConfig{RefreshIntervalSeconds: 30, WarnThreshold: 0.20, CritThreshold: 0.05},
+		Dashboard:  DashboardConfig{UsageMode: UsageModeRemaining},
 	}
 }
 
-// ConfigDir returns ~/.config/agentusage (XDG_CONFIG_HOME is intentionally not honored).
-func ConfigDir() string {
+// Dir is ~/.config/agentusage (XDG_CONFIG_HOME is intentionally not honored).
+func Dir() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "agentusage")
 }
 
-// DefaultStateDir resolves the agentUsage state directory (snapshots, socket,
-// logs): XDG_STATE_HOME when set, else ~/.local/state/agentusage.
-func DefaultStateDir() (string, error) {
-	if base := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); base != "" {
-		return filepath.Join(base, "agentusage"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("config: resolve home dir: %w", err)
-	}
-	return filepath.Join(home, ".local", "state", "agentusage"), nil
+func Path() string            { return filepath.Join(Dir(), "settings.json") }
+func CredentialsPath() string { return filepath.Join(Dir(), "credentials.json") }
+
+// StateDir holds snapshots and logs: $XDG_STATE_HOME/agentusage, or
+// ~/.local/state/agentusage.
+func StateDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(core.FirstNonEmpty(os.Getenv("XDG_STATE_HOME"), filepath.Join(home, ".local", "state")), "agentusage")
 }
 
-// DefaultSnapshotsPath returns the path to the JSON file holding the latest reading per account.
-func DefaultSnapshotsPath() (string, error) {
-	stateDir, err := DefaultStateDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(stateDir, "snapshots.json"), nil
-}
+// SnapshotsPath is the file with the latest reading of every account.
+func SnapshotsPath() string { return filepath.Join(StateDir(), "snapshots.json") }
 
-// DefaultSocketPath returns the path to the daemon Unix domain socket.
-func DefaultSocketPath() (string, error) {
-	stateDir, err := DefaultStateDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(stateDir, "telemetry.sock"), nil
-}
-
-func ConfigPath() string {
-	return filepath.Join(ConfigDir(), "settings.json")
-}
-
+// Load returns the saved settings, or the defaults when there are none or they
+// can't be read (with the error).
 func Load() (Config, error) {
-	return loadFrom(ConfigPath())
-}
-
-func loadFrom(path string) (Config, error) {
 	cfg := DefaultConfig()
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return cfg, nil
+	if err := readJSON(Path(), &cfg); err != nil {
+		return DefaultConfig(), err
+	}
+	def := DefaultConfig()
+	if cfg.UI.RefreshIntervalSeconds <= 0 {
+		cfg.UI.RefreshIntervalSeconds = def.UI.RefreshIntervalSeconds
+	}
+	threshold := func(v, def float64) float64 {
+		if v <= 0 {
+			return def
 		}
-		return cfg, fmt.Errorf("reading config: %w", err)
+		return min(v, 1)
 	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return DefaultConfig(), fmt.Errorf("parsing config %s: %w", path, err)
+	cfg.UI.WarnThreshold = threshold(cfg.UI.WarnThreshold, def.UI.WarnThreshold)
+	cfg.UI.CritThreshold = threshold(cfg.UI.CritThreshold, def.UI.CritThreshold)
+	cfg.Theme = cmp.Or(cfg.Theme, def.Theme)
+	cfg.Accounts = uniq(cfg.Accounts, func(a *core.AccountConfig) *string { return &a.ID })
+	cfg.AutoDetectedAccounts = uniq(cfg.AutoDetectedAccounts, func(a *core.AccountConfig) *string { return &a.ID })
+	cfg.Dashboard.Providers = uniq(cfg.Dashboard.Providers, func(p *DashboardProviderConfig) *string { return &p.AccountID })
+	if cfg.Dashboard.UsageMode = strings.ToLower(strings.TrimSpace(cfg.Dashboard.UsageMode)); cfg.Dashboard.UsageMode != UsageModeUsed {
+		cfg.Dashboard.UsageMode = UsageModeRemaining
 	}
-
-	cfg.UI = normalizeUIConfig(cfg.UI)
-	if cfg.Theme == "" {
-		cfg.Theme = DefaultConfig().Theme
-	}
-	cfg.Accounts = normalizeAccounts(cfg.Accounts)
-	cfg.AutoDetectedAccounts = normalizeAccounts(cfg.AutoDetectedAccounts)
-	cfg.Dashboard.Providers = normalizeDashboardProviders(cfg.Dashboard.Providers)
-	cfg.Dashboard.UsageMode = NormalizeUsageMode(cfg.Dashboard.UsageMode)
 	return cfg, nil
 }
 
-func clampThreshold(name string, val, fallback float64) float64 {
-	if val <= 0 {
-		core.Tracef("config: %s=%f is invalid, using default %f", name, val, fallback)
-		return fallback
-	}
-	if val > 1 {
-		core.Tracef("config: %s=%f exceeds 1.0, clamping to 1.0", name, val)
-		return 1.0
-	}
-	return val
-}
-
-func normalizeUIConfig(in UIConfig) UIConfig {
-	defaults := DefaultConfig().UI
-	if in.RefreshIntervalSeconds <= 0 {
-		core.Tracef("config: refresh_interval_seconds=%d is invalid, using default %d",
-			in.RefreshIntervalSeconds, defaults.RefreshIntervalSeconds)
-		in.RefreshIntervalSeconds = defaults.RefreshIntervalSeconds
-	}
-	in.WarnThreshold = clampThreshold("warn_threshold", in.WarnThreshold, defaults.WarnThreshold)
-	in.CritThreshold = clampThreshold("crit_threshold", in.CritThreshold, defaults.CritThreshold)
-	return in
-}
-
-func dedupeByID[T any](in []T, idOf func(*T) string, prepare func(*T)) []T {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]T, 0, len(in))
-	for _, item := range in {
-		if prepare != nil {
-			prepare(&item)
+// uniq trims every item's ID and drops items with none or a repeated one.
+func uniq[T any](items []T, id func(*T) *string) []T {
+	seen, out := map[string]bool{"": true}, items[:0]
+	for _, item := range items {
+		key := id(&item)
+		*key = strings.TrimSpace(*key)
+		if !seen[*key] {
+			seen[*key] = true
+			out = append(out, item)
 		}
-		id := strings.TrimSpace(idOf(&item))
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, item)
-	}
-	if len(out) == 0 {
-		return nil
 	}
 	return out
 }
 
-func normalizeAccounts(in []core.AccountConfig) []core.AccountConfig {
-	return dedupeByID(in, func(a *core.AccountConfig) string { return a.ID }, func(a *core.AccountConfig) {
-		a.ID = strings.TrimSpace(a.ID)
-	})
+// Interval is the time between polls of an account.
+func (c Config) Interval() time.Duration {
+	return time.Duration(c.UI.RefreshIntervalSeconds) * time.Second
 }
 
-func normalizeDashboardProviders(in []DashboardProviderConfig) []DashboardProviderConfig {
-	return dedupeByID(in, func(p *DashboardProviderConfig) string { return p.AccountID }, func(p *DashboardProviderConfig) {
-		p.AccountID = strings.TrimSpace(p.AccountID)
-	})
-}
-
-// NormalizeUsageMode returns UsageModeUsed when mode is "used", else UsageModeRemaining.
-func NormalizeUsageMode(mode string) string {
-	if strings.EqualFold(strings.TrimSpace(mode), UsageModeUsed) {
-		return UsageModeUsed
-	}
-	return UsageModeRemaining
-}
-
-// saveMu guards every code path that writes the config file.
-var saveMu sync.Mutex
-
-func Save(cfg Config) error {
-	return saveTo(ConfigPath(), cfg)
-}
-
-func saveTo(path string, cfg Config) error {
-	saveMu.Lock()
-	defer saveMu.Unlock()
-	return saveLocked(path, cfg)
-}
-
-func saveLocked(path string, cfg Config) error {
-	target := path
-	if _, err := os.Lstat(path); err == nil {
-		// Resolve the full symlink chain so the write lands on the real file
-		// instead of replacing the symlink itself.
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return fmt.Errorf("resolving config path %s: %w", path, err)
+// Hidden reports whether the user hid the account from the dashboards.
+func (c Config) Hidden(accountID string) bool {
+	for _, p := range c.Dashboard.Providers {
+		if p.AccountID == accountID {
+			return !p.Enabled
 		}
-		target = resolved
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("stat config: %w", err)
 	}
+	return false
+}
 
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return fmt.Errorf("creating config dir: %w", err)
+// Modify changes the saved settings.
+func Modify(change func(*Config)) error {
+	return locked(func() error {
+		cfg, err := Load()
+		if err != nil {
+			return err
+		}
+		change(&cfg)
+		path := Path()
+		if _, err := os.Lstat(path); err == nil {
+			// Write through a symlink instead of replacing it.
+			if path, err = filepath.EvalSymlinks(path); err != nil {
+				return fmt.Errorf("config: %w", err)
+			}
+		}
+		return writeJSON(path, cfg)
+	})
+}
+
+// Credentials is credentials.json.
+type Credentials struct {
+	OAuth map[string]OAuthToken `json:"oauth,omitempty"` // by account ID
+	Keys  json.RawMessage       `json:"keys,omitempty"`  // of removed providers; unused, but not ours to delete
+}
+
+// OAuthToken is a sign-in agentusage obtained itself (`agentusage login claude`).
+type OAuthToken struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+}
+
+func LoadCredentials() (Credentials, error) {
+	var creds Credentials
+	err := readJSON(CredentialsPath(), &creds)
+	if creds.OAuth == nil {
+		creds.OAuth = map[string]OAuthToken{}
 	}
+	return creds, err
+}
 
-	data, err := json.MarshalIndent(cfg, "", "  ")
+func SaveOAuthToken(accountID string, token OAuthToken) error {
+	return modifyOAuth(func(oauth map[string]OAuthToken) { oauth[accountID] = token })
+}
+
+// DeleteOAuthToken removes an account's sign-in. Safe when absent.
+func DeleteOAuthToken(accountID string) error {
+	return modifyOAuth(func(oauth map[string]OAuthToken) { delete(oauth, accountID) })
+}
+
+func modifyOAuth(change func(map[string]OAuthToken)) error {
+	return locked(func() error {
+		creds, err := LoadCredentials()
+		if err != nil {
+			return err
+		}
+		change(creds.OAuth)
+		return writeJSON(CredentialsPath(), creds)
+	})
+}
+
+// locked runs a read-modify-write that no other one, in this or another
+// process, can interleave with.
+func locked(change func() error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lock, err := core.Lock(ctx, filepath.Join(Dir(), ".lock"))
 	if err != nil {
-		return fmt.Errorf("marshaling config: %w", err)
+		return fmt.Errorf("config: lock: %w", err)
 	}
-	if err := core.WriteFileAtomic(target, append(data, '\n')); err != nil {
-		return fmt.Errorf("writing config: %w", err)
+	defer lock.Close()
+	return change()
+}
+
+// readJSON decodes a file into out, leaving it alone when there is no file.
+func readJSON(path string, out any) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, out)
+	}
+	if err != nil {
+		return fmt.Errorf("config: read %s: %w", path, err)
 	}
 	return nil
 }
 
-// modifyConfig performs an atomic read-modify-write on the config file.
-func modifyConfig(mutate func(*Config)) error {
-	path := ConfigPath()
-	saveMu.Lock()
-	defer saveMu.Unlock()
-
-	cfg, err := loadFrom(path)
-	if err != nil {
-		return fmt.Errorf("modifyConfig: reading current config: %w", err)
+func writeJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err == nil {
+		err = core.WriteFileAtomic(path, append(data, '\n'))
 	}
-	mutate(&cfg)
-	return saveLocked(path, cfg)
-}
-
-func SaveTheme(theme string) error {
-	return modifyConfig(func(cfg *Config) { cfg.Theme = theme })
-}
-
-func SaveDashboardProviders(providers []DashboardProviderConfig) error {
-	return modifyConfig(func(cfg *Config) {
-		cfg.Dashboard.Providers = normalizeDashboardProviders(providers)
-	})
-}
-
-func SaveDashboardProviderOrder(order []string) error {
-	clean := dedupeByID(order, func(s *string) string { return *s }, func(s *string) { *s = strings.TrimSpace(*s) })
-	return modifyConfig(func(cfg *Config) {
-		cfg.Dashboard.ProviderOrder = clean
-	})
-}
-
-func SaveDashboardUsageMode(mode string) error {
-	return modifyConfig(func(cfg *Config) {
-		cfg.Dashboard.UsageMode = NormalizeUsageMode(mode)
-	})
-}
-
-func SaveAutoDetected(accounts []core.AccountConfig) error {
-	return modifyConfig(func(cfg *Config) { cfg.AutoDetectedAccounts = accounts })
+	if err != nil {
+		return fmt.Errorf("config: write %s: %w", path, err)
+	}
+	return nil
 }

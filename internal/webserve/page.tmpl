@@ -1,0 +1,112 @@
+{{define "shell"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="{{.Base}}">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>agentUsage</title>
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
+  <link rel="stylesheet" href="app.css">
+  {{template "theme" .}}
+</head>
+<body hx-target="#app" hx-swap="outerHTML" hx-include="#filter" hx-indicator="#fetching">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.3 10.3 14 14"/></symbol>
+    <symbol id="i-mode" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 1.8a6.2 6.2 0 0 0 0 12.4z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.7-3.9"/><path d="M13.2 2.4V5.6h-3.2"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3.1"/><path d="M8 1.4v1.7M8 12.9v1.7M1.4 8h1.7M12.9 8h1.7M3.4 3.4l1.2 1.2M11.4 11.4l1.2 1.2M12.6 3.4l-1.2 1.2M4.6 11.4l-1.2 1.2"/></symbol>
+    <symbol id="i-keys" viewBox="0 0 16 16"><rect x="1.6" y="4" width="12.8" height="8" rx="1.6"/><path d="M4 6.6h1.2M7.4 6.6h1.2M10.8 6.6H12M4 9.4h1.2M7.4 9.4h1.2M10.8 9.4H12"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 16 16"><path d="M5.5 3.5h0M10.5 3.5h0M5.5 8h0M10.5 8h0M5.5 12.5h0M10.5 12.5h0" stroke-width="2.7"/></symbol>
+    <symbol id="i-up" viewBox="0 0 16 16"><path d="M3.5 10 8 5.5l4.5 4.5"/></symbol>
+    <symbol id="i-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5l4.5-4.5"/></symbol>
+    <symbol id="i-providers" viewBox="0 0 16 16"><path d="M2.5 5.5 8 2.5l5.5 3-5.5 3-5.5-3Z"/><path d="M2.5 8.5 8 11.5l5.5-3"/><path d="M2.5 11.5 8 14.5l5.5-3"/></symbol>
+  </svg>
+
+  <header class="top">
+    <img class="logo" src="logo.svg" alt="" width="22" height="22">
+    <span class="brand"><b>agent</b>Usage</span>
+    <span id="fetching" class="fetching" aria-hidden="true">refreshing</span>
+    <label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="filter" name="q" type="search" placeholder="Filter accounts" aria-label="Filter accounts" autocomplete="off" spellcheck="false" hx-get="partial/app" hx-trigger="input changed delay:250ms, search"><kbd>/</kbd></label>
+  </header>
+  <div id="app" hx-get="partial/app" hx-trigger="load, every 10s"><div class="empty"><img src="logo.svg" alt="" width="56" height="56"><p class="dim">Loading usage…</p></div></div>
+
+  <dialog id="token-dialog" class="card">
+    <form method="dialog">
+      <h2>Unlock dashboard</h2>
+      <p class="dim">This server requires a bearer token. It is stored in this tab only.</p>
+      <input id="token" type="password" autocomplete="off" placeholder="AGENTUSAGE_SERVE_TOKEN" aria-label="Bearer token">
+      <p id="token-error" class="crit"></p>
+      <button class="btn">Continue</button>
+    </form>
+  </dialog>
+  <div id="providers-panel" class="card" popover aria-label="Providers and boxes">
+    <div class="panel-head"><h2>Providers &amp; boxes</h2><span class="dim small">Drag to reorder</span><button type="button" class="icon-btn" popovertarget="providers-panel" autofocus aria-label="Close providers panel">✕</button></div>
+    <div id="providers-content"></div>
+  </div>
+  <div id="keys" class="card" popover>j/k move · / filter · u used/remaining · r refresh · R refresh all · t/T theme · p providers</div>
+  <script src="htmx.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>{{end}}
+
+{{define "theme"}}<style>:root{color-scheme:{{if light .Base}}light{{else}}dark{{end}};--bg:{{.Base}};--bg-2:{{.Mantle}};--surface:{{.Surface0}};--border:{{.Surface1}};--border-2:{{.Surface2}};--fg:{{.Text}};--fg-2:{{.Subtext}};--dim:{{.Dim}};--accent:{{.Accent}};--ok:{{.Green}};--warn:{{.Yellow}};--crit:{{.Red}}}</style>{{end}}
+
+{{define "app"}}<div id="app" hx-get="partial/app" hx-trigger="every {{.RefreshIntervalSeconds}}s">
+  {{template "theme" .ThemeTokens}}
+  <main class="board" aria-label="Accounts">
+    {{range $i, $accounts := .Groups}}{{$tone := worst $accounts}}<section>
+      <header class="group-head"><span class="group-dot"></span><span class="group-name">{{(index $accounts 0).ProviderName}}</span><span class="dim small">{{len $accounts}} {{if eq (len $accounts) 1}}AGENT{{else}}AGENTS{{end}}</span><span class="pill {{$tone}}">{{if eq $tone "crit"}}ATTENTION{{else if eq $tone "warn"}}WARNING{{else}}ALL OK{{end}}</span></header>
+      <table class="matrix">
+        <colgroup><col style="width:22%"><col style="width:175px"><col><col style="width:180px"></colgroup>
+        {{if eq $i 0}}<thead><tr><th scope="col">Account</th><th scope="col">Status</th><th scope="col">Quotas</th><th scope="col">Last refresh at</th></tr></thead>{{end}}
+        <tbody>{{range $accounts}}
+          <tr class="row" data-account="{{.AccountID}}">
+            <td><div class="account"><div><div class="account-id">{{.AccountID}}</div>{{with .Plan}}<div class="dim small">{{.}}</div>{{end}}</div><button type="button" class="icon-btn refresh" hx-get="partial/app?refresh=1&amp;account_id={{urlquery .AccountID}}" hx-disabled-elt="this" title="Refresh {{.AccountID}}" aria-label="Refresh {{.AccountID}}"><svg class="icon"><use href="#i-refresh"/></svg></button></div></td>
+            <td><span class="pill {{.Tone}}">{{.Badge}}</span></td>
+            <td>{{range pools .Gauges}}<div class="pool"><span class="pool-name">{{(index . 0).Title}}</span><div class="gauges">{{range .}}<div class="gauge"><span class="window">{{or .Window "Quota"}}</span><span class="bar"><i class="{{.Tone}}" style="width:{{printf "%.1f" .Percent}}%"></i></span><span class="caption {{.Tone}}">{{.Caption}}</span>{{with .ResetIn}}<span class="reset">↻ {{.}}</span>{{end}}</div>{{end}}</div></div>{{else}}{{if not .Error}}<span class="dim">—</span>{{end}}{{end}}{{with .Error}}<div class="error">{{.}}</div>{{end}}</td>
+            <td class="updated">{{or .UpdatedAgo "—"}}</td>
+          </tr>{{end}}
+        </tbody>
+      </table>
+    </section>
+    {{else}}{{if .Filter}}<p class="dim">No accounts match “{{.Filter}}”.</p>
+    {{else}}<div class="empty"><h2>No usage data yet</h2><p class="crit">{{.Error}}</p><p class="dim">Sign in to Claude Code, Codex, Cursor or Antigravity on this machine, or show a hidden account under providers.</p></div>{{end}}{{end}}
+  </main>
+  <footer class="bottom">
+    <span class="live-dot"></span>
+    <span class="note">{{.Total}} accounts{{with .Attention}} · {{.}} need attention{{end}} · auto-refresh {{.RefreshIntervalSeconds}}s</span>
+    <button type="button" class="dock-btn" id="mode" hx-post="actions/usage-mode" title="Toggle used / remaining (u)"><svg class="icon"><use href="#i-mode"/></svg><span>{{.UsageMode}}</span></button>
+    <button type="button" class="dock-btn" id="refresh-all" hx-get="partial/app?refresh=1" title="Refresh all (R)"><svg class="icon"><use href="#i-refresh"/></svg><span>refresh</span></button>
+    <button type="button" class="dock-btn" id="providers" popovertarget="providers-panel" hx-get="partial/providers" hx-swap="none" title="Providers (p)"><svg class="icon"><use href="#i-providers"/></svg><span>providers</span></button>
+    <button type="button" class="dock-btn" popovertarget="keys" title="Keyboard shortcuts (?)"><svg class="icon"><use href="#i-keys"/></svg><span>keys</span></button>
+    <label class="dock-btn" title="Theme (t)"><svg class="icon"><use href="#i-theme"/></svg><select id="theme" name="theme" aria-label="Theme" hx-post="actions/theme">{{$active := .ThemeTokens.Name}}{{range .AvailableThemes}}<option{{if eq . $active}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  </footer>
+  {{with .Toast}}<div class="toast" role="status">{{.}}</div>{{end}}
+</div>
+{{with .Panel}}{{template "providers" .}}{{end}}{{end}}
+
+{{define "providers"}}<div id="providers-content" hx-swap-oob="true">{{range $g := .}}
+  <section class="group" data-provider="{{.ID}}">
+    <div class="group-title">
+      <button type="button" class="handle" title="Drag to reorder provider" aria-label="Drag to reorder {{.Name}}"><svg class="icon"><use href="#i-grip"/></svg></button>
+      <span>{{.Name}}</span><span class="dim small">{{len .Accounts}}</span>
+      <button type="button" class="move" value="up" title="Move {{.Name}} up" aria-label="Move {{.Name}} up"><svg class="icon"><use href="#i-up"/></svg></button>
+      <button type="button" class="move" value="down" title="Move {{.Name}} down" aria-label="Move {{.Name}} down"><svg class="icon"><use href="#i-down"/></svg></button>
+    </div>
+    {{with .Note}}<div class="indent small">{{.}}</div>{{end}}
+    {{range .Accounts}}<div class="panel-row indent{{if .Hidden}} hidden-account{{end}}">
+      <span class="panel-name">{{.AccountID}}</span>
+      <span class="pill {{if .Hidden}}dim">HIDDEN{{else}}{{.Tone}}">{{.Badge}}{{end}}</span>
+      <span class="panel-actions">
+        {{if $g.Known}}<button type="button" class="btn" data-reauth="{{$g.ID}}" title="Sign {{.AccountID}} in again in your browser" aria-label="Re-Auth {{.AccountID}}">Re-Auth</button>{{end}}
+        {{if .Hidden}}<button type="button" class="btn" name="op" value="show" hx-post="actions/providers?account_id={{urlquery .AccountID}}" title="Show on dashboard" aria-label="Show {{.AccountID}}">Show</button>
+        {{else}}<button type="button" class="btn" hx-get="partial/app?refresh=1&amp;account_id={{urlquery .AccountID}}" hx-disabled-elt="this" title="Refresh {{.AccountID}}" aria-label="Refresh {{.AccountID}}">Refresh</button>
+        <button type="button" class="btn" name="op" value="hide" hx-post="actions/providers?account_id={{urlquery .AccountID}}" title="Hide from dashboard" aria-label="Hide {{.AccountID}}">Hide</button>{{end}}
+        <button type="button" class="btn" name="op" value="delete" hx-post="actions/providers?account_id={{urlquery .AccountID}}" hx-confirm="Remove {{.AccountID}} from agentUsage?" title="Remove account and stored credentials" aria-label="Remove {{.AccountID}}">✕</button>
+      </span>
+      {{if $g.Known}}<form class="signin small" data-account="{{.AccountID}}" hidden><output></output><input name="code" placeholder="Paste the code" autocomplete="off" spellcheck="false" aria-label="Sign-in code for {{.AccountID}}"><button class="btn">Finish</button></form>{{end}}
+    </div>
+    {{end}}
+  </section>{{else}}<p class="dim">No accounts configured.</p>{{end}}
+</div>{{end}}

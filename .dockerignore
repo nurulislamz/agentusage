@@ -1,33 +1,7 @@
-# Build artifacts and metadata that don't belong in the container build context.
-.git
-.github
-.idea
-.vscode
-.claude
-.venv*
-*.swp
-*.swo
-
-# Pre-built binaries (the image rebuilds from source).
-bin/
-dist/
-build/
-coverage.*
-*.test
-*.prof
-
-# Node / docs site — not used by the Go build.
-docs/site/
-website/
-
-# Misc large assets that bloat the context.
-screenshots/
-demo/
-docs/assets/screenshots/
-
-# Local-only files.
-.env
-.env.*
-*.local
-TODO.md
-notes/
+# Only what the build needs.
+*
+!go.mod
+!go.sum
+!main.go
+!cmd
+!internal

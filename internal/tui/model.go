@@ -1,14 +1,11 @@
-// Package tui is the terminal dashboard: one list of accounts with their quota
-// bars and resets, rendered from the same view model (internal/view) as the web
-// dashboard.
+// Package tui is the terminal dashboard.
 package tui
 
 import (
+	"cmp"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,66 +13,74 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/daemon"
 	"github.com/nurulislamz/agentusage/internal/theme"
 	"github.com/nurulislamz/agentusage/internal/view"
 )
 
-// SnapshotsMsg delivers a fresh frame of snapshots.
-type SnapshotsMsg struct {
-	Snapshots map[string]core.UsageSnapshot
-}
-
-// RefreshRequest scopes a manual refresh. An empty AccountID refreshes every
-// account.
-type RefreshRequest struct {
-	AccountID string
-}
-
-type tickMsg time.Time
-
-// Model is the Bubble Tea model for the terminal dashboard.
+// Model is the Bubble Tea model of the dashboard.
 type Model struct {
-	cfg       config.Config
-	opts      view.Options
-	onRefresh func(RefreshRequest)
+	read func() (config.Config, []core.UsageSnapshot)
+	poll func(accountID string)
 
-	snaps    map[string]core.UsageSnapshot
-	all      []view.Account
-	accounts []view.Account // after filter
-	selected string         // account key
+	theme     theme.Theme
+	usageMode string
+	all       []view.Account
+	accounts  []view.Account // those that match the filter
+	selected  string         // account ID, empty without accounts
 
-	filter    string
-	filtering bool
-
-	daemon     daemon.DaemonState
-	updatedAt  time.Time
-	refreshing bool
+	filter     string
+	filtering  bool // the user is typing it
+	polling    int  // manual refreshes under way
 	toast      string
 	toastUntil time.Time
 
 	width, height int
 }
 
-// NewModel builds the dashboard for cfg.
-func NewModel(cfg config.Config) Model {
-	return Model{
-		cfg:    cfg,
-		opts:   view.OptionsFromConfig(cfg),
-		snaps:  map[string]core.UsageSnapshot{},
-		daemon: daemon.DaemonState{Status: daemon.DaemonConnecting},
-	}
-}
+type (
+	tickMsg   struct{}
+	polledMsg struct{}
+)
 
-// SetOnRefresh wires the r/R keys to a refresh callback.
-func (m *Model) SetOnRefresh(fn func(RefreshRequest)) { m.onRefresh = fn }
+// New returns the dashboard. It shows what read returns, every second. poll
+// fetches one account, or all without an ID, and returns when that is done.
+func New(cfg config.Config, read func() (config.Config, []core.UsageSnapshot), poll func(accountID string)) Model {
+	m := Model{read: read, poll: poll, theme: theme.Get(cfg.Theme), usageMode: cfg.Dashboard.UsageMode}
+	m.reload()
+	return m
+}
 
 func (m Model) Init() tea.Cmd { return tick() }
 
 func tick() tea.Cmd {
-	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+// reload shows the latest readings. The usage mode stays what was chosen here,
+// even if saving it failed.
+func (m *Model) reload() {
+	cfg, snaps := m.read()
+	cfg.Dashboard.UsageMode = m.usageMode
+	m.all = view.Accounts(cfg, snaps)
+	m.applyFilter()
+}
+
+func (m *Model) applyFilter() {
+	m.accounts = view.Filter(m.all, m.filter)
+	m.move(0)
+}
+
+// move selects the account that is delta rows from the selected one, or the
+// first when that one is gone.
+func (m *Model) move(delta int) {
+	i := slices.IndexFunc(m.accounts, func(a view.Account) bool { return a.AccountID == m.selected })
+	m.selected = ""
+	if n := len(m.accounts); n > 0 {
+		m.selected = m.accounts[min(max(max(i, 0)+delta, 0), n-1)].AccountID
+	}
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -83,16 +88,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 	case tickMsg:
-		return m, tick() // re-render "updated Xs ago" and expire toasts
-	case SnapshotsMsg:
-		if msg.Snapshots != nil {
-			m.snaps = msg.Snapshots
-		}
-		m.updatedAt = time.Now()
-		m.refreshing = false
-		m.rebuild()
-	case daemon.DaemonState:
-		m.daemon = msg
+		m.reload()
+		return m, tick()
+	case polledMsg:
+		m.polling--
+		m.reload()
 	case tea.KeyMsg:
 		if m.filtering {
 			return m.updateFilter(msg)
@@ -103,7 +103,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
+	switch key := msg.String(); key {
 	case "q", "ctrl+c":
 		return m, tea.Quit
 	case "j", "down":
@@ -111,41 +111,38 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		m.move(-1)
 	case "g", "home":
-		m.moveTo(0)
+		m.move(-len(m.accounts))
 	case "G", "end":
-		m.moveTo(len(m.accounts) - 1)
-	case "r":
-		if a, ok := m.current(); ok {
-			m.refresh(a.AccountID)
+		m.move(len(m.accounts))
+	case "r", "R":
+		id := m.selected
+		if key == "R" {
+			id = ""
+		} else if id == "" {
+			return m, nil
 		}
-	case "R":
-		m.refresh("")
+		m.polling++
+		m.flash("refreshing " + cmp.Or(id, "all accounts") + "…")
+		return m, func() tea.Msg {
+			m.poll(id)
+			return polledMsg{}
+		}
 	case "u":
-		m.opts.UsedMode = !m.opts.UsedMode
-		mode := config.UsageModeRemaining
-		if m.opts.UsedMode {
-			mode = config.UsageModeUsed
+		mode := config.UsageModeUsed
+		if m.usageMode == mode {
+			mode = config.UsageModeRemaining
 		}
-		m.cfg.Dashboard.UsageMode = mode
-		_ = config.SaveDashboardUsageMode(mode)
-		m.flash("showing " + mode + " quota")
-		m.rebuild()
+		m.usageMode = mode
+		m.reload()
+		m.save("showing "+mode+" quota", func(cfg *config.Config) { cfg.Dashboard.UsageMode = mode })
 	case "t", "T":
-		var name string
-		if msg.String() == "t" {
-			name = theme.CycleTheme()
-		} else {
-			name = theme.CycleThemeBackward()
-		}
-		_ = config.SaveTheme(name)
-		m.flash("theme: " + name)
+		m.theme = theme.Next(m.theme.Name, map[string]int{"t": 1, "T": -1}[key])
+		m.save("theme: "+m.theme.Name, func(cfg *config.Config) { cfg.Theme = m.theme.Name })
 	case "/":
 		m.filtering = true
 	case "esc":
-		if m.filter != "" {
-			m.filter = ""
-			m.applyFilter()
-		}
+		m.filter = ""
+		m.applyFilter()
 	}
 	return m, nil
 }
@@ -164,353 +161,186 @@ func (m Model) updateFilter(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyRunes, tea.KeySpace:
 		m.filter += string(msg.Runes)
-	default:
-		return m, nil
 	}
 	m.applyFilter()
 	return m, nil
 }
 
-func (m *Model) refresh(accountID string) {
-	if m.onRefresh == nil {
-		return
+func (m *Model) save(done string, change func(*config.Config)) {
+	if err := config.Modify(change); err != nil {
+		done += " (not saved: " + err.Error() + ")"
 	}
-	m.refreshing = true
-	m.onRefresh(RefreshRequest{AccountID: accountID})
-	if accountID == "" {
-		m.flash("refreshing all accounts…")
-	} else {
-		m.flash("refreshing " + accountID + "…")
-	}
+	m.flash(done)
 }
 
-func (m *Model) flash(s string) {
-	m.toast = s
-	m.toastUntil = time.Now().Add(3 * time.Second)
+func (m *Model) flash(text string) {
+	m.toast, m.toastUntil = text, time.Now().Add(3*time.Second)
 }
 
-// rebuild re-derives view models from the current snapshots and options.
-func (m *Model) rebuild() {
-	snaps := make([]core.UsageSnapshot, 0, len(m.snaps))
-	for _, id := range slices.Sorted(maps.Keys(m.snaps)) {
-		snaps = append(snaps, m.snaps[id])
-	}
-	m.opts.Now = time.Now()
-	m.all = view.OrderByProvider(view.BuildAll(view.Visible(m.cfg, snaps), m.opts), m.cfg.Dashboard.ProviderOrder)
-	m.applyFilter()
+func fg(hex, text string) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(hex)).Render(text)
 }
 
-func (m *Model) applyFilter() {
-	m.accounts = view.Filter(m.all, m.filter)
-	if _, ok := m.current(); !ok {
-		m.selected = ""
-		if len(m.accounts) > 0 {
-			m.selected = m.accounts[0].Key
-		}
-	}
+func bold(hex, text string) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(hex)).Bold(true).Render(text)
 }
 
-func (m Model) index() int {
-	for i, a := range m.accounts {
-		if a.Key == m.selected {
-			return i
-		}
-	}
-	return -1
+func (m Model) toned(tone view.Tone, text string) string {
+	return fg(map[view.Tone]string{
+		view.ToneOK: m.theme.Green, view.ToneWarn: m.theme.Yellow, view.ToneCrit: m.theme.Red, view.ToneDim: m.theme.Dim,
+	}[tone], text)
 }
-
-func (m Model) current() (view.Account, bool) {
-	if i := m.index(); i >= 0 {
-		return m.accounts[i], true
-	}
-	return view.Account{}, false
-}
-
-func (m *Model) move(delta int) { m.moveTo(m.index() + delta) }
-
-func (m *Model) moveTo(i int) {
-	if len(m.accounts) == 0 {
-		return
-	}
-	m.selected = m.accounts[max(0, min(i, len(m.accounts)-1))].Key
-}
-
-const (
-	maxListWidth  = 110 // keeps bars readable on wide terminals
-	maxLabelWidth = 24
-)
-
-type styles struct {
-	bg                     string
-	text, sub, dim, accent lipgloss.Style
-	bold, heading, brand   lipgloss.Style
-	tone                   map[view.Tone]lipgloss.Style
-	track                  lipgloss.Style
-	selected               lipgloss.Style
-}
-
-func newStyles(t theme.Theme) styles {
-	c := func(hex string) lipgloss.Style { return lipgloss.NewStyle().Foreground(lipgloss.Color(hex)) }
-	return styles{
-		bg:       t.Base,
-		text:     c(t.Text),
-		sub:      c(t.Subtext),
-		dim:      c(t.Dim),
-		accent:   c(t.Accent),
-		bold:     c(t.Text).Bold(true),
-		heading:  c(t.Subtext).Bold(true),
-		brand:    c(t.Accent).Bold(true),
-		track:    c(t.Surface1),
-		selected: c(t.Accent).Bold(true),
-		tone: map[view.Tone]lipgloss.Style{
-			view.ToneOK:   c(t.Green),
-			view.ToneWarn: c(t.Yellow),
-			view.ToneCrit: c(t.Red),
-			view.ToneDim:  c(t.Dim),
-		},
-	}
-}
-
-func (s styles) toned(t view.Tone) lipgloss.Style {
-	if st, ok := s.tone[t]; ok {
-		return st
-	}
-	return s.text
-}
-
-func (m Model) bodyHeight() int { return max(1, m.height-2) }
 
 func (m Model) View() string {
 	if m.width == 0 || m.height == 0 {
 		return ""
 	}
-	st := newStyles(theme.ActiveTheme())
-	header := m.headerView(st)
-	footer := m.footerView(st)
-
-	var body string
-	if len(m.accounts) == 0 {
-		body = m.emptyView(st)
-	} else {
-		body = m.listView(st, min(m.width, maxListWidth))
-	}
-	body = lipgloss.NewStyle().Height(m.bodyHeight()).MaxHeight(m.bodyHeight()).Render(body)
-	return paint(st.bg, m.width, header+"\n"+body+"\n"+footer)
+	height := max(1, m.height-2)
+	body := lipgloss.NewStyle().Height(height).MaxHeight(height).Render(m.body(min(m.width, 110), height))
+	return paint(m.theme.Base, m.width, m.header()+"\n"+body+"\n"+m.footer())
 }
 
-func (m Model) headerView(st styles) string {
-	left := " " + st.brand.Render("agent") + st.bold.Render("Usage")
-	if m.refreshing {
-		left += st.dim.Render("  refreshing…")
+func (m Model) header() string {
+	left, right := " "+bold(m.theme.Accent, "agent")+bold(m.theme.Text, "Usage"), ""
+	if m.polling > 0 {
+		left += fg(m.theme.Dim, "  refreshing…")
 	}
-	var right string
-	switch m.daemon.Status {
-	case daemon.DaemonRunning:
-		right = st.tone[view.ToneOK].Render("●") + st.dim.Render(" daemon")
-	case daemon.DaemonConnecting:
-		right = st.tone[view.ToneWarn].Render("●") + st.dim.Render(" daemon "+string(m.daemon.Status))
-	default:
-		right = st.tone[view.ToneCrit].Render("●") + st.dim.Render(" "+core.FirstNonEmpty(m.daemon.Message, "daemon "+string(m.daemon.Status)))
-	}
-	if !m.updatedAt.IsZero() {
-		right += st.dim.Render(" · updated " + ago(m.updatedAt))
-	}
-	return spread(left, right+" ", m.width)
-}
-
-func (m Model) footerView(st styles) string {
-	if m.filtering {
-		return " " + st.accent.Render("/") + st.text.Render(m.filter) + st.accent.Render("▏") + st.dim.Render("   enter apply · esc clear")
-	}
-	if m.toast != "" && time.Now().Before(m.toastUntil) {
-		return " " + st.accent.Render(m.toast)
-	}
-	keys := [][2]string{{"j/k", "move"}, {"r/R", "refresh"}, {"u", "used/left"}, {"t", "theme"}, {"/", "filter"}, {"q", "quit"}}
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, st.sub.Render(k[0])+" "+st.dim.Render(k[1]))
-	}
-	left := " " + strings.Join(parts, st.dim.Render(" · "))
-	right := ""
-	if m.filter != "" {
-		right = st.accent.Render("filter: "+m.filter) + " "
-	} else if n := len(m.accounts); n > 0 {
-		right = st.dim.Render(fmt.Sprintf("%d accounts ", n))
+	if len(m.all) > 0 {
+		newest := slices.MaxFunc(m.all, func(a, b view.Account) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
+		if ago := newest.UpdatedAgo(); ago != "" {
+			right = fg(m.theme.Dim, "updated "+ago) + " "
+		}
 	}
 	return spread(left, right, m.width)
 }
 
-func (m Model) emptyView(st styles) string {
-	lines := []string{"", "  " + st.bold.Render("No usage data yet")}
-	switch {
-	case m.filter != "":
-		lines[1] = "  " + st.bold.Render("No accounts match “"+m.filter+"”") + st.dim.Render("  (esc to clear)")
-	case m.daemon.Status == daemon.DaemonError || m.daemon.Status == daemon.DaemonOutdated:
-		lines = append(lines, "  "+st.dim.Render(core.FirstNonEmpty(m.daemon.Message, string(m.daemon.Status))))
-	default:
-		lines = append(lines, "  "+st.dim.Render("Waiting for the agentUsage daemon…"))
+func (m Model) footer() string {
+	if m.filtering {
+		return " " + fg(m.theme.Accent, "/") + fg(m.theme.Text, m.filter) + fg(m.theme.Accent, "▏") + fg(m.theme.Dim, "   enter apply · esc clear")
 	}
-	return strings.Join(lines, "\n")
+	if time.Now().Before(m.toastUntil) {
+		return trunc(" "+fg(m.theme.Accent, m.toast), m.width)
+	}
+	var keys []string
+	for _, k := range [][2]string{{"j/k", "move"}, {"r/R", "refresh"}, {"u", "used/left"}, {"t", "theme"}, {"/", "filter"}, {"q", "quit"}} {
+		keys = append(keys, fg(m.theme.Subtext, k[0])+" "+fg(m.theme.Dim, k[1]))
+	}
+	right := ""
+	if m.filter != "" {
+		right = fg(m.theme.Accent, "filter: "+m.filter) + " "
+	} else if n := len(m.accounts); n > 0 {
+		right = fg(m.theme.Dim, fmt.Sprintf("%d accounts ", n))
+	}
+	return spread(" "+strings.Join(keys, fg(m.theme.Dim, " · ")), right, m.width)
 }
 
-// listView renders every account with its quota bars, grouped by provider and
-// scrolled so the selected account stays visible.
-func (m Model) listView(st styles, w int) string {
+// body lists the accounts by provider, scrolled so that the selected one is
+// visible.
+func (m Model) body(w, h int) string {
+	if len(m.accounts) == 0 && m.filter != "" {
+		return "\n  " + bold(m.theme.Text, "No accounts match “"+m.filter+"”") + fg(m.theme.Dim, "  (esc to clear)")
+	} else if len(m.accounts) == 0 {
+		return "\n  " + bold(m.theme.Text, "No accounts to show") + "\n  " +
+			fg(m.theme.Dim, "Sign in to Claude Code, Codex, Cursor or Antigravity first.")
+	}
 	var lines []string
-	selStart, selEnd := 0, 0
-	prev := ""
-	for _, a := range m.accounts {
-		if a.ProviderID != prev {
-			if prev != "" {
-				lines = append(lines, "")
-			}
-			lines = append(lines, " "+st.heading.Render(strings.ToUpper(trunc(a.ProviderName, w-2))))
-			prev = a.ProviderID
+	start, end := 0, 0 // of the selected account
+	for i, a := range m.accounts {
+		if i > 0 && a.ProviderID != m.accounts[i-1].ProviderID {
+			lines = append(lines, "")
 		}
-		active := a.Key == m.selected
-		if active {
-			selStart = len(lines)
+		if i == 0 || a.ProviderID != m.accounts[i-1].ProviderID {
+			lines = append(lines, " "+bold(m.theme.Subtext, strings.ToUpper(trunc(a.ProviderName, w-2))))
 		}
-		lines = append(lines, accountLines(st, a, w, active)...)
-		if active {
-			selEnd = len(lines)
+		if a.AccountID == m.selected {
+			start = len(lines)
+		}
+		lines = append(lines, m.accountLines(a, w)...)
+		if a.AccountID == m.selected {
+			end = len(lines)
 		}
 	}
-	h := m.bodyHeight()
-	start := 0
-	if selEnd > h {
-		start = min(selStart, selEnd-h)
-	}
-	end := min(len(lines), start+h)
-	return lipgloss.NewStyle().Width(w).Render(strings.Join(lines[start:end], "\n"))
+	first := max(0, min(start, end-h))
+	return strings.Join(lines[first:min(len(lines), first+h)], "\n")
 }
 
-// accountLines draws one account: name and badge, one line per quota window,
-// then other resets and any error.
-func accountLines(st styles, a view.Account, w int, active bool) []string {
-	marker, name := "  ", st.bold
-	if active {
-		marker, name = st.selected.Render("▌ "), st.selected
+// accountLines draws one account: its name and badge, a line per gauge, the
+// resets that belong to no gauge, and the error.
+func (m Model) accountLines(a view.Account, w int) []string {
+	name := trunc(a.AccountID, w-6-lipgloss.Width(a.Badge))
+	head := "  " + bold(m.theme.Text, name)
+	if a.AccountID == m.selected {
+		head = bold(m.theme.Accent, "▌ "+name)
 	}
-	head := marker + name.Render(trunc(a.AccountID, w-6-lipgloss.Width(a.Badge)))
 	if a.Plan != "" {
-		head += "  " + st.dim.Render(a.Plan)
+		head += "  " + fg(m.theme.Dim, a.Plan)
 	}
-	lines := []string{spread(head, st.toned(a.Tone).Render(a.Badge)+" ", w)}
-
-	inner := max(10, w-5)
-	onGauge := map[string]bool{}
+	lines, inner := []string{spread(head, m.toned(a.Tone, a.Badge)+" ", w)}, max(10, w-5)
 	for _, g := range a.Gauges {
-		onGauge[g.Label] = true
-		lines = append(lines, "    "+gaugeLine(st, g, inner))
+		lines = append(lines, "    "+m.gaugeLine(g, inner))
 	}
-	var other []view.Reset
+	var others []string
 	for _, r := range a.Resets {
-		if !onGauge[r.Title] {
-			other = append(other, r)
+		if slices.ContainsFunc(a.Gauges, func(g view.Gauge) bool { return g.Label == r.Title }) {
+			continue
+		}
+		if r.Urgent {
+			others = append(others, m.toned(view.ToneWarn, r.Label+" ↻ "+r.In))
+		} else {
+			others = append(others, fg(m.theme.Subtext, r.Label)+fg(m.theme.Dim, " ↻ "+r.In))
 		}
 	}
-	if len(other) > 0 {
-		lines = append(lines, "    "+trunc(resetLine(st, other), inner))
+	if len(others) > 0 {
+		lines = append(lines, "    "+trunc(strings.Join(others, fg(m.theme.Dim, "  ·  ")), inner))
 	}
 	if a.Error != "" {
-		for _, l := range strings.Split(wrap(a.Error, inner), "\n") {
-			lines = append(lines, "    "+st.sub.Render(l))
+		for line := range strings.SplitSeq(ansi.Wrap(a.Error, inner, " "), "\n") {
+			lines = append(lines, "    "+fg(m.theme.Subtext, line))
 		}
 	}
 	return lines
 }
 
-// gaugeLine is "label ━━━━━ 62% left ↻ 1h 58m" in fixed columns.
-func gaugeLine(st styles, g view.Gauge, w int) string {
+// gaugeLine is "Usage 5h ━━━━━ 62% left ↻ 1h 58m", in columns.
+func (m Model) gaugeLine(g view.Gauge, w int) string {
 	const captionWidth, resetWidth = 10, 10
-	labelWidth := min(maxLabelWidth, w/3)
-	reset := ""
+	labelWidth := min(24, w/3)
+	line := pad(fg(m.theme.Text, trunc(g.Label, labelWidth)), labelWidth) + " "
+	if bar := w - labelWidth - captionWidth - resetWidth - 3; bar >= 4 {
+		n := int(math.Round(g.Percent / 100 * float64(bar)))
+		line += m.toned(g.Tone, strings.Repeat("━", n)) + fg(m.theme.Surface1, strings.Repeat("━", bar-n)) + " "
+	}
+	line += pad(m.toned(g.Tone, g.Caption), captionWidth)
 	if g.ResetIn != "" {
-		reset = "↻ " + g.ResetIn
+		line += " " + fg(m.theme.Dim, "↻ "+g.ResetIn)
 	}
-	barWidth := w - labelWidth - captionWidth - resetWidth - 3
-	line := pad(st.text.Render(trunc(g.Label, labelWidth)), labelWidth) + " "
-	if barWidth >= 4 {
-		line += bar(st, g.Percent, g.Tone, barWidth) + " "
-	}
-	return line + pad(st.toned(g.Tone).Render(g.Caption), captionWidth) + " " + st.dim.Render(reset)
+	return line
 }
 
-func pad(s string, w int) string {
-	return s + strings.Repeat(" ", max(0, w-lipgloss.Width(s)))
-}
-
-// resetChip renders "5h ↻ 1h 58m", warning-coloured when under an hour.
-func resetChip(st styles, r view.Reset) string {
-	if r.Urgent {
-		return st.tone[view.ToneWarn].Render(r.Label + " ↻ " + r.In)
-	}
-	return st.sub.Render(r.Label) + st.dim.Render(" ↻ "+r.In)
-}
-
-func resetLine(st styles, resets []view.Reset) string {
-	parts := make([]string, 0, len(resets))
-	for _, r := range resets {
-		parts = append(parts, resetChip(st, r))
-	}
-	return strings.Join(parts, st.dim.Render("  ·  "))
-}
-
-func bar(st styles, pct float64, tone view.Tone, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	n := int(math.Round(math.Max(0, math.Min(100, pct)) / 100 * float64(w)))
-	return st.toned(tone).Render(strings.Repeat("━", n)) + st.track.Render(strings.Repeat("━", w-n))
-}
-
-// spread places left and right at the edges of width w.
-func spread(left, right string, w int) string {
-	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 1 {
-		return ansi.Truncate(left, max(0, w-lipgloss.Width(right)-1), "…") + " " + right
-	}
-	return left + strings.Repeat(" ", gap) + right
-}
+func pad(s string, w int) string { return s + strings.Repeat(" ", max(0, w-lipgloss.Width(s))) }
 
 func trunc(s string, w int) string { return ansi.Truncate(s, max(1, w), "…") }
 
-func wrap(s string, w int) string { return ansi.Wrap(s, max(10, w), " ") }
-
-func ago(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < 5*time.Second:
-		return "just now"
-	case d < time.Minute:
-		return strconv.Itoa(int(d.Seconds())) + "s ago"
-	case d < time.Hour:
-		return strconv.Itoa(int(d.Minutes())) + "m ago"
-	default:
-		return strconv.Itoa(int(d.Hours())) + "h ago"
+// spread places left and right at the edges of width w.
+func spread(left, right string, w int) string {
+	room := w - lipgloss.Width(right)
+	if lipgloss.Width(left) >= room {
+		left = trunc(left, room-1)
 	}
+	return pad(left, room) + right
 }
 
-// paint fills the screen with the theme background. Every lipgloss reset
-// would otherwise drop back to the terminal's own background, so the
-// background sequence is re-applied after each reset. Only on truecolor
-// terminals; elsewhere the terminal background is kept.
-func paint(bgHex string, width int, s string) string {
-	if lipgloss.ColorProfile() != termenv.TrueColor {
+// paint fills the screen with the theme's background, on truecolor terminals.
+// Every reset would bring back the terminal's own, so it is set again after each.
+func paint(base string, width int, s string) string {
+	var r, g, b uint8
+	if _, err := fmt.Sscanf(base, "#%02x%02x%02x", &r, &g, &b); err != nil || lipgloss.ColorProfile() != termenv.TrueColor {
 		return s
 	}
-	v, err := strconv.ParseUint(strings.TrimPrefix(bgHex, "#"), 16, 32)
-	if err != nil || len(strings.TrimPrefix(bgHex, "#")) != 6 {
-		return s
-	}
-	bg := fmt.Sprintf("\x1b[48;2;%d;%d;%dm", v>>16&0xff, v>>8&0xff, v&0xff)
+	bg := fmt.Sprintf("\x1b[48;2;%d;%d;%dm", r, g, b)
 	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		if pad := width - lipgloss.Width(l); pad > 0 {
-			l += strings.Repeat(" ", pad)
-		}
-		lines[i] = bg + strings.ReplaceAll(l, "\x1b[0m", "\x1b[0m"+bg) + "\x1b[0m"
+	for i, line := range lines {
+		lines[i] = bg + strings.ReplaceAll(pad(line, width), "\x1b[0m", "\x1b[0m"+bg) + "\x1b[0m"
 	}
 	return strings.Join(lines, "\n")
 }

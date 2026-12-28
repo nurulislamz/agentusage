@@ -64,7 +64,7 @@ Listening on anything but localhost needs `AGENTUSAGE_SERVE_TOKEN` (or `--allow-
 
 ### Daemon
 
-The daemon polls providers and keeps the latest reading per account. Both dashboards read from it.
+An open dashboard polls the providers itself. The daemon does so in the background, so that the numbers are already there when you open one. All of them share `snapshots.json`, and no account is polled twice.
 
 ```bash
 agentusage daemon status
@@ -77,7 +77,7 @@ agentusage daemon run --verbose  # run in the foreground
 A box is a separate profile of a CLI, so you can stay signed in to several accounts. Needs `bubblewrap`.
 
 ```bash
-make box agent-box NAME=work     # also: agy-box, codex-box
+make box agent-box NAME=work     # Cursor; also: agy-box (Antigravity), codex-box
 make box-list
 make box-rm agent-box NAME=work
 agent-box work                   # launch it
@@ -96,7 +96,8 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 | Path | Contents |
 | --- | --- |
 | `~/.config/agentusage/settings.json` | Settings ([example](configs/example_settings.json)) |
-| `~/.config/agentusage/credentials.json` | API keys and sign-ins, readable only by you |
+| `~/.config/agentusage/credentials.json` | Sign-ins, readable only by you |
+| `~/.config/agentusage/themes/*.json` | Your own themes, each one object as in [themes.json](internal/theme/themes.json) |
 | `~/.local/state/agentusage/snapshots.json` | Latest quota reading per account |
 | `~/.local/state/agentusage/serve.log` | Log for the detached web dashboard |
 
@@ -117,29 +118,30 @@ make serve    # rebuild, install and restart the detached web dashboard
 ```
 
 ```text
-provider.Fetch → daemon → snapshots.json → view.Build → terminal UI / web UI
+Provider.Fetch → engine ⇄ snapshots.json → view.Build → terminal UI / web UI
 ```
+
+Both dashboards, `get` and the daemon run the same engine in their own process. A lock on `snapshots.json` lets only one of them poll at a time.
 
 | Package | Job |
 | --- | --- |
 | `cmd` | Commands (entry point is `main.go`) |
-| `internal/core` | Shared types (`UsageSnapshot`, `UsageProvider`) |
-| `internal/providers` | One package per provider, listed in `registry.go` |
-| `internal/detect` | Finds installed tools and keys |
-| `internal/daemon` | Polling and latest-reading JSON store |
+| `internal/core` | Shared types (`Provider`, `AccountConfig`, `UsageSnapshot`) |
+| `internal/config` | Settings and sign-ins |
+| `internal/providers` | One file per provider, and `detect.go`, which finds installed tools and boxes |
+| `internal/engine` | Decides when to poll, and keeps the latest readings |
 | `internal/view` | Turns a snapshot into labels, percentages and badges |
 | `internal/tui`, `internal/webserve` | Draw what `internal/view` produces |
 
 Rules for people and coding agents:
 
 - Put formatting in `internal/view`, not in a renderer, so both dashboards match.
-- Templates, CSS and JS are embedded in the binary. Rebuild and restart `serve` to see changes; the daemon is a separate process.
-- Return a snapshot with `StatusAuth`, `StatusLimited` or `StatusError` for expected failures, and an error only for fatal ones.
-- Prefix errors with the provider, e.g. `fmt.Errorf("codex: ...: %w", err)`. Use `*float64` for optional numbers.
-- Never log or commit keys, tokens or cookies. `AccountConfig.Token` is never saved to settings.
+- Templates, CSS and JS are embedded in the binary. `make serve` rebuilds it, and restarts the web dashboard and the daemon.
+- When `Fetch` can't read the numbers, return an error with the snapshot. The last good numbers then stay on show, next to the snapshot's `Status` (`ERROR` if empty) and `Message`.
+- Never log or commit keys, tokens or cookies.
 - Tests use the standard `testing` package, `httptest.NewServer` and `t.TempDir()`. A test that loads or saves config, credentials or state must point `HOME` and `XDG_STATE_HOME` at a temp dir; `XDG_CONFIG_HOME` is ignored, so otherwise it writes the real files.
 
-To add a provider: implement `core.UsageProvider` in `internal/providers/<name>/` with tests, add it to `registry.go`, then add detection in `internal/detect`.
+To add a provider: write a `core.Provider` in `internal/providers/<name>.go` with tests, add it to `All` in `providers.go`, then find its accounts in `detect.go`.
 
 ## To do
 

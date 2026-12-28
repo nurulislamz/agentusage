@@ -1,79 +1,70 @@
-APP_NAME    := agentusage
 MODULE      := github.com/nurulislamz/agentusage
-VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
-COMMIT_HASH := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT_HASH := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE  := $(shell date +%Y-%m-%dT%H:%M:%S%z)
+LDFLAGS     := -s -w -X $(MODULE)/cmd.Version=$(VERSION) -X $(MODULE)/cmd.CommitHash=$(COMMIT_HASH) -X $(MODULE)/cmd.BuildDate=$(BUILD_DATE)
+BIN         := $(HOME)/.local/bin
+DOCKER_RUN  := docker run --rm -it -v $(HOME)/.config/agentusage:/home/agentusage/.config/agentusage -v $(HOME)/.local/state/agentusage:/home/agentusage/.local/state/agentusage
 
-BIN_DIR     := bin
-CMD_DIR     := .
+.PHONY: all help deps tidy fmt vet lint test test-verbose run serve daemon box box-list box-rm test-scripts build install uninstall docker-build docker-run-serve docker-run-daemon clean
 
-GO          := go
-GOFLAGS     :=
-LDFLAGS     := -s -w \
-               -X '$(MODULE)/internal/version.Version=$(VERSION)' \
-               -X '$(MODULE)/internal/version.CommitHash=$(COMMIT_HASH)' \
-               -X '$(MODULE)/internal/version.BuildDate=$(BUILD_DATE)'
-
-GOLANGCI_LINT := golangci-lint
-
-.PHONY: all
 all: clean lint test build
 
-.PHONY: help
-help: ## Display this help screen
+help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-.PHONY: deps
-deps: ## Download Go module dependencies
-	$(GO) mod download
-	$(GO) mod verify
+deps: ## Download Go modules
+	go mod download
+	go mod verify
 
-.PHONY: tidy
-tidy: ## Tidy Go module dependencies
-	$(GO) mod tidy
+tidy: ## Tidy go.mod
+	go mod tidy
 
-.PHONY: fmt
-fmt: ## Format Go source code
-	$(GO) fmt ./...
+fmt: ## Format the Go code
+	go fmt ./...
 
-.PHONY: vet
 vet: ## Run go vet
-	$(GO) vet ./...
+	go vet ./...
 
-.PHONY: lint
-lint: ## Run linter (golangci-lint)
-	@if command -v $(GOLANGCI_LINT) >/dev/null 2>&1; then \
-		$(GOLANGCI_LINT) run ./...; \
-	else \
-		echo "Warning: $(GOLANGCI_LINT) not found, skipping."; \
-	fi
+lint: ## Run golangci-lint, if it is installed
+	@if command -v golangci-lint >/dev/null; then golangci-lint run ./...; else echo "Warning: golangci-lint not found, skipping."; fi
 
-.PHONY: test
-test: ## Run unit tests with coverage
-	$(GO) test $(GOFLAGS) -race -coverprofile=coverage.out -covermode=atomic ./...
+test: ## Run all tests with the race detector and coverage
+	go test -race -coverprofile=coverage.out -covermode=atomic ./...
 
-.PHONY: test-verbose
-test-verbose: ## Run unit tests with verbose output
-	$(GO) test $(GOFLAGS) -v -race ./...
+test-verbose: ## Run all tests with verbose output
+	go test -v -race ./...
 
-.PHONY: run
-run: ## Run the application locally
-	$(GO) run $(CMD_DIR)
+test-scripts: ## Test the box script
+	@./scripts/box_test.sh
 
-.PHONY: serve
-serve: build ## Rebuild, install, and restart the detached web dashboard (agentusage serve --detach)
-	install -d $(HOME)/.local/bin
-	install -m 755 $(BIN_DIR)/$(APP_NAME) $(HOME)/.local/bin/$(APP_NAME)
-	-@$(HOME)/.local/bin/$(APP_NAME) serve --stop
-	@$(HOME)/.local/bin/$(APP_NAME) serve --detach $(ARGS)
+build: deps ## Build bin/agentusage
+	go build -ldflags "$(LDFLAGS)" -o bin/agentusage .
+	ln -sf agentusage bin/agu
 
-.PHONY: daemon
-daemon: ## Run the background telemetry daemon in foreground (agentusage daemon run)
-	$(GO) run $(CMD_DIR) daemon run $(ARGS)
+run: ## Run the terminal dashboard
+	go run .
 
-# Extra words after box / box-list / box-rm become arguments, e.g.
-#   make box agent-box NAME=physics
-#   make box agent-box physics
+daemon: ## Run the daemon in the foreground
+	go run . daemon run $(ARGS)
+
+install: build ## Install to ~/.local/bin and set up the daemon service
+	install -D -m 755 bin/agentusage $(BIN)/agentusage
+	ln -sf agentusage $(BIN)/agu
+	@$(BIN)/agentusage daemon install
+	@systemctl --user try-restart agentusage-serve.service 2>/dev/null || true
+
+uninstall: ## Remove the daemon service and the binary
+	@$(BIN)/agentusage daemon uninstall 2>/dev/null || true
+	rm -f $(BIN)/agentusage $(BIN)/agu
+
+serve: build ## Rebuild, install and restart the web dashboard: make serve ARGS="--listen 127.0.0.1:8088"
+	install -D -m 755 bin/agentusage $(BIN)/agentusage
+	@systemctl --user try-restart agentusage-telemetry.service 2>/dev/null || true
+	-@$(BIN)/agentusage serve --stop
+	@$(BIN)/agentusage serve --detach $(ARGS)
+
+# The words after box, box-list and box-rm are arguments, not targets.
 ifneq ($(filter box box-list box-rm,$(MAKECMDGOALS)),)
   BOX_ARGS := $(filter-out box box-list box-rm,$(MAKECMDGOALS))
   .PHONY: $(BOX_ARGS)
@@ -81,66 +72,23 @@ ifneq ($(filter box box-list box-rm,$(MAKECMDGOALS)),)
 	@:
 endif
 
-.PHONY: box
-box: ## Install box CLI to ~/.local/bin if needed, then create a profile: make box agent-box NAME=foo
+box: ## Create a box, and install its launcher: make box agent-box NAME=work
 	@./scripts/box.sh add $(BOX_ARGS) $(NAME)
 
-.PHONY: box-list
-box-list: ## List box profiles: make box-list [agent-box]
+box-list: ## List boxes: make box-list [agent-box]
 	@./scripts/box.sh list $(BOX_ARGS)
 
-.PHONY: box-rm
-box-rm: ## Remove a box profile: make box-rm agent-box NAME=foo
+box-rm: ## Remove a box: make box-rm agent-box NAME=work
 	@./scripts/box.sh rm $(BOX_ARGS) $(NAME)
 
-.PHONY: test-scripts
-test-scripts: ## Run shell script tests
-	@./scripts/box_test.sh
+docker-build: ## Build the Docker image
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT_HASH=$(COMMIT_HASH) --build-arg BUILD_DATE=$(BUILD_DATE) -t agentusage:latest .
 
-.PHONY: build
-build: deps ## Build the binary
-	$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME) $(CMD_DIR)
-	ln -sf $(APP_NAME) $(BIN_DIR)/agu
+docker-run-serve: ## Run the web dashboard in Docker, on this computer only
+	$(DOCKER_RUN) -p 127.0.0.1:8080:8080 -e AGENTUSAGE_SERVE_TOKEN agentusage:latest serve --listen :8080 --no-open --allow-public
 
-.PHONY: install
-install: build ## Install binary to ~/.local/bin and set up daemon service
-	install -d $(HOME)/.local/bin
-	install -m 755 $(BIN_DIR)/$(APP_NAME) $(HOME)/.local/bin/$(APP_NAME)
-	ln -sf $(APP_NAME) $(HOME)/.local/bin/agu
-	@$(HOME)/.local/bin/$(APP_NAME) daemon install
-	-@systemctl --user try-restart agentusage-serve.service >/dev/null 2>&1 || true
+docker-run-daemon: ## Run the daemon in Docker
+	$(DOCKER_RUN) agentusage:latest daemon run
 
-.PHONY: uninstall
-uninstall: ## Uninstall binary from ~/.local/bin and remove daemon service
-	@if [ -x "$(HOME)/.local/bin/$(APP_NAME)" ]; then \
-		"$(HOME)/.local/bin/$(APP_NAME)" daemon uninstall 2>/dev/null || true; \
-	fi
-	rm -f $(HOME)/.local/bin/$(APP_NAME) $(HOME)/.local/bin/agu
-
-.PHONY: docker-build
-docker-build: ## Build the unified Docker image
-	docker build \
-		--build-arg VERSION=$(VERSION) \
-		--build-arg COMMIT_HASH=$(COMMIT_HASH) \
-		--build-arg BUILD_DATE=$(BUILD_DATE) \
-		-t $(APP_NAME):latest \
-		-f Dockerfile .
-
-.PHONY: docker-run-serve
-docker-run-serve: ## Run the web dashboard in Docker
-	docker run --rm -it -p 8080:8080 \
-		-v $(HOME)/.config/agentusage:/home/agentusage/.config/agentusage \
-		-v $(HOME)/.local/state/agentusage:/home/agentusage/.local/state/agentusage \
-		$(APP_NAME):latest serve --listen :8080 --no-open
-
-.PHONY: docker-run-daemon
-docker-run-daemon: ## Run the telemetry daemon in Docker
-	docker run --rm -it \
-		-v $(HOME)/.config/agentusage:/home/agentusage/.config/agentusage \
-		-v $(HOME)/.local/state/agentusage:/home/agentusage/.local/state/agentusage \
-		$(APP_NAME):latest daemon run
-
-.PHONY: clean
-clean: ## Clean build artifacts
-	@rm -rf $(BIN_DIR) dist coverage.out
-
+clean: ## Remove what was built
+	@rm -rf bin dist coverage.out
