@@ -49,7 +49,6 @@ func RunServer(cfg Config) error {
 	if cfg.Verbose {
 		log.SetOutput(os.Stderr)
 	}
-	LoadServiceEnv()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	stopped, err := startService(ctx, cfg)
@@ -91,7 +90,7 @@ func startService(ctx context.Context, cfg Config) (<-chan struct{}, error) {
 func (s *Service) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, HealthResponse{Status: "ok", DaemonVersion: strings.TrimSpace(version.Version), APIVersion: APIVersion, ProviderRegistry: ProviderRegistryHash()})
+		writeJSON(w, HealthResponse{Status: "ok", DaemonVersion: strings.TrimSpace(version.Version), APIVersion: APIVersion, ProviderRegistry: providerRegistryHash()})
 	})
 	mux.HandleFunc("POST /v1/poll", func(w http.ResponseWriter, r *http.Request) {
 		// The daemon's context, so a poll outlives a client that hangs up.
@@ -106,7 +105,7 @@ func (s *Service) handler() http.Handler {
 
 func (s *Service) serveSocket(ctx context.Context) (<-chan struct{}, error) {
 	path := s.cfg.SocketPath
-	if err := EnsureSocketPathAvailable(path); err != nil {
+	if err := ensureSocketPathAvailable(path); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -142,9 +141,9 @@ func (s *Service) serveSocket(ctx context.Context) (<-chan struct{}, error) {
 	return stopped, nil
 }
 
-// EnsureSocketPathAvailable removes a stale socket and fails when a daemon is
+// ensureSocketPathAvailable removes a stale socket and fails when a daemon is
 // already listening or the path is some other file.
-func EnsureSocketPathAvailable(path string) error {
+func ensureSocketPathAvailable(path string) error {
 	if path == "" {
 		return errors.New("daemon socket path is empty")
 	}
@@ -160,7 +159,7 @@ func EnsureSocketPathAvailable(path string) error {
 	}
 	if conn, err := net.DialTimeout("unix", path, 450*time.Millisecond); err == nil {
 		_ = conn.Close()
-		return errors.New(strings.TrimSpace(fmt.Sprintf("daemon already running on socket %s\n%s", path, SocketOwnerSummary(path))))
+		return errors.New(strings.TrimSpace(fmt.Sprintf("daemon already running on socket %s\n%s", path, socketOwnerSummary(path))))
 	}
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("remove stale daemon socket %s: %w", path, err)
@@ -199,8 +198,8 @@ func logf(event, format string, args ...any) {
 	log.Printf("daemon event=%s %s", event, fmt.Sprintf(format, args...))
 }
 
-// ProviderRegistryHash returns a stable fingerprint for the set of registered providers.
-func ProviderRegistryHash() string {
+// providerRegistryHash returns a stable fingerprint for the set of registered providers.
+func providerRegistryHash() string {
 	var ids []string
 	for _, provider := range providers.AllProviders() {
 		ids = append(ids, provider.ID())

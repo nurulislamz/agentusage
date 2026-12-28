@@ -4,7 +4,7 @@ See how much of your AI coding quota is left, across every tool and account, in 
 
 ![agentUsage dashboard](./assets/dashboard.png)
 
-Supported: Claude Code, Codex, Cursor, Copilot, Gemini CLI, Antigravity, OpenCode, OpenRouter, DeepSeek and Command Code. Installed tools and API keys are detected automatically.
+Supported: Claude Code, Codex, Cursor, and Antigravity. Installed tools and boxes are detected automatically.
 
 ## Install
 
@@ -77,7 +77,7 @@ agentusage daemon run --verbose  # run in the foreground
 A box is a separate profile of a CLI, so you can stay signed in to several accounts. Needs `bubblewrap`.
 
 ```bash
-make box agent-box NAME=work     # also: agy-box, codex-box, opencode-box
+make box agent-box NAME=work     # also: agy-box, codex-box
 make box-list
 make box-rm agent-box NAME=work
 agent-box work                   # launch it
@@ -143,7 +143,6 @@ To add a provider: implement `core.UsageProvider` in `internal/providers/<name>/
 
 ## To do
 
-- Find out why OpenCode usage is slightly off, with a test that shows it.
 - Pull down to refresh on mobile.
 - Edit accounts from inside the app.
 

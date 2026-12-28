@@ -95,10 +95,20 @@ type usageAdditionalLimit struct {
 	RateLimit      *usageLimitDetails `json:"rate_limit,omitempty"`
 }
 
+func codexConfigDir(acct core.AccountConfig) string {
+	if dir := acct.Hint("config_dir", ""); dir != "" {
+		return dir
+	}
+	if home, _ := os.UserHomeDir(); home != "" {
+		return filepath.Join(home, defaultCodexConfigDir)
+	}
+	return ""
+}
+
 // HasChanged reports whether the Codex sessions directory or config files have
 // been modified since the given time.
 func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, error) {
-	configDir := shared.ConfigDir(acct, defaultCodexConfigDir)
+	configDir := codexConfigDir(acct)
 	if configDir == "" {
 		return true, nil
 	}
@@ -120,7 +130,7 @@ func (p *Provider) HasChanged(acct core.AccountConfig, since time.Time) (bool, e
 func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
 	snap := core.NewUsageSnapshot(p.ID(), acct.ID)
 	snap.Status = core.StatusOK
-	configDir := shared.ConfigDir(acct, defaultCodexConfigDir)
+	configDir := codexConfigDir(acct)
 	if configDir == "" {
 		snap.Status = core.StatusError
 		snap.Message = "Cannot determine Codex config directory"

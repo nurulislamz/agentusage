@@ -8,30 +8,33 @@ import (
 type Status string
 
 const (
-	StatusOK          Status = "OK"
-	StatusNearLimit   Status = "NEAR_LIMIT"
-	StatusLimited     Status = "LIMITED"
-	StatusAuth        Status = "AUTH_REQUIRED"
-	StatusUnsupported Status = "UNSUPPORTED"
-	StatusError       Status = "ERROR"
-	StatusUnknown     Status = "UNKNOWN"
+	StatusOK        Status = "OK"
+	StatusNearLimit Status = "NEAR_LIMIT"
+	StatusLimited   Status = "LIMITED"
+	StatusAuth      Status = "AUTH_REQUIRED"
+	StatusError     Status = "ERROR"
+	StatusUnknown   Status = "UNKNOWN"
 )
 
 type Metric struct {
 	Limit     *float64 `json:"limit,omitempty"`
 	Remaining *float64 `json:"remaining,omitempty"`
 	Used      *float64 `json:"used,omitempty"`
-	Unit      string   `json:"unit"`   // "requests", "tokens", "USD", "credits"
-	Window    string   `json:"window"` // "1m", "1d", "month", "rolling-5h", etc.
+	Unit      string   `json:"unit"`   // "requests", "tokens", "credits", "%"
+	Window    string   `json:"window"` // "5h", "7d", "monthly", etc.
 }
 
-// Percent returns the remaining percentage (0–100) or -1 if unknown.
-func (m Metric) Percent() float64 {
-	if m.Limit != nil && m.Remaining != nil && *m.Limit > 0 {
-		return (*m.Remaining / *m.Limit) * 100
-	}
-	if m.Limit != nil && m.Used != nil && *m.Limit > 0 {
-		return ((*m.Limit - *m.Used) / *m.Limit) * 100
+// UsedPercent returns the share used (0-100), or -1 if unknown.
+func (m Metric) UsedPercent() float64 {
+	switch {
+	case m.Unit == "%" && m.Used != nil:
+		return *m.Used
+	case m.Unit == "%" && m.Remaining != nil:
+		return 100 - *m.Remaining
+	case m.Limit != nil && *m.Limit > 0 && m.Remaining != nil:
+		return (*m.Limit - *m.Remaining) / *m.Limit * 100
+	case m.Limit != nil && *m.Limit > 0 && m.Used != nil:
+		return *m.Used / *m.Limit * 100
 	}
 	return -1
 }
@@ -41,11 +44,11 @@ type UsageSnapshot struct {
 	AccountID   string               `json:"account_id"`
 	Timestamp   time.Time            `json:"timestamp"`
 	Status      Status               `json:"status"`
-	Metrics     map[string]Metric    `json:"metrics"`               // keys like "rpm", "tpm", "rpd"
-	Resets      map[string]time.Time `json:"resets,omitempty"`      // e.g. "rpm_reset"
-	Attributes  map[string]string    `json:"attributes,omitempty"`  // normalized provider/account metadata
-	Diagnostics map[string]string    `json:"diagnostics,omitempty"` // non-fatal errors, warnings, probe/debug notes
-	Message     string               `json:"message,omitempty"`     // human-readable summary
+	Metrics     map[string]Metric    `json:"metrics"`
+	Resets      map[string]time.Time `json:"resets,omitempty"`
+	Attributes  map[string]string    `json:"attributes,omitempty"`
+	Diagnostics map[string]string    `json:"diagnostics,omitempty"`
+	Message     string               `json:"message,omitempty"`
 }
 
 // DiagnosticQuotaAsOf is the Diagnostics key a provider sets (RFC 3339) when
@@ -63,13 +66,6 @@ func NewUsageSnapshot(providerID, accountID string) UsageSnapshot {
 		Attributes:  make(map[string]string),
 		Diagnostics: make(map[string]string),
 	}
-}
-
-func NewAuthSnapshot(providerID, accountID, message string) UsageSnapshot {
-	snap := NewUsageSnapshot(providerID, accountID)
-	snap.Status = StatusAuth
-	snap.Message = message
-	return snap
 }
 
 func MergeAccounts(manual, autoDetected []AccountConfig) []AccountConfig {
@@ -128,7 +124,6 @@ func (s UsageSnapshot) DeepClone() UsageSnapshot {
 	clone.Resets = maps.Clone(s.Resets)
 	clone.Attributes = maps.Clone(s.Attributes)
 	clone.Diagnostics = maps.Clone(s.Diagnostics)
-
 	return clone
 }
 
@@ -168,23 +163,4 @@ func cloneFloat64Ptr(p *float64) *float64 {
 	}
 	v := *p
 	return &v
-}
-
-func Float64Ptr(v float64) *float64 {
-	return &v
-}
-
-// UsedPercent returns the share used (0-100), or -1 if unknown.
-func (m Metric) UsedPercent() float64 {
-	switch {
-	case m.Unit == "%" && m.Used != nil:
-		return *m.Used
-	case m.Unit == "%" && m.Remaining != nil:
-		return 100 - *m.Remaining
-	case m.Limit != nil && *m.Limit > 0 && m.Remaining != nil:
-		return (*m.Limit - *m.Remaining) / *m.Limit * 100
-	case m.Limit != nil && *m.Limit > 0 && m.Used != nil:
-		return *m.Used / *m.Limit * 100
-	}
-	return -1
 }

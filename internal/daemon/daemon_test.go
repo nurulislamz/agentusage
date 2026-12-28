@@ -160,8 +160,8 @@ func TestClientRequests(t *testing.T) {
 	if snaps["acc1"].ProviderID != "p" {
 		t.Errorf("snapshots = %+v", snaps)
 	}
-	expect("POST /v1/poll?wait=1", client.RequestPollWait(ctx, "", false))
-	expect("POST /v1/poll?account_id=a+b&force=1&wait=1", client.RequestPollWait(ctx, "a b", true))
+	expect("POST /v1/poll", client.RequestPollWait(ctx, "", false))
+	expect("POST /v1/poll?account_id=a+b&force=1", client.RequestPollWait(ctx, "a b", true))
 
 	client = handlerClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "boom", 500) }))
 	if err := client.RequestPollWait(ctx, "", false); err == nil || !strings.Contains(err.Error(), "HTTP 500: boom") {
@@ -529,7 +529,7 @@ func TestService_EndToEnd(t *testing.T) {
 		t.Errorf("socket = %v, %v, want mode 0600", info, err)
 	}
 	client := NewClient(path)
-	if health, err := client.HealthInfo(ctx); err != nil || !HealthCurrent(health) || health.Status != "ok" {
+	if health, err := client.HealthInfo(ctx); err != nil || !healthCurrent(health) || health.Status != "ok" {
 		t.Errorf("health = %+v, %v", health, err)
 	}
 	if err := client.RequestPollWait(ctx, "acct", false); err != nil {
@@ -538,7 +538,7 @@ func TestService_EndToEnd(t *testing.T) {
 	if snaps, err := client.ReadModel(ctx); err != nil || len(snaps) != 2 || snaps["acct"].Status != core.StatusError {
 		t.Errorf("snapshots = %+v, %v", snaps, err)
 	}
-	if err := EnsureSocketPathAvailable(path); err == nil || !strings.Contains(err.Error(), "already running") {
+	if err := ensureSocketPathAvailable(path); err == nil || !strings.Contains(err.Error(), "already running") {
 		t.Errorf("second daemon: error = %v", err)
 	}
 	if info, err := os.Stat(snapshots); err != nil || info.Mode().Perm() != 0o600 {
@@ -577,7 +577,7 @@ func TestEnsureSocketPathAvailable(t *testing.T) {
 	}
 	listener.SetUnlinkOnClose(false)
 	listener.Close()
-	if err := EnsureSocketPathAvailable(stale); err != nil {
+	if err := ensureSocketPathAvailable(stale); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
@@ -587,7 +587,7 @@ func TestEnsureSocketPathAvailable(t *testing.T) {
 	if err := os.WriteFile(file, []byte("data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureSocketPathAvailable(file); err == nil || !strings.Contains(err.Error(), "not a socket") {
+	if err := ensureSocketPathAvailable(file); err == nil || !strings.Contains(err.Error(), "not a socket") {
 		t.Errorf("regular file: error = %v", err)
 	}
 }
@@ -608,7 +608,7 @@ func TestLoadSnapshots_MissingAndCorrupt(t *testing.T) {
 // --- starting the daemon
 
 func TestHealthCurrent(t *testing.T) {
-	hash := ProviderRegistryHash()
+	hash := providerRegistryHash()
 	const release, dev = "v0.4.0", "v0.4.0-11-g0aa98a4-dirty"
 	for _, tc := range []struct {
 		name, binary, daemon, api, registry string
@@ -623,7 +623,7 @@ func TestHealthCurrent(t *testing.T) {
 		{"dev rejects another API", dev, "dev", "v2", hash, false},
 	} {
 		swap(t, &version.Version, tc.binary)
-		if got := HealthCurrent(HealthResponse{DaemonVersion: tc.daemon, APIVersion: tc.api, ProviderRegistry: tc.registry}); got != tc.want {
+		if got := healthCurrent(HealthResponse{DaemonVersion: tc.daemon, APIVersion: tc.api, ProviderRegistry: tc.registry}); got != tc.want {
 			t.Errorf("%s: got %v", tc.name, got)
 		}
 	}
@@ -637,7 +637,7 @@ func serveHealth(t *testing.T, path, daemonVersion string) {
 		return
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, HealthResponse{Status: "ok", DaemonVersion: daemonVersion, APIVersion: APIVersion, ProviderRegistry: ProviderRegistryHash()})
+		writeJSON(w, HealthResponse{Status: "ok", DaemonVersion: daemonVersion, APIVersion: APIVersion, ProviderRegistry: providerRegistryHash()})
 	})}
 	go server.Serve(listener)
 	t.Cleanup(func() { server.Close() })

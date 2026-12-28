@@ -32,7 +32,6 @@ type collector struct {
 	version string
 	now     func() time.Time
 	collect func() (Envelope, error)
-	catalog []CatalogEntry
 	rt      *daemon.ViewRuntime
 	cfg     atomic.Pointer[config.Config] // replaced by update, never modified
 
@@ -51,7 +50,7 @@ func newCollector(opts Options) *collector {
 		cfg = *opts.Config
 	}
 	cfg.Theme = core.FirstNonEmpty(cfg.Theme, "Gruvbox")
-	cfg.Dashboard.UsageMode = normalizeUsageMode(cfg.Dashboard.UsageMode)
+	cfg.Dashboard.UsageMode = config.NormalizeUsageMode(cfg.Dashboard.UsageMode)
 	if cfg.UI.RefreshIntervalSeconds <= 0 {
 		cfg.UI.RefreshIntervalSeconds = 30
 	}
@@ -71,9 +70,6 @@ func newCollector(opts Options) *collector {
 	}
 	if c.now == nil {
 		c.now = func() time.Time { return time.Now().UTC() }
-	}
-	for _, p := range providers.AllProviders() {
-		c.catalog = append(c.catalog, CatalogEntry{ID: p.ID(), Name: view.ProviderName(p.ID())})
 	}
 	c.snapshotFetch = c.fetchSnapshots
 	c.cfg.Store(&cfg)
@@ -149,13 +145,6 @@ func (c *collector) update(change func(*config.Config)) {
 	}
 }
 
-func normalizeUsageMode(mode string) string {
-	if strings.EqualFold(strings.TrimSpace(mode), config.UsageModeUsed) {
-		return config.UsageModeUsed
-	}
-	return config.UsageModeRemaining
-}
-
 // decorate fills in everything derived from the snapshots and settings.
 func (c *collector) decorate(env Envelope) Envelope {
 	cfg := *c.cfg.Load()
@@ -172,23 +161,10 @@ func (c *collector) decorate(env Envelope) Envelope {
 	env.AvailableThemes = theme.AvailableThemeNames()
 	env.RefreshIntervalSeconds = cfg.UI.RefreshIntervalSeconds
 	env.UsageMode = cfg.Dashboard.UsageMode
-	env.Catalog = c.catalog
 	if env.Snapshots == nil {
 		env.Snapshots = []core.UsageSnapshot{} // "[]" in JSON, not null
 	}
 	env.Views = view.BuildAll(view.Visible(cfg, env.Snapshots), opts)
-	env.ProviderCount = len(env.Views)
-	env.OkCount, env.WarnCount, env.ErrCount = 0, 0, 0
-	for _, v := range env.Views {
-		switch v.Status {
-		case core.StatusOK:
-			env.OkCount++
-		case core.StatusNearLimit:
-			env.WarnCount++
-		case core.StatusLimited, core.StatusError:
-			env.ErrCount++
-		}
-	}
 	if len(env.Snapshots) == 0 && !c.demo && env.Error == "" {
 		env.Error = "No usage snapshots found. No active provider accounts or telemetry records detected."
 	}

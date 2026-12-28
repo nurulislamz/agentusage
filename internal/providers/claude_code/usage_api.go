@@ -27,9 +27,11 @@ type usageBucket struct {
 	ResetsAt    string  `json:"resets_at"`
 }
 
+var usageHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 func fetchUsageAPI(ctx context.Context, token string) (*usageResponse, error) {
 	usage := &usageResponse{}
-	_, err := shared.Request(ctx, &http.Client{Timeout: 10 * time.Second}, http.MethodGet, oauthUsageURL, token,
+	_, err := shared.Request(ctx, usageHTTPClient, http.MethodGet, oauthUsageURL, token,
 		map[string]string{"anthropic-beta": "oauth-2025-04-20"}, nil, usage)
 	var httpErr *shared.HTTPError
 	if errors.As(err, &httpErr) {

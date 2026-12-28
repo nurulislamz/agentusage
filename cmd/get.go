@@ -20,7 +20,7 @@ import (
 	"github.com/nurulislamz/agentusage/internal/daemon"
 )
 
-type PoolMetric struct {
+type poolMetric struct {
 	Limit     *float64   `json:"limit,omitempty"`
 	Used      *float64   `json:"used,omitempty"`
 	Remaining *float64   `json:"remaining,omitempty"`
@@ -30,7 +30,7 @@ type PoolMetric struct {
 	ResetsIn  string     `json:"resets_in,omitempty"`
 }
 
-type GetResponse struct {
+type getResponse struct {
 	ID        string                `json:"id"`
 	Provider  string                `json:"provider"`
 	Status    string                `json:"status"`
@@ -41,7 +41,7 @@ type GetResponse struct {
 	Unit      string                `json:"unit,omitempty"`
 	ResetsAt  *time.Time            `json:"resets_at,omitempty"`
 	ResetsIn  string                `json:"resets_in,omitempty"`
-	Pools     map[string]PoolMetric `json:"pools,omitempty"`
+	Pools     map[string]poolMetric `json:"pools,omitempty"`
 	Message   string                `json:"message,omitempty"`
 }
 
@@ -92,7 +92,7 @@ func runGet(out io.Writer, id string, opts getOptions) error {
 	}
 
 	accounts := daemon.ResolveAccounts(&cfg)
-	acct, ok := FindAccount(accounts, id)
+	acct, ok := findAccount(accounts, id)
 	if !ok {
 		return fmt.Errorf("unknown account or box %q; run 'agentusage list' (or 'agu list') to see available IDs", id)
 	}
@@ -104,12 +104,12 @@ func runGet(out io.Writer, id string, opts getOptions) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	snap, err := FetchAccountSnapshot(ctx, acct)
+	snap, err := fetchAccountSnapshot(ctx, acct)
 	if err != nil {
 		return fmt.Errorf("fetch usage for %s (%s): %w", acct.ID, acct.Provider, err)
 	}
 
-	resp := BuildGetResponse(acct, snap, opts.window)
+	resp := buildGetResponse(acct, snap, opts.window)
 
 	format := strings.ToLower(strings.TrimSpace(opts.format))
 	if opts.plain {
@@ -156,7 +156,8 @@ func runGet(out io.Writer, id string, opts getOptions) error {
 		}
 		if len(resp.Pools) > 0 {
 			fmt.Fprintln(w, "\nPools:")
-			for poolName, p := range resp.Pools {
+			for _, poolName := range slices.Sorted(maps.Keys(resp.Pools)) {
+				p := resp.Pools[poolName]
 				remStr := "-"
 				if p.Remaining != nil {
 					remStr = fmt.Sprintf("%.1f%s", *p.Remaining, p.Unit)
@@ -175,7 +176,7 @@ func runGet(out io.Writer, id string, opts getOptions) error {
 	}
 }
 
-func FindAccount(accounts []core.AccountConfig, target string) (core.AccountConfig, bool) {
+func findAccount(accounts []core.AccountConfig, target string) (core.AccountConfig, bool) {
 	trimmed := strings.TrimSpace(target)
 	if trimmed == "" {
 		return core.AccountConfig{}, false
@@ -207,9 +208,8 @@ func FindAccount(accounts []core.AccountConfig, target string) (core.AccountConf
 
 	// 4. Slash or colon delimiter alias: e.g. "cursor/physics" -> "cursor-physics"
 	if strings.ContainsAny(trimmed, "/:") {
-		normalized := strings.ReplaceAll(trimmed, "/", "-")
-		normalized = strings.ReplaceAll(normalized, ":", "-")
-		if acct, ok := FindAccount(accounts, normalized); ok {
+		normalized := strings.NewReplacer("/", "-", ":", "-").Replace(trimmed)
+		if acct, ok := findAccount(accounts, normalized); ok {
 			return acct, true
 		}
 	}
@@ -223,7 +223,7 @@ func FindAccount(accounts []core.AccountConfig, target string) (core.AccountConf
 		}
 	}
 
-	// 6. Other box name match: e.g. "nurulz" matching "cursor-nurulz" or "opencode-nurulz"
+	// 6. Other box name match: e.g. "nurulz" matching "cursor-nurulz"
 	for _, a := range accounts {
 		if box := a.Hint("box_name", ""); box != "" && strings.EqualFold(box, trimmed) {
 			return a, true
@@ -233,7 +233,7 @@ func FindAccount(accounts []core.AccountConfig, target string) (core.AccountConf
 		}
 	}
 
-	// 5. Case-insensitive prefix match
+	// 7. Unique case-insensitive prefix match
 	lower := strings.ToLower(trimmed)
 	var matches []core.AccountConfig
 	for _, a := range accounts {
@@ -248,18 +248,16 @@ func FindAccount(accounts []core.AccountConfig, target string) (core.AccountConf
 	return core.AccountConfig{}, false
 }
 
-var EnsureDaemonClientFunc = func(ctx context.Context) (*daemon.Client, error) {
-	socketPath := daemon.ResolveSocketPath()
-	return daemon.EnsureRunning(ctx, socketPath, core.DebugEnabled())
+var ensureDaemonClientFunc = func(ctx context.Context) (*daemon.Client, error) {
+	return daemon.EnsureRunning(ctx, daemon.ResolveSocketPath(), core.DebugEnabled())
 }
 
-func FetchAccountSnapshot(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
-	client, err := EnsureDaemonClientFunc(ctx)
+func fetchAccountSnapshot(ctx context.Context, acct core.AccountConfig) (core.UsageSnapshot, error) {
+	client, err := ensureDaemonClientFunc(ctx)
 	if err != nil {
 		return core.UsageSnapshot{}, fmt.Errorf("daemon unavailable: %w", err)
 	}
 
-	// Kick a provider poll and wait for completion to ensure fresh usage data
 	_ = client.RequestPollWait(ctx, "", false)
 	if ctx.Err() != nil {
 		return core.UsageSnapshot{}, ctx.Err()
@@ -274,8 +272,7 @@ func FetchAccountSnapshot(ctx context.Context, acct core.AccountConfig) (core.Us
 	if !ok {
 		for id, s := range snaps {
 			if strings.EqualFold(id, acct.ID) {
-				snap = s
-				ok = true
+				snap, ok = s, true
 				break
 			}
 		}
@@ -286,14 +283,14 @@ func FetchAccountSnapshot(ctx context.Context, acct core.AccountConfig) (core.Us
 	return snap, nil
 }
 
-func BuildGetResponse(acct core.AccountConfig, snap core.UsageSnapshot, requestedWindow string) GetResponse {
-	resp := GetResponse{
+func buildGetResponse(acct core.AccountConfig, snap core.UsageSnapshot, requestedWindow string) getResponse {
+	resp := getResponse{
 		ID:       acct.ID,
 		Provider: acct.Provider,
 		Status:   string(snap.Status),
 		Window:   requestedWindow,
 		Message:  snap.Message,
-		Pools:    make(map[string]PoolMetric),
+		Pools:    make(map[string]poolMetric),
 	}
 	if resp.Status == "" {
 		resp.Status = "ok"
@@ -305,69 +302,67 @@ func BuildGetResponse(acct core.AccountConfig, snap core.UsageSnapshot, requeste
 		targetWindow = "5h"
 	}
 
-	// Collect pool metrics matching the requested window
-	keys := slices.Sorted(maps.Keys(snap.Metrics))
-
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(snap.Metrics)) {
 		m := snap.Metrics[k]
 		kLower := strings.ToLower(k)
 
-		isTargetWindow := false
-		if targetWindow == "all" {
+		var isTargetWindow bool
+		switch targetWindow {
+		case "all":
 			isTargetWindow = true
-		} else if targetWindow == "5h" {
+		case "5h":
 			isTargetWindow = m.Window == "5h" || strings.Contains(kLower, "5h")
-		} else if targetWindow == "weekly" || targetWindow == "7d" {
+		case "weekly", "7d":
 			isTargetWindow = m.Window == "7d" || strings.Contains(kLower, "weekly") || strings.Contains(kLower, "7d")
-		} else {
+		default:
 			isTargetWindow = m.Window == targetWindow || strings.Contains(kLower, targetWindow)
 		}
-
 		if !isTargetWindow {
 			continue
 		}
 
-		poolName := strings.TrimPrefix(k, "quota_")
-		pm := PoolMetric{
+		pm := poolMetric{
 			Limit:     m.Limit,
 			Used:      m.Used,
 			Remaining: metricRemaining(m),
 			Unit:      m.Unit,
 			Window:    m.Window,
 		}
-
-		// Find matching reset
-		resetTime := findResetTime(snap.Resets, k)
-		if !resetTime.IsZero() {
+		if resetTime := findResetTime(snap.Resets, k); !resetTime.IsZero() {
 			pm.ResetsAt = &resetTime
-			pm.ResetsIn = FormatDuration(resetTime.Sub(now))
+			pm.ResetsIn = formatDuration(resetTime.Sub(now))
 		}
-
-		resp.Pools[poolName] = pm
+		resp.Pools[strings.TrimPrefix(k, "quota_")] = pm
 	}
 
-	// Determine overall primary metric for requested window
-	if targetWindow == "5h" {
+	switch {
+	case targetWindow == "5h":
 		selectFiveHourMetric(&resp, snap, now)
-	} else if len(resp.Pools) > 0 {
-		selectFirstPoolMetric(&resp, now)
-	} else if primary, ok := snap.Metrics["quota"]; ok {
-		resp.Limit = primary.Limit
-		resp.Used = primary.Used
-		resp.Remaining = primary.Remaining
-		resp.Unit = primary.Unit
-		resp.Window = "quota"
-		if resetTime, ok := snap.Resets["quota"]; ok && !resetTime.IsZero() {
-			resp.ResetsAt = &resetTime
-			resp.ResetsIn = FormatDuration(resetTime.Sub(now))
-		}
+	case len(resp.Pools) > 0:
+		selectFirstPoolMetric(&resp)
+	default:
+		applyQuotaFallback(&resp, snap, now)
 	}
-
 	return resp
 }
 
-func selectFiveHourMetric(resp *GetResponse, snap core.UsageSnapshot, now time.Time) {
-	// Look for active model preference or lowest remaining 5h pool
+func applyQuotaFallback(resp *getResponse, snap core.UsageSnapshot, now time.Time) {
+	primary, ok := snap.Metrics["quota"]
+	if !ok {
+		return
+	}
+	resp.Limit = primary.Limit
+	resp.Used = primary.Used
+	resp.Remaining = primary.Remaining
+	resp.Unit = primary.Unit
+	resp.Window = "quota"
+	if resetTime, ok := snap.Resets["quota"]; ok && !resetTime.IsZero() {
+		resp.ResetsAt = &resetTime
+		resp.ResetsIn = formatDuration(resetTime.Sub(now))
+	}
+}
+
+func selectFiveHourMetric(resp *getResponse, snap core.UsageSnapshot, now time.Time) {
 	var (
 		minRemaining = math.MaxFloat64
 		chosenMetric *core.Metric
@@ -386,7 +381,6 @@ func selectFiveHourMetric(resp *GetResponse, snap core.UsageSnapshot, now time.T
 			continue
 		}
 
-		rem := *remaining
 		isModelMatch := activeModel != "" && (strings.Contains(activeModel, "gemini") && strings.Contains(kLower, "gemini") ||
 			(strings.Contains(activeModel, "claude") || strings.Contains(activeModel, "sonnet")) && (strings.Contains(kLower, "claude") || strings.Contains(kLower, "3p")))
 
@@ -395,9 +389,8 @@ func selectFiveHourMetric(resp *GetResponse, snap core.UsageSnapshot, now time.T
 			chosenReset = findResetTime(snap.Resets, k)
 			break
 		}
-
-		if rem < minRemaining {
-			minRemaining = rem
+		if *remaining < minRemaining {
+			minRemaining = *remaining
 			chosenMetric = &m
 			chosenReset = findResetTime(snap.Resets, k)
 		}
@@ -411,25 +404,13 @@ func selectFiveHourMetric(resp *GetResponse, snap core.UsageSnapshot, now time.T
 		resp.Window = "5h"
 		if !chosenReset.IsZero() {
 			resp.ResetsAt = &chosenReset
-			resp.ResetsIn = FormatDuration(chosenReset.Sub(now))
+			resp.ResetsIn = formatDuration(chosenReset.Sub(now))
 		}
-	} else if generalQuota, ok := snap.Metrics["quota"]; ok {
-		resp.Limit = generalQuota.Limit
-		resp.Used = generalQuota.Used
-		resp.Remaining = generalQuota.Remaining
-		resp.Unit = generalQuota.Unit
-		resp.Window = "quota"
-		if resetTime, ok := snap.Resets["quota"]; ok && !resetTime.IsZero() {
-			resp.ResetsAt = &resetTime
-			resp.ResetsIn = FormatDuration(resetTime.Sub(now))
-		}
+		return
 	}
+	applyQuotaFallback(resp, snap, now)
 }
 
-// metricRemaining returns the metric's remaining amount, deriving it from
-// Limit and Used for providers that only report those (claude_code's
-// usage_five_hour). Metrics without a limit, like USD cost counters, have no
-// remaining amount and return nil.
 func metricRemaining(m core.Metric) *float64 {
 	if m.Remaining != nil {
 		return m.Remaining
@@ -448,9 +429,7 @@ func isPercentUnit(unit string) bool {
 
 // selectFirstPoolMetric headlines the overall plan pool when there is one,
 // otherwise the pool with the least remaining (ties go to the first name).
-// When pools mix units, percentage pools take precedence and comparisons stay
-// within matching units.
-func selectFirstPoolMetric(resp *GetResponse, now time.Time) {
+func selectFirstPoolMetric(resp *getResponse) {
 	poolNames := slices.Sorted(maps.Keys(resp.Pools))
 	if len(poolNames) == 0 {
 		return
@@ -459,13 +438,10 @@ func selectFirstPoolMetric(resp *GetResponse, now time.Time) {
 	if _, ok := resp.Pools["plan_percent_used"]; ok {
 		pick = "plan_percent_used"
 	} else {
-		hasPct := false
-		for _, name := range poolNames {
-			if p := resp.Pools[name]; p.Remaining != nil && isPercentUnit(p.Unit) {
-				hasPct = true
-				break
-			}
-		}
+		hasPct := slices.ContainsFunc(poolNames, func(name string) bool {
+			p := resp.Pools[name]
+			return p.Remaining != nil && isPercentUnit(p.Unit)
+		})
 		bestSet := false
 		for _, name := range poolNames {
 			cand := resp.Pools[name]
@@ -491,23 +467,16 @@ func selectFirstPoolMetric(resp *GetResponse, now time.Time) {
 }
 
 func findResetTime(resets map[string]time.Time, metricKey string) time.Time {
-	if t, ok := resets[metricKey]; ok && !t.IsZero() {
-		return t
-	}
-	if t, ok := resets[metricKey+"_reset"]; ok && !t.IsZero() {
-		return t
-	}
 	baseKey := strings.TrimPrefix(metricKey, "quota_")
-	if t, ok := resets[baseKey]; ok && !t.IsZero() {
-		return t
-	}
-	if t, ok := resets[baseKey+"_reset"]; ok && !t.IsZero() {
-		return t
+	for _, k := range []string{metricKey, metricKey + "_reset", baseKey, baseKey + "_reset"} {
+		if t, ok := resets[k]; ok && !t.IsZero() {
+			return t
+		}
 	}
 	return time.Time{}
 }
 
-func FormatDuration(d time.Duration) string {
+func formatDuration(d time.Duration) string {
 	if d <= 0 {
 		return "now"
 	}
@@ -515,16 +484,14 @@ func FormatDuration(d time.Duration) string {
 	mins := int(d.Minutes()) % 60
 	secs := int(d.Seconds()) % 60
 
-	if hours > 24 {
-		days := hours / 24
-		remHours := hours % 24
-		return fmt.Sprintf("%dd %dh", days, remHours)
-	}
-	if hours > 0 {
+	switch {
+	case hours > 24:
+		return fmt.Sprintf("%dd %dh", hours/24, hours%24)
+	case hours > 0:
 		return fmt.Sprintf("%dh %dm", hours, mins)
-	}
-	if mins > 0 {
+	case mins > 0:
 		return fmt.Sprintf("%dm %ds", mins, secs)
+	default:
+		return fmt.Sprintf("%ds", secs)
 	}
-	return fmt.Sprintf("%ds", secs)
 }

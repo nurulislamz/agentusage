@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -22,35 +23,34 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type DoctorChecker struct {
-	Out       io.Writer
-	OKCount   int
-	WarnCount int
-	FailCount int
+type doctorChecker struct {
+	out       io.Writer
+	okCount   int
+	warnCount int
+	failCount int
 }
 
-func (d *DoctorChecker) OK(format string, a ...any) {
-	d.OKCount++
-	fmt.Fprintf(d.Out, "[ OK ] "+format+"\n", a...)
+func (d *doctorChecker) ok(format string, a ...any) {
+	d.okCount++
+	fmt.Fprintf(d.out, "[ OK ] "+format+"\n", a...)
 }
 
-func (d *DoctorChecker) Info(format string, a ...any) {
-	fmt.Fprintf(d.Out, "[INFO] "+format+"\n", a...)
+func (d *doctorChecker) info(format string, a ...any) {
+	fmt.Fprintf(d.out, "[INFO] "+format+"\n", a...)
 }
 
-func (d *DoctorChecker) Warn(format string, a ...any) {
-	d.WarnCount++
-	fmt.Fprintf(d.Out, "[WARN] "+format+"\n", a...)
+func (d *doctorChecker) warn(format string, a ...any) {
+	d.warnCount++
+	fmt.Fprintf(d.out, "[WARN] "+format+"\n", a...)
 }
 
-func (d *DoctorChecker) Fail(format string, a ...any) {
-	d.FailCount++
-	fmt.Fprintf(d.Out, "[FAIL] "+format+"\n", a...)
+func (d *doctorChecker) fail(format string, a ...any) {
+	d.failCount++
+	fmt.Fprintf(d.out, "[FAIL] "+format+"\n", a...)
 }
 
-func NewDoctorCommand() *cobra.Command {
+func newDoctorCommand() *cobra.Command {
 	var (
-		verbose    bool
 		detectFlag bool
 		showAll    bool
 	)
@@ -60,121 +60,112 @@ func NewDoctorCommand() *cobra.Command {
 		Long: `Run full health and diagnostic checks across agentUsage configuration,
 daemon, snapshot store, and auto-detected tools.
 
-Use --detect to run the detailed credential auto-detection report (read-only).`,
+Use --detect to run the detailed tool and account auto-detection report (read-only).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if detectFlag {
-				return runDetectReport(cmd.OutOrStdout(), showAll)
+				return printDetectReport(cmd.OutOrStdout(), detect.AutoDetect(), showAll)
 			}
-			RunDoctorDiagnostics(cmd.OutOrStdout(), verbose)
+			runDoctorDiagnostics(cmd.OutOrStdout())
 			return nil
 		},
 	}
-	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "include verbose diagnostic details")
-	cmd.Flags().BoolVar(&detectFlag, "detect", false, "run detailed workstation tool and credential discovery")
-	cmd.Flags().BoolVar(&showAll, "all", false, "include providers with no credentials in the detect report (used with --detect)")
+	cmd.Flags().BoolVar(&detectFlag, "detect", false, "run detailed workstation tool and account discovery")
+	cmd.Flags().BoolVar(&showAll, "all", false, "include providers with no detected accounts in the detect report (used with --detect)")
 	return cmd
 }
 
-func RunDoctorDiagnostics(out io.Writer, verbose bool) {
-	d := &DoctorChecker{Out: out}
+func runDoctorDiagnostics(out io.Writer) {
+	d := &doctorChecker{out: out}
 
 	fmt.Fprintln(out, "agentUsage Doctor")
 	fmt.Fprintln(out, strings.Repeat("-", 40))
 
 	checkDoctorSystem(d)
 	checkDoctorConfig(d)
-	checkDoctorDaemon(d, verbose)
+	checkDoctorDaemon(d)
 	checkDoctorTools(d)
 
 	fmt.Fprintln(out)
-	if d.FailCount == 0 && d.WarnCount == 0 {
-		fmt.Fprintf(out, "Result: All systems healthy (%d checks passed).\n", d.OKCount)
-	} else if d.FailCount == 0 {
-		fmt.Fprintf(out, "Result: Healthy with %d warning(s) (%d passed).\n", d.WarnCount, d.OKCount)
+	if d.failCount == 0 && d.warnCount == 0 {
+		fmt.Fprintf(out, "Result: All systems healthy (%d checks passed).\n", d.okCount)
+	} else if d.failCount == 0 {
+		fmt.Fprintf(out, "Result: Healthy with %d warning(s) (%d passed).\n", d.warnCount, d.okCount)
 	} else {
-		fmt.Fprintf(out, "Result: Issues detected (%d failed, %d warning(s), %d passed).\n", d.FailCount, d.WarnCount, d.OKCount)
+		fmt.Fprintf(out, "Result: Issues detected (%d failed, %d warning(s), %d passed).\n", d.failCount, d.warnCount, d.okCount)
 	}
 }
 
-func checkDoctorSystem(d *DoctorChecker) {
-	ver := version.String()
-	if strings.TrimSpace(ver) == "" {
-		ver = "unknown"
-	}
-	d.OK("System: %s/%s (%s)", runtime.GOOS, runtime.GOARCH, ver)
+func checkDoctorSystem(d *doctorChecker) {
+	d.ok("System: %s/%s (%s)", runtime.GOOS, runtime.GOARCH, cmp.Or(strings.TrimSpace(version.String()), "unknown"))
 
 	if exe, err := os.Executable(); err == nil {
-		d.OK("Binary: %s", exe)
+		d.ok("Binary: %s", exe)
 	}
 
 	cterm := strings.ToLower(strings.TrimSpace(os.Getenv("COLORTERM")))
 	term := strings.ToLower(strings.TrimSpace(os.Getenv("TERM")))
 	if strings.Contains(cterm, "truecolor") || strings.Contains(cterm, "24bit") {
-		d.OK("Terminal: truecolor supported (COLORTERM=%s)", cterm)
+		d.ok("Terminal: truecolor supported (COLORTERM=%s)", cterm)
 	} else if strings.Contains(term, "256") {
-		d.Info("Terminal: 256-color mode (TERM=%s)", term)
+		d.info("Terminal: 256-color mode (TERM=%s)", term)
 	} else {
-		d.Warn("Terminal: standard ANSI (COLORTERM unset, TERM=%s)", term)
+		d.warn("Terminal: standard ANSI (COLORTERM unset, TERM=%s)", term)
 	}
 }
 
-func checkDoctorConfig(d *DoctorChecker) {
+func checkDoctorConfig(d *doctorChecker) {
 	cfgPath := config.ConfigPath()
 	if fi, err := os.Stat(cfgPath); err == nil {
 		cfg, loadErr := config.Load()
 		if loadErr != nil {
-			d.Fail("Config: %s (unparseable: %v)", cfgPath, loadErr)
+			d.fail("Config: %s (unparseable: %v)", cfgPath, loadErr)
 		} else {
-			accountCount := len(cfg.Accounts)
-			themeName := cfg.Theme
-			if themeName == "" {
-				themeName = "default"
-			}
-			d.OK("Config: %s (%d configured accounts, theme: %s, size: %d bytes)", cfgPath, accountCount, themeName, fi.Size())
+			d.ok("Config: %s (%d configured accounts, theme: %s, size: %d bytes)",
+				cfgPath, len(cfg.Accounts), cmp.Or(cfg.Theme, "default"), fi.Size())
 		}
 	} else if os.IsNotExist(err) {
-		d.Info("Config: %s (using auto-detected defaults)", cfgPath)
+		d.info("Config: %s (using auto-detected defaults)", cfgPath)
 	} else {
-		d.Warn("Config: %s (%v)", cfgPath, err)
+		d.warn("Config: %s (%v)", cfgPath, err)
 	}
 
 	credPath := config.CredentialsPath()
 	if fi, err := os.Stat(credPath); err == nil {
 		mode := fi.Mode().Perm()
 		if mode != 0o600 && mode != 0o400 {
-			d.Warn("Credentials permissions: %s has mode %#o (recommended: 0600)", credPath, mode)
+			d.warn("Credentials permissions: %s has mode %#o (recommended: 0600)", credPath, mode)
 		}
 		creds, credErr := config.LoadCredentials()
 		if credErr != nil {
-			d.Fail("Credentials: %s (unparseable: %v)", credPath, credErr)
+			d.fail("Credentials: %s (unparseable: %v)", credPath, credErr)
 		} else {
-			d.OK("Credentials: %s (%d API keys, %d OAuth tokens)", credPath, len(creds.Keys), len(creds.OAuth))
+			d.ok("Credentials: %s (%d OAuth tokens)", credPath, len(creds.OAuth))
 		}
 	} else if os.IsNotExist(err) {
-		d.Info("Credentials: %s (no manual keys stored)", credPath)
+		d.info("Credentials: %s (no stored sign-ins)", credPath)
 	} else {
-		d.Warn("Credentials: %s (%v)", credPath, err)
+		d.warn("Credentials: %s (%v)", credPath, err)
 	}
 
 	stateDir, err := config.DefaultStateDir()
 	if err != nil {
-		d.Fail("State directory: %v", err)
+		d.fail("State directory: %v", err)
 	} else if fi, err := os.Stat(stateDir); err == nil && fi.IsDir() {
-		d.OK("State directory: %s", stateDir)
+		d.ok("State directory: %s", stateDir)
 	} else {
-		d.Info("State directory: %s (will be created automatically)", stateDir)
+		d.info("State directory: %s (will be created automatically)", stateDir)
 	}
 }
 
-func checkDoctorDaemon(d *DoctorChecker, _ bool) {
+func checkDoctorDaemon(d *doctorChecker) {
 	socketPath := daemon.ResolveSocketPath()
 
 	manager, err := daemon.NewServiceManager(socketPath)
 	if err == nil {
 		if manager.IsInstalled() {
-			d.OK("Daemon Service: installed (systemd)")
+			d.ok("Daemon Service: installed (systemd)")
 		} else {
-			d.Info("Daemon Service: not installed (run 'agentusage daemon install')")
+			d.info("Daemon Service: not installed (run 'agentusage daemon install')")
 		}
 	}
 
@@ -184,14 +175,11 @@ func checkDoctorDaemon(d *DoctorChecker, _ bool) {
 
 	health, healthErr := client.HealthInfo(ctx)
 	if healthErr == nil {
-		ver := daemon.HealthVersion(health)
-		d.OK("Daemon Runtime: active & healthy (version: %s, socket: %s)", ver, socketPath)
+		d.ok("Daemon Runtime: active & healthy (version: %s, socket: %s)", daemon.HealthVersion(health), socketPath)
+	} else if manager.IsInstalled() {
+		d.warn("Daemon Runtime: service installed but not responding (%v)", healthErr)
 	} else {
-		if manager.IsInstalled() {
-			d.Warn("Daemon Runtime: service installed but not responding (%v)", healthErr)
-		} else {
-			d.Info("Daemon Runtime: not running (direct poll mode active)")
-		}
+		d.info("Daemon Runtime: not running (direct poll mode active)")
 	}
 
 	snapsPath, err := config.DefaultSnapshotsPath()
@@ -199,29 +187,28 @@ func checkDoctorDaemon(d *DoctorChecker, _ bool) {
 		if fi, statErr := os.Stat(snapsPath); statErr == nil {
 			snaps, loadErr := daemon.LoadSnapshots(snapsPath)
 			if loadErr != nil {
-				d.Warn("Snapshots File: %s (unparseable: %v)", snapsPath, loadErr)
+				d.warn("Snapshots File: %s (unparseable: %v)", snapsPath, loadErr)
 			} else {
-				d.OK("Snapshots File: %s (%d accounts, %s)", snapsPath, len(snaps), FormatFileSize(fi.Size()))
+				d.ok("Snapshots File: %s (%d accounts, %s)", snapsPath, len(snaps), formatFileSize(fi.Size()))
 			}
 		} else if os.IsNotExist(statErr) {
-			d.Info("Snapshots File: %s (will be created on first poll)", snapsPath)
+			d.info("Snapshots File: %s (will be created on first poll)", snapsPath)
 		}
 	}
 }
 
-func checkDoctorTools(d *DoctorChecker) {
+func checkDoctorTools(d *doctorChecker) {
 	result := detect.AutoDetect()
-	detect.ApplyCredentials(&result)
 
 	if len(result.Tools) > 0 {
-		var toolNames []string
-		for _, t := range result.Tools {
-			toolNames = append(toolNames, t.Name)
+		toolNames := make([]string, len(result.Tools))
+		for i, t := range result.Tools {
+			toolNames[i] = t.Name
 		}
 		sort.Strings(toolNames)
-		d.OK("Detected Tools (%d): %s", len(result.Tools), strings.Join(toolNames, ", "))
+		d.ok("Detected Tools (%d): %s", len(result.Tools), strings.Join(toolNames, ", "))
 	} else {
-		d.Info("Detected Tools: none found")
+		d.info("Detected Tools: none found")
 	}
 
 	if len(result.Accounts) > 0 {
@@ -230,26 +217,21 @@ func checkDoctorTools(d *DoctorChecker) {
 			provSet[a.Provider] = struct{}{}
 		}
 		provList := slices.Sorted(maps.Keys(provSet))
-		d.OK("Active Accounts (%d across %d providers): %s", len(result.Accounts), len(provList), strings.Join(provList, ", "))
+		d.ok("Active Accounts (%d across %d providers): %s", len(result.Accounts), len(provList), strings.Join(provList, ", "))
 	} else {
-		d.Warn("Active Accounts: no provider API keys or accounts detected")
+		d.warn("Active Accounts: no provider accounts detected")
 	}
 }
 
-func FormatFileSize(bytes int64) string {
-	if bytes < 1024 {
+func formatFileSize(bytes int64) string {
+	switch {
+	case bytes < 1024:
 		return fmt.Sprintf("%d B", bytes)
-	} else if bytes < 1024*1024 {
+	case bytes < 1024*1024:
 		return fmt.Sprintf("%.1f KB", float64(bytes)/1024)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(bytes)/(1024*1024))
 	}
-	return fmt.Sprintf("%.1f MB", float64(bytes)/(1024*1024))
-}
-
-// runDetectReport runs the credential auto-detection pipeline and prints the report to out.
-func runDetectReport(out io.Writer, showAll bool) error {
-	result := detect.AutoDetect()
-	detect.ApplyCredentials(&result)
-	return printDetectReport(out, result, showAll)
 }
 
 func printDetectReport(out io.Writer, result detect.Result, showAll bool) error {
@@ -259,7 +241,7 @@ func printDetectReport(out io.Writer, result detect.Result, showAll bool) error 
 	} else {
 		w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		for _, t := range result.Tools {
-			fmt.Fprintf(w, "  %s\t%s\t%s\n", t.Name, t.Type, t.BinaryPath)
+			fmt.Fprintf(w, "  %s\t%s\n", t.Name, t.BinaryPath)
 		}
 		_ = w.Flush()
 	}
@@ -269,7 +251,7 @@ func printDetectReport(out io.Writer, result detect.Result, showAll bool) error 
 	if len(result.Accounts) == 0 {
 		fmt.Fprintln(out, "  (none)")
 	} else {
-		sorted := append([]core.AccountConfig(nil), result.Accounts...)
+		sorted := slices.Clone(result.Accounts)
 		sort.Slice(sorted, func(i, j int) bool {
 			if sorted[i].Provider != sorted[j].Provider {
 				return sorted[i].Provider < sorted[j].Provider
@@ -277,10 +259,10 @@ func printDetectReport(out io.Writer, result detect.Result, showAll bool) error 
 			return sorted[i].ID < sorted[j].ID
 		})
 		w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "  PROVIDER\tACCOUNT\tAUTH\tCREDENTIAL\tSOURCE")
+		fmt.Fprintln(w, "  PROVIDER\tACCOUNT\tAUTH\tSOURCE")
 		for _, a := range sorted {
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\n",
-				a.Provider, a.ID, displayAuth(a), displayCredential(a), displaySource(a))
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n",
+				a.Provider, a.ID, cmp.Or(a.Auth, "-"), cmp.Or(a.Hint("credential_source", ""), a.Hint("auth_file", ""), a.Path("config_dir", ""), "-"))
 		}
 		_ = w.Flush()
 	}
@@ -288,7 +270,7 @@ func printDetectReport(out io.Writer, result detect.Result, showAll bool) error 
 	fmt.Fprintln(out)
 	missing := providersWithoutAccount(result.Accounts)
 	if len(missing) > 0 {
-		fmt.Fprintln(out, "No credentials found for:")
+		fmt.Fprintln(out, "No accounts found for:")
 		for _, p := range missing {
 			fmt.Fprintf(out, "  - %s\n", p)
 		}
@@ -304,36 +286,6 @@ func printDetectReport(out io.Writer, result detect.Result, showAll bool) error 
 		}
 	}
 	return nil
-}
-
-func displayAuth(a core.AccountConfig) string {
-	if a.Auth == "" {
-		return "-"
-	}
-	return a.Auth
-}
-
-func displayCredential(a core.AccountConfig) string {
-	if a.Token != "" {
-		return detect.MaskKey(a.Token)
-	}
-	if a.APIKeyEnv != "" {
-		if value := os.Getenv(a.APIKeyEnv); value != "" {
-			return fmt.Sprintf("$%s=%s", a.APIKeyEnv, detect.MaskKey(value))
-		}
-		return fmt.Sprintf("$%s (unset)", a.APIKeyEnv)
-	}
-	return "-"
-}
-
-func displaySource(a core.AccountConfig) string {
-	if v := a.Hint("credential_source", ""); v != "" {
-		return v
-	}
-	if a.APIKeyEnv != "" {
-		return "env"
-	}
-	return "-"
 }
 
 func providersWithoutAccount(accounts []core.AccountConfig) []string {

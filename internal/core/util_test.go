@@ -19,22 +19,14 @@ func TestAccountConfig_PathsAndHints(t *testing.T) {
 		ProviderPaths: map[string]string{
 			"primary_path": "/path/provider",
 		},
-		Paths: map[string]string{
-			"legacy_path":  "/path/legacy",
-			"primary_path": "/path/legacy_primary",
-		},
 		RuntimeHints: map[string]string{
 			"hint_path": "/path/hint",
 			"custom":    "val",
 		},
 	}
 
-	// 1. Path priority: ProviderPaths > Paths > RuntimeHints > fallback
 	if got := acct.Path("primary_path", "/fallback"); got != "/path/provider" {
 		t.Errorf("Path(primary_path) = %q, want /path/provider", got)
-	}
-	if got := acct.Path("legacy_path", "/fallback"); got != "/path/legacy" {
-		t.Errorf("Path(legacy_path) = %q, want /path/legacy", got)
 	}
 	if got := acct.Path("hint_path", "/fallback"); got != "/path/hint" {
 		t.Errorf("Path(hint_path) = %q, want /path/hint", got)
@@ -46,7 +38,6 @@ func TestAccountConfig_PathsAndHints(t *testing.T) {
 		t.Errorf("Path(missing_path with empty fallback) = %q, want empty", got)
 	}
 
-	// 2. SetPath
 	var nilAcct *AccountConfig
 	nilAcct.SetPath("k", "v") // safe no-op
 
@@ -61,7 +52,6 @@ func TestAccountConfig_PathsAndHints(t *testing.T) {
 		t.Errorf("SetPath failed, got %q", acct2.ProviderPaths["data_dir"])
 	}
 
-	// 3. Hint and SetHint
 	if got := acct.Hint("custom", "fallback"); got != "val" {
 		t.Errorf("Hint(custom) = %q, want val", got)
 	}
@@ -74,67 +64,31 @@ func TestAccountConfig_PathsAndHints(t *testing.T) {
 		t.Errorf("SetHint failed, got %q", acct2.RuntimeHints["session_id"])
 	}
 
-	// 4. PathMap
-	emptyAcct := AccountConfig{}
-	if got := emptyAcct.PathMap(); got != nil {
-		t.Errorf("emptyAcct.PathMap() = %v, want nil", got)
+	if got := (AccountConfig{}).PathMap(); got != nil {
+		t.Errorf("empty PathMap() = %v, want nil", got)
 	}
-	pm := acct.PathMap()
-	if pm["primary_path"] != "/path/provider" || pm["legacy_path"] != "/path/legacy" {
+	if pm := acct.PathMap(); pm["primary_path"] != "/path/provider" {
 		t.Errorf("PathMap() = %+v", pm)
 	}
 }
 
-func TestAccountConfig_ResolveAPIKey(t *testing.T) {
-	// 1. Direct APIKey
-	acct1 := AccountConfig{APIKey: "sk-direct"}
-	if key := acct1.ResolveAPIKey(); key != "sk-direct" {
-		t.Errorf("ResolveAPIKey = %q, want sk-direct", key)
-	}
-
-	// 2. Direct Token
-	acct2 := AccountConfig{Token: "token-direct"}
-	if key := acct2.ResolveAPIKey(); key != "token-direct" {
-		t.Errorf("ResolveAPIKey = %q, want token-direct", key)
-	}
-
-	// 3. APIKeyEnv
-	t.Setenv("TEST_CORE_API_KEY_ENV", "sk-from-env")
-	acct3 := AccountConfig{APIKeyEnv: "TEST_CORE_API_KEY_ENV"}
-	if key := acct3.ResolveAPIKey(); key != "sk-from-env" {
-		t.Errorf("ResolveAPIKey = %q, want sk-from-env", key)
-	}
-
-	// 4. Fallback when env not set
-	acct4 := AccountConfig{APIKeyEnv: "NONEXISTENT_CORE_ENV_VAR"}
-	_ = acct4.ResolveAPIKey()
-}
-
-func TestUsageSnapshot_NewAuthSnapshot_And_MergeAccounts(t *testing.T) {
-	// 1. NewAuthSnapshot
-	authSnap := NewAuthSnapshot("claude_code", "acc-1", "Claude Code auth required")
-	if authSnap.ProviderID != "claude_code" || authSnap.Status != StatusAuth {
-		t.Errorf("NewAuthSnapshot = %+v", authSnap)
-	}
-
-	// 2. MergeAccounts
+func TestMergeAccountsAndSnapshotHelpers(t *testing.T) {
 	manual := []AccountConfig{
-		{ID: "openrouter-work", Provider: "openrouter"},
+		{ID: "cursor-work", Provider: "cursor"},
 		{ID: "shared-id", Provider: "manual-prov"},
 	}
 	autodetect := []AccountConfig{
 		{ID: "shared-id", Provider: "auto-prov"},
-		{ID: "ollama-local", Provider: "ollama"},
+		{ID: "codex-cli", Provider: "codex"},
 	}
 	merged := MergeAccounts(manual, autodetect)
 	if len(merged) != 3 {
 		t.Fatalf("MergeAccounts len = %d, want 3", len(merged))
 	}
-	if merged[0].ID != "openrouter-work" || merged[1].ID != "shared-id" || merged[2].ID != "ollama-local" {
+	if merged[0].ID != "cursor-work" || merged[1].ID != "shared-id" || merged[2].ID != "codex-cli" {
 		t.Errorf("merged = %+v", merged)
 	}
 
-	// 3. SetAttribute and SetDiagnostic
 	snap := UsageSnapshot{}
 	snap.SetAttribute("plan", "enterprise")
 	snap.SetDiagnostic("rate_limit", "3000")
@@ -152,42 +106,44 @@ func TestFirstNonEmpty(t *testing.T) {
 	}
 }
 
-func TestUserLocalBinDir(t *testing.T) {
-	home := t.TempDir()
-	setHome(t, home)
-	got := UserLocalBinDir()
-	want := filepath.Join(home, ".local", "bin")
-	if got != want {
-		t.Fatalf("UserLocalBinDir() = %q, want %q", got, want)
+func TestFileExistsAndLockFile(t *testing.T) {
+	dir := t.TempDir()
+	if FileExists(dir) {
+		t.Error("directory should not count as file")
 	}
+	f := filepath.Join(dir, "a.txt")
+	if FileExists(f) {
+		t.Error("missing file should not exist")
+	}
+	if err := os.WriteFile(f, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !FileExists(f) {
+		t.Error("created file should exist")
+	}
+
+	unlock := LockFile(filepath.Join(dir, "test.lock"))
+	unlock()
 }
 
-func TestPrependUserLocalBin_PrependsOnce(t *testing.T) {
-	home := t.TempDir()
-	setHome(t, home)
-	dir := filepath.Join(home, ".local", "bin")
-
-	got, ok := prependUserLocalBin("/usr/bin")
-	if !ok {
-		t.Fatal("expected PATH to change")
-	}
-	want := dir + string(os.PathListSeparator) + "/usr/bin"
-	if got != want {
-		t.Fatalf("prependUserLocalBin() = %q, want %q", got, want)
-	}
-
-	again, ok := prependUserLocalBin(got)
-	if ok {
-		t.Fatal("second prepend should be a no-op")
-	}
-	if again != got {
-		t.Fatalf("second prependUserLocalBin() = %q, want %q", again, got)
+func TestIsTransientExecutable(t *testing.T) {
+	for path, want := range map[string]bool{
+		"":                           true,
+		"  ":                         true,
+		"/tmp/go-build1234/exe/main": true,
+		"/home/user/.cache/go-build/e9/agentusage":  true,
+		filepath.Join(os.TempDir(), "x/agentusage"): true,
+		"/usr/local/bin/agentusage":                 false,
+	} {
+		if got := IsTransientExecutable(path); got != want {
+			t.Errorf("IsTransientExecutable(%q) = %v, want %v", path, got, want)
+		}
 	}
 }
 
 func TestEnsureUserLocalBinOnPATH(t *testing.T) {
 	home := t.TempDir()
-	setHome(t, home)
+	t.Setenv("HOME", home)
 	t.Setenv("PATH", "/usr/bin")
 
 	EnsureUserLocalBinOnPATH()
@@ -201,11 +157,6 @@ func TestEnsureUserLocalBinOnPATH(t *testing.T) {
 	if strings.Count(os.Getenv("PATH"), dir) != 1 {
 		t.Fatalf("PATH prepended more than once: %q", os.Getenv("PATH"))
 	}
-}
-
-func setHome(t *testing.T, home string) {
-	t.Helper()
-	t.Setenv("HOME", home)
 }
 
 func TestWriteFileAtomic(t *testing.T) {

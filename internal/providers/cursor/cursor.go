@@ -31,7 +31,6 @@ func New() *Provider {
 				{"plan_percent_used", "Included"},
 				{"plan_auto_percent_used", "Auto"},
 				{"plan_api_percent_used", "API"},
-				{"quota", "Cursor Quota"},
 			},
 		}),
 	}
@@ -108,7 +107,7 @@ func (p *Provider) applyLivePlanUsage(ctx context.Context, acct core.AccountConf
 	if token == "" || ctx.Err() != nil {
 		return
 	}
-	live, err := NewClient(acct.BaseURL, nil).fetchLivePlanUsage(ctx, token)
+	live, err := newClient(acct.BaseURL, p.HTTPClient).fetchLivePlanUsage(ctx, token)
 	if err != nil {
 		snap.SetDiagnostic("plan_api_error", err.Error())
 		if errors.Is(err, errSessionExpired) && snap.Status != core.StatusError {
@@ -129,11 +128,10 @@ func applyLivePlanToSnapshot(snap *core.UsageSnapshot, live livePlanUsage) {
 	} {
 		if used != nil {
 			snap.Metrics[key] = shared.Percent(100-min(max(*used, 0), 100), "monthly")
-			shared.SetReset(snap, key, live.ResetAt)
+			if !live.ResetAt.IsZero() {
+				snap.Resets[key] = live.ResetAt
+			}
 		}
-	}
-	if _, ok := snap.Metrics["plan_percent_used"]; ok && !live.ResetAt.IsZero() {
-		snap.Resets["quota"] = live.ResetAt
 	}
 	if planBucketHitMonthlyLimit(live) && snap.Status != core.StatusError {
 		snap.Status = core.StatusLimited

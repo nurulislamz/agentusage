@@ -12,7 +12,6 @@ import (
 )
 
 type Credentials struct {
-	Keys  map[string]string     `json:"keys"`            // account ID → API key
 	OAuth map[string]OAuthToken `json:"oauth,omitempty"` // account ID → agentusage's own OAuth sign-in
 }
 
@@ -32,11 +31,8 @@ func CredentialsPath() string {
 }
 
 func LoadCredentials() (Credentials, error) {
-	return LoadCredentialsFrom(CredentialsPath())
-}
-
-func LoadCredentialsFrom(path string) (Credentials, error) {
-	creds := Credentials{Keys: map[string]string{}, OAuth: map[string]OAuthToken{}}
+	path := CredentialsPath()
+	creds := Credentials{OAuth: map[string]OAuthToken{}}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -46,17 +42,16 @@ func LoadCredentialsFrom(path string) (Credentials, error) {
 		return creds, fmt.Errorf("reading credentials: %w", err)
 	}
 	if err := json.Unmarshal(data, &creds); err != nil {
-		return Credentials{Keys: map[string]string{}, OAuth: map[string]OAuthToken{}}, fmt.Errorf("parsing credentials %s: %w", path, err)
+		return Credentials{OAuth: map[string]OAuthToken{}}, fmt.Errorf("parsing credentials %s: %w", path, err)
 	}
-	creds.Keys = normalizeMap(creds.Keys)
-	creds.OAuth = normalizeMap(creds.OAuth)
+	creds.OAuth = normalizeOAuthMap(creds.OAuth)
 	return creds, nil
 }
 
-func normalizeMap[V any](in map[string]V) map[string]V {
-	out := make(map[string]V, len(in))
+func normalizeOAuthMap(in map[string]OAuthToken) map[string]OAuthToken {
+	out := make(map[string]OAuthToken, len(in))
 	for accountID, val := range in {
-		id := normalizeAccountID(accountID)
+		id := strings.TrimSpace(accountID)
 		if id == "" {
 			continue
 		}
@@ -67,58 +62,29 @@ func normalizeMap[V any](in map[string]V) map[string]V {
 	return out
 }
 
-func modifyCredentials(path, accountID string, recoverOnErr bool, mutate func(id string, creds *Credentials) error) error {
-	id := normalizeAccountID(accountID)
+func modifyCredentials(accountID string, mutate func(id string, creds *Credentials) error) error {
+	id := strings.TrimSpace(accountID)
 	if id == "" {
 		return fmt.Errorf("account ID is empty")
 	}
 	credMu.Lock()
 	defer credMu.Unlock()
 
-	creds, err := LoadCredentialsFrom(path)
+	creds, err := LoadCredentials()
 	if err != nil {
-		if !recoverOnErr {
-			return err
-		}
-		creds = Credentials{Keys: map[string]string{}, OAuth: map[string]OAuthToken{}}
+		return err
 	}
 	if err := mutate(id, &creds); err != nil {
 		return err
 	}
-	return writeCredentials(path, creds)
+	return writeCredentials(CredentialsPath(), creds)
 }
 
-func SaveCredential(accountID, apiKey string) error {
-	return SaveCredentialTo(CredentialsPath(), accountID, apiKey)
-}
-
-func SaveCredentialTo(path, accountID, apiKey string) error {
-	apiKey = strings.TrimSpace(apiKey)
-	if apiKey == "" {
-		return fmt.Errorf("api key is empty")
-	}
-	return modifyCredentials(path, accountID, true, func(id string, creds *Credentials) error {
-		creds.Keys[id] = apiKey
-		return nil
-	})
-}
-
-func DeleteCredential(accountID string) error {
-	return DeleteCredentialFrom(CredentialsPath(), accountID)
-}
-
-func DeleteCredentialFrom(path, accountID string) error {
-	return modifyCredentials(path, accountID, false, func(id string, creds *Credentials) error {
-		delete(creds.Keys, id)
-		return nil
-	})
-}
-
-func SaveOAuthTokenTo(path, accountID string, token OAuthToken) error {
+func SaveOAuthToken(accountID string, token OAuthToken) error {
 	if strings.TrimSpace(token.AccessToken) == "" {
 		return fmt.Errorf("access token is empty")
 	}
-	return modifyCredentials(path, accountID, false, func(id string, creds *Credentials) error {
+	return modifyCredentials(accountID, func(id string, creds *Credentials) error {
 		creds.OAuth[id] = token
 		return nil
 	})
@@ -126,26 +92,22 @@ func SaveOAuthTokenTo(path, accountID string, token OAuthToken) error {
 
 // DeleteOAuthToken removes an account's OAuth sign-in. Safe when absent.
 func DeleteOAuthToken(accountID string) error {
-	return DeleteOAuthTokenFrom(CredentialsPath(), accountID)
-}
-
-func DeleteOAuthTokenFrom(path, accountID string) error {
-	return modifyCredentials(path, accountID, false, func(id string, creds *Credentials) error {
+	return modifyCredentials(accountID, func(id string, creds *Credentials) error {
 		delete(creds.OAuth, id)
 		return nil
 	})
 }
 
-func LoadOAuthTokenFrom(path, accountID string) (OAuthToken, bool, error) {
-	accountID = normalizeAccountID(accountID)
-	if accountID == "" {
+func LoadOAuthToken(accountID string) (OAuthToken, bool, error) {
+	id := strings.TrimSpace(accountID)
+	if id == "" {
 		return OAuthToken{}, false, fmt.Errorf("account ID is empty")
 	}
-	creds, err := LoadCredentialsFrom(path)
+	creds, err := LoadCredentials()
 	if err != nil {
 		return OAuthToken{}, false, err
 	}
-	t, ok := creds.OAuth[accountID]
+	t, ok := creds.OAuth[id]
 	return t, ok, nil
 }
 

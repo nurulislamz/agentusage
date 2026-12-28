@@ -10,7 +10,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
+	"golang.org/x/sys/unix"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -18,7 +18,7 @@ import (
 	"github.com/nurulislamz/agentusage/internal/providers/antigravity"
 )
 
-type AccountListItem struct {
+type accountListItem struct {
 	ID       string `json:"id"`
 	Provider string `json:"provider"`
 	Auth     string `json:"auth"`
@@ -27,14 +27,14 @@ type AccountListItem struct {
 	Source   string `json:"source,omitempty"`
 }
 
-type ListOptions struct {
+type listOptions struct {
 	Format  string
 	JSON    bool
 	IDsOnly bool
 }
 
 func newListCommand() *cobra.Command {
-	var opts ListOptions
+	var opts listOptions
 
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -52,7 +52,7 @@ By default, prints a table in a terminal and JSON when piped. Use --json or -q f
 			"  agu list -q",
 		}, "\n"),
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return RunList(os.Stdout, opts)
+			return runList(os.Stdout, opts)
 		},
 	}
 
@@ -64,14 +64,14 @@ By default, prints a table in a terminal and JSON when piped. Use --json or -q f
 	return cmd
 }
 
-func RunList(out io.Writer, opts ListOptions) error {
+func runList(out io.Writer, opts listOptions) error {
 	cfg, err := config.Load()
 	if err != nil {
 		cfg = config.DefaultConfig()
 	}
 
 	accounts := daemon.ResolveAccounts(&cfg)
-	items := BuildListItems(accounts)
+	items := buildListItems(accounts)
 
 	format := strings.ToLower(strings.TrimSpace(opts.Format))
 	if opts.JSON {
@@ -110,25 +110,21 @@ func RunList(out io.Writer, opts ListOptions) error {
 	}
 }
 
-func BuildListItems(accounts []core.AccountConfig) []AccountListItem {
-	items := make([]AccountListItem, 0, len(accounts))
+func buildListItems(accounts []core.AccountConfig) []accountListItem {
+	items := make([]accountListItem, 0, len(accounts))
 
 	for _, acct := range accounts {
 		auth := acct.Auth
 		if auth == "" {
 			auth = "local"
 		}
-		status := resolveAccountStatus(acct)
-		boxName := acct.Hint("box_name", "")
-		source := acct.Hint("credential_source", "")
-
-		items = append(items, AccountListItem{
+		items = append(items, accountListItem{
 			ID:       acct.ID,
 			Provider: acct.Provider,
 			Auth:     auth,
-			Status:   status,
-			BoxName:  boxName,
-			Source:   source,
+			Status:   resolveAccountStatus(acct),
+			BoxName:  acct.Hint("box_name", ""),
+			Source:   acct.Hint("credential_source", ""),
 		})
 	}
 
@@ -147,30 +143,21 @@ func resolveAccountStatus(acct core.AccountConfig) string {
 		if box := acct.Hint("box_name", ""); box != "" {
 			return antigravity.BoxStatus(box)
 		}
-		dir := acct.Path("config_dir", "")
-		if dir != "" {
+		if dir := acct.Path("config_dir", ""); dir != "" {
 			tokenFile := acct.Path("oauth_token_file", "")
 			if tokenFile == "" {
 				tokenFile = antigravity.TokenFile(dir)
 			}
-			if fileExists(tokenFile) {
+			if core.FileExists(tokenFile) {
 				return "Ready"
 			}
 		}
 	}
 
-	if acct.Token != "" || acct.APIKeyEnv != "" {
-		return "Ready"
-	}
-	if acct.Hint("credential_source", "") != "" || acct.Hint("auth_file", "") != "" || acct.Binary != "" {
+	if acct.Token != "" || acct.Hint("credential_source", "") != "" || acct.Hint("auth_file", "") != "" || acct.Binary != "" {
 		return "Ready"
 	}
 	return "Configured"
-}
-
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
 }
 
 func isTerminalWriter(w io.Writer) bool {
@@ -178,5 +165,6 @@ func isTerminalWriter(w io.Writer) bool {
 	if !ok {
 		return false
 	}
-	return term.IsTerminal(int(f.Fd()))
+	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	return err == nil
 }

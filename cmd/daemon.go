@@ -16,7 +16,6 @@ func newDaemonCommand() *cobra.Command {
 		socketPath    string
 		snapshotsPath string
 		interval      time.Duration
-		pollInterval  time.Duration
 		verbose       bool
 	)
 
@@ -35,15 +34,10 @@ func newDaemonCommand() *cobra.Command {
 			resolvedInterval = 30 * time.Second
 		}
 
-		resolvedPoll := pollInterval
-		if resolvedPoll <= 0 {
-			resolvedPoll = resolvedInterval
-		}
-
 		return daemon.RunServer(daemon.Config{
 			SnapshotsPath: strings.TrimSpace(snapshotsPath),
 			SocketPath:    strings.TrimSpace(socketPath),
-			PollInterval:  resolvedPoll,
+			PollInterval:  resolvedInterval,
 			Verbose:       verbose,
 		})
 	}
@@ -68,10 +62,14 @@ func newDaemonCommand() *cobra.Command {
 	defaultSnapshotsPath, _ := config.DefaultSnapshotsPath()
 
 	cmd.PersistentFlags().StringVar(&socketPath, "socket-path", defaultSocketPath, "path to daemon unix socket")
-	addDaemonRunFlags(cmd, &snapshotsPath, &interval, &pollInterval, &verbose, defaultSnapshotsPath)
+	addDaemonRunFlags(cmd, &snapshotsPath, &interval, &verbose, defaultSnapshotsPath)
 
-	runCmd := newDaemonRunCommand(runDaemon)
-	addDaemonRunFlags(runCmd, &snapshotsPath, &interval, &pollInterval, &verbose, defaultSnapshotsPath)
+	runCmd := &cobra.Command{
+		Use:   "run",
+		Short: "Run the daemon server",
+		RunE:  runDaemon,
+	}
+	addDaemonRunFlags(runCmd, &snapshotsPath, &interval, &verbose, defaultSnapshotsPath)
 	cmd.AddCommand(runCmd)
 	cmd.AddCommand(newDaemonInstallCommand())
 	cmd.AddCommand(newDaemonUninstallCommand())
@@ -84,22 +82,12 @@ func addDaemonRunFlags(
 	cmd *cobra.Command,
 	snapshotsPath *string,
 	interval *time.Duration,
-	pollInterval *time.Duration,
 	verbose *bool,
 	defaultSnapshotsPath string,
 ) {
 	cmd.Flags().StringVar(snapshotsPath, "snapshots-path", defaultSnapshotsPath, "path to latest snapshots JSON file")
-	cmd.Flags().DurationVar(interval, "interval", 0, "default poller interval (0 uses config or 30s)")
-	cmd.Flags().DurationVar(pollInterval, "poll-interval", 0, "provider poll interval override (0 uses --interval)")
+	cmd.Flags().DurationVar(interval, "interval", 0, "provider poll interval (0 uses config or 30s)")
 	cmd.Flags().BoolVar(verbose, "verbose", false, "enable daemon logs")
-}
-
-func newDaemonRunCommand(runE func(cmd *cobra.Command, args []string) error) *cobra.Command {
-	return &cobra.Command{
-		Use:   "run",
-		Short: "Run the daemon server",
-		RunE:  runE,
-	}
 }
 
 func newDaemonInstallCommand() *cobra.Command {

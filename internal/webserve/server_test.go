@@ -41,18 +41,15 @@ func TestHealthz(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body["status"] != "ok" {
-		t.Errorf("status = %q", body["status"])
-	}
-	if body["source"] != "demo" {
-		t.Errorf("source = %q, want demo", body["source"])
+	if body["status"] != "ok" || body["source"] != "demo" {
+		t.Errorf("healthz body = %+v", body)
 	}
 }
 
 func TestSnapshotsJSONCarriesOnlyQuotas(t *testing.T) {
 	srv := testServer(t, Options{
 		Collect: func() (Envelope, error) {
-			snap := core.NewUsageSnapshot("openai", "personal")
+			snap := core.NewUsageSnapshot("codex", "personal")
 			snap.Status = core.StatusOK
 			snap.Metrics["today_cost"] = core.Metric{Used: f64(1.25), Unit: "USD"}
 			return Envelope{Source: "demo", Snapshots: []core.UsageSnapshot{snap}}, nil
@@ -69,11 +66,8 @@ func TestSnapshotsJSONCarriesOnlyQuotas(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&env); err != nil {
 		t.Fatal(err)
 	}
-	if env.SchemaVersion != schemaVersion {
-		t.Errorf("schema = %q", env.SchemaVersion)
-	}
-	if env.AgentUsageVersion != "test" {
-		t.Errorf("version = %q", env.AgentUsageVersion)
+	if env.SchemaVersion != schemaVersion || env.AgentUsageVersion != "test" {
+		t.Errorf("schema=%q version=%q", env.SchemaVersion, env.AgentUsageVersion)
 	}
 	if len(env.Views) != 1 || env.Views[0].AccountID != "personal" {
 		t.Fatalf("views = %+v", env.Views)
@@ -82,9 +76,6 @@ func TestSnapshotsJSONCarriesOnlyQuotas(t *testing.T) {
 		if strings.Contains(raw, private) {
 			t.Errorf("JSON leaks %q: %s", private, raw)
 		}
-	}
-	if len(env.Catalog) == 0 {
-		t.Error("expected provider catalog")
 	}
 }
 
@@ -127,19 +118,8 @@ func TestStaticAssets(t *testing.T) {
 	}
 }
 
-func TestSnapshotsAccountIDParam(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots?refresh=1&account_id=cursor-main", nil)
-	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
-	}
-}
-
 func TestNewServerRejectsPublicBind(t *testing.T) {
-	_, err := NewServer(Options{ListenAddr: ":8080", Demo: true})
-	if err == nil {
+	if _, err := NewServer(Options{ListenAddr: ":8080", Demo: true}); err == nil {
 		t.Fatal("expected public bind without token to fail")
 	}
 }
@@ -160,16 +140,6 @@ func TestDemoSnapshotsShape(t *testing.T) {
 		if !seen[id] {
 			t.Errorf("missing demo provider %s", id)
 		}
-	}
-}
-
-func TestMetaEndpoint(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/meta", nil)
-	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d", w.Code)
 	}
 }
 
@@ -209,241 +179,44 @@ func TestListenAndServeLoopback(t *testing.T) {
 	}
 }
 
-func TestUsageModePOSTReprojectsViews(t *testing.T) {
+func TestActions_CSRF_OriginProtection(t *testing.T) {
 	srv := testServer(t, Options{Demo: true})
 	handler := srv.Handler()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots", nil)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d", w.Code)
-	}
-	var remaining Envelope
-	if err := json.NewDecoder(w.Body).Decode(&remaining); err != nil {
-		t.Fatal(err)
-	}
-	if remaining.UsageMode != "remaining" {
-		t.Fatalf("usage_mode = %q, want remaining", remaining.UsageMode)
-	}
-	if len(remaining.Views) == 0 {
-		t.Fatal("expected views")
-	}
-	remPct := firstGaugePercent(t, remaining)
-
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/usage-mode", strings.NewReader(`{"usage_mode":"used"}`))
-	req.Header.Set("Content-Type", "application/json")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("usage-mode status = %d body %s", w.Code, w.Body.String())
-	}
-	var used Envelope
-	if err := json.NewDecoder(w.Body).Decode(&used); err != nil {
-		t.Fatal(err)
-	}
-	if used.UsageMode != "used" {
-		t.Fatalf("usage_mode = %q, want used", used.UsageMode)
-	}
-	if len(used.Views) == 0 {
-		t.Fatal("expected views after toggle")
-	}
-	if used.Views[0].AccountID != remaining.Views[0].AccountID {
-		t.Fatalf("account changed %q → %q", remaining.Views[0].AccountID, used.Views[0].AccountID)
-	}
-	if firstGaugePercent(t, used) == remPct {
-		t.Fatalf("gauge_percent stayed %v after switching to used", remPct)
+	for _, path := range []string{"/actions/usage-mode", "/actions/theme"} {
+		for _, tc := range []struct {
+			name   string
+			header string
+			val    string
+			want   int
+		}{
+			{"cross-site", "Sec-Fetch-Site", "cross-site", http.StatusForbidden},
+			{"evil origin", "Origin", "http://evil.com", http.StatusForbidden},
+			{"localhost", "Origin", "http://localhost:8080", http.StatusOK},
+			{"loopback", "Origin", "http://127.0.0.1:8080", http.StatusOK},
+		} {
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			req.Header.Set(tc.header, tc.val)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.want {
+				t.Errorf("%s %s: status = %d, want %d", path, tc.name, w.Code, tc.want)
+			}
+		}
 	}
 }
 
-func TestUsageMode_CSRF_OriginProtection(t *testing.T) {
+func TestThemeActionCyclesAndSelects(t *testing.T) {
 	srv := testServer(t, Options{Demo: true})
-	handler := srv.Handler()
 
-	// 1. Cross-site Sec-Fetch-Site should be blocked
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/usage-mode", strings.NewReader(`{"usage_mode":"used"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", w.Code)
+	if w := postForm(t, srv, "/actions/theme", "theme=Nord"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Theme: Nord") {
+		t.Fatalf("select Nord: %d %s", w.Code, w.Body.String())
 	}
-
-	// 2. Untrusted external Origin should be blocked
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/usage-mode", strings.NewReader(`{"usage_mode":"used"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "http://evil.com")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for Origin: http://evil.com, got %d", w.Code)
+	if w := postForm(t, srv, "/actions/theme", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "Theme: Nord") {
+		t.Fatalf("cycle forward stayed on Nord: %d", w.Code)
 	}
-
-	// 3. Localhost origin should be allowed
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/usage-mode", strings.NewReader(`{"usage_mode":"used"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "http://localhost:8080")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 for Origin: http://localhost:8080, got %d", w.Code)
-	}
-
-	// 4. 127.0.0.1 origin should be allowed
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/usage-mode", strings.NewReader(`{"usage_mode":"remaining"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "http://127.0.0.1:8080")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 for Origin: http://127.0.0.1:8080, got %d", w.Code)
-	}
-}
-
-func TestThemePOSTReprojectsViews(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	handler := srv.Handler()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots", nil)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d", w.Code)
-	}
-	var initEnv Envelope
-	if err := json.NewDecoder(w.Body).Decode(&initEnv); err != nil {
-		t.Fatal(err)
-	}
-	if initEnv.Theme != "Gruvbox" {
-		t.Fatalf("theme = %q, want Gruvbox", initEnv.Theme)
-	}
-
-	// Explicit theme switch
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/theme", strings.NewReader(`{"theme":"Nord"}`))
-	req.Header.Set("Content-Type", "application/json")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("theme status = %d body %s", w.Code, w.Body.String())
-	}
-	var nordEnv Envelope
-	if err := json.NewDecoder(w.Body).Decode(&nordEnv); err != nil {
-		t.Fatal(err)
-	}
-	if nordEnv.Theme != "Nord" {
-		t.Fatalf("theme = %q, want Nord", nordEnv.Theme)
-	}
-	if nordEnv.ThemeTokens.Name != "Nord" {
-		t.Fatalf("theme_tokens.name = %q, want Nord", nordEnv.ThemeTokens.Name)
-	}
-
-	// Empty body cycles to next theme
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/theme", strings.NewReader(`{}`))
-	req.Header.Set("Content-Type", "application/json")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("theme cycle status = %d body %s", w.Code, w.Body.String())
-	}
-	var cycledEnv Envelope
-	if err := json.NewDecoder(w.Body).Decode(&cycledEnv); err != nil {
-		t.Fatal(err)
-	}
-	if cycledEnv.Theme == "Nord" {
-		t.Fatalf("expected theme to cycle from Nord, got %q", cycledEnv.Theme)
-	}
-
-	// Backward cycling with {"backward": true} returns back to Nord
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/theme", strings.NewReader(`{"backward":true}`))
-	req.Header.Set("Content-Type", "application/json")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("theme backward status = %d body %s", w.Code, w.Body.String())
-	}
-	var backEnv Envelope
-	if err := json.NewDecoder(w.Body).Decode(&backEnv); err != nil {
-		t.Fatal(err)
-	}
-	if backEnv.Theme != "Nord" {
-		t.Fatalf("expected theme to cycle back to Nord, got %q", backEnv.Theme)
-	}
-
-	// Backward cycling with query param ?direction=prev
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/theme?direction=prev", strings.NewReader(`{}`))
-	req.Header.Set("Content-Type", "application/json")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("theme backward query status = %d body %s", w.Code, w.Body.String())
-	}
-	var backQueryEnv Envelope
-	if err := json.NewDecoder(w.Body).Decode(&backQueryEnv); err != nil {
-		t.Fatal(err)
-	}
-	if backQueryEnv.Theme == "Nord" {
-		t.Fatalf("expected theme to cycle back from Nord, got %q", backQueryEnv.Theme)
-	}
-}
-
-func TestTheme_CSRF_OriginProtection(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	handler := srv.Handler()
-
-	// Cross-site Sec-Fetch-Site should be blocked
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/theme", strings.NewReader(`{"theme":"Nord"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", w.Code)
-	}
-
-	// External Origin should be blocked
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/theme", strings.NewReader(`{"theme":"Nord"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "http://evil.com")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for Origin: http://evil.com, got %d", w.Code)
-	}
-
-	// Localhost origin should be allowed
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/theme", strings.NewReader(`{"theme":"Nord"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "http://localhost:8080")
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 for Origin: http://localhost:8080, got %d", w.Code)
-	}
-}
-
-func TestGetThemesEndpoint(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	for _, path := range []string{"/api/v1/theme", "/api/v1/themes"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		w := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("%s status = %d, want 200", path, w.Code)
-		}
-		var res struct {
-			Active string   `json:"active"`
-			Themes []string `json:"themes"`
-		}
-		if err := json.NewDecoder(w.Body).Decode(&res); err != nil {
-			t.Fatalf("%s json decode failed: %v", path, err)
-		}
-		if res.Active == "" {
-			t.Fatalf("%s active theme is empty", path)
-		}
-		if len(res.Themes) < 10 {
-			t.Fatalf("%s themes count = %d, want at least 10", path, len(res.Themes))
-		}
+	if w := postForm(t, srv, "/actions/theme", "direction=backward"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Theme: Nord") {
+		t.Fatalf("cycle backward did not return to Nord: %d", w.Code)
 	}
 }
 
@@ -468,10 +241,7 @@ func TestNoDataReportsErrorMessageAndNoFakeData(t *testing.T) {
 	srv := testServer(t, Options{
 		Demo: false,
 		Collect: func() (Envelope, error) {
-			return Envelope{
-				Source:    "direct",
-				Snapshots: []core.UsageSnapshot{},
-			}, nil
+			return Envelope{Source: "direct", Snapshots: []core.UsageSnapshot{}}, nil
 		},
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots", nil)
@@ -484,14 +254,8 @@ func TestNoDataReportsErrorMessageAndNoFakeData(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&env); err != nil {
 		t.Fatal(err)
 	}
-	if len(env.Snapshots) != 0 {
-		t.Fatalf("expected 0 snapshots (no fake data), got %d", len(env.Snapshots))
-	}
-	if len(env.Views) != 0 {
-		t.Fatalf("expected 0 views (no fake data), got %d", len(env.Views))
-	}
-	if env.Error == "" {
-		t.Fatal("expected error message in envelope when no data is available")
+	if len(env.Snapshots) != 0 || len(env.Views) != 0 {
+		t.Fatalf("expected empty snapshots/views, got %d/%d", len(env.Snapshots), len(env.Views))
 	}
 	if !strings.Contains(strings.ToLower(env.Error), "no usage snapshots") {
 		t.Fatalf("expected descriptive error message, got %q", env.Error)
@@ -500,38 +264,31 @@ func TestNoDataReportsErrorMessageAndNoFakeData(t *testing.T) {
 
 func TestEmptyStateNoFakeDataOrDemoSuggestionContract(t *testing.T) {
 	srv := testServer(t, Options{Demo: true})
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, req)
+	w := getHTML(t, srv, "/")
 	if w.Code != http.StatusOK {
 		t.Fatalf("/ status = %d, want 200", w.Code)
 	}
 	body := w.Body.String()
 	if strings.Contains(body, "agentusage serve --demo") {
-		t.Error("index.html should not suggest running agentusage serve --demo when there is no data")
+		t.Error("shell should not suggest running agentusage serve --demo")
 	}
 	if !strings.Contains(body, `id="empty-error"`) {
-		t.Error("index.html missing #empty-error container for reporting errors")
+		t.Error("shell missing #empty-error container")
 	}
 }
 
-func TestSnapshotsWrongMethod(t *testing.T) {
+func TestSnapshotsWrongMethodAndRefreshParam(t *testing.T) {
 	srv := testServer(t, Options{Demo: true})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/snapshots", nil)
 	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, req)
+	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/snapshots", nil))
 	if w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("status = %d, want 405", w.Code)
+		t.Fatalf("POST /api/v1/snapshots = %d, want 405", w.Code)
 	}
-}
 
-func TestSnapshotsRefreshWithAccountIDQueryParam(t *testing.T) {
-	srv := testServer(t, Options{Demo: true})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots?refresh=1&account_id=test-acc", nil)
-	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, req)
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/snapshots?refresh=1&account_id=test-acc", nil))
 	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d", w.Code)
+		t.Fatalf("GET refresh status = %d", w.Code)
 	}
 }
 
@@ -539,48 +296,39 @@ func TestBasePathServesUnderPrefix(t *testing.T) {
 	srv := testServer(t, Options{Demo: true, BasePath: "/agentusage"})
 	handler := srv.Handler()
 
-	root := httptest.NewRequest(http.MethodGet, "/", nil)
 	rootW := httptest.NewRecorder()
-	handler.ServeHTTP(rootW, root)
+	handler.ServeHTTP(rootW, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rootW.Code != http.StatusNotFound {
 		t.Fatalf("GET / status = %d, want 404 when base path is set", rootW.Code)
 	}
 
-	redir := httptest.NewRequest(http.MethodGet, "/agentusage", nil)
 	redirW := httptest.NewRecorder()
-	handler.ServeHTTP(redirW, redir)
-	if redirW.Code/100 != 3 {
-		t.Fatalf("GET /agentusage status = %d, want a redirect", redirW.Code)
-	}
-	if loc := redirW.Header().Get("Location"); loc != "/agentusage/" {
-		t.Fatalf("Location = %q, want /agentusage/", loc)
+	handler.ServeHTTP(redirW, httptest.NewRequest(http.MethodGet, "/agentusage", nil))
+	if redirW.Code/100 != 3 || redirW.Header().Get("Location") != "/agentusage/" {
+		t.Fatalf("GET /agentusage = %d loc=%q", redirW.Code, redirW.Header().Get("Location"))
 	}
 
 	for _, path := range []string{
 		"/agentusage/",
 		"/agentusage/healthz",
-		"/agentusage/metrics",
 		"/agentusage/app.js",
 		"/agentusage/app.css",
 		"/agentusage/htmx.min.js",
 		"/agentusage/partial/app",
 		"/agentusage/api/v1/snapshots",
-		"/agentusage/api/v1/meta",
 	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, req)
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusOK {
 			t.Errorf("%s status = %d, want 200", path, w.Code)
 		}
 	}
 
-	idx := httptest.NewRequest(http.MethodGet, "/agentusage/", nil)
 	idxW := httptest.NewRecorder()
-	handler.ServeHTTP(idxW, idx)
+	handler.ServeHTTP(idxW, httptest.NewRequest(http.MethodGet, "/agentusage/", nil))
 	html := idxW.Body.String()
 	if strings.Contains(html, `href="/app.css"`) || strings.Contains(html, `src="/app.js"`) || strings.Contains(html, `src="/htmx.min.js"`) {
-		t.Error("shell must not use root-absolute asset URLs (breaks Tailscale Serve subpaths)")
+		t.Error("shell must not use root-absolute asset URLs")
 	}
 	if !strings.Contains(html, `href="app.css"`) || !strings.Contains(html, `src="app.js"`) || !strings.Contains(html, `src="htmx.min.js"`) {
 		t.Error("shell should load app.css, app.js and htmx.min.js with relative URLs")
@@ -589,9 +337,8 @@ func TestBasePathServesUnderPrefix(t *testing.T) {
 		t.Error("shell should request the app fragment with a relative URL")
 	}
 
-	jsReq := httptest.NewRequest(http.MethodGet, "/agentusage/app.js", nil)
 	jsW := httptest.NewRecorder()
-	handler.ServeHTTP(jsW, jsReq)
+	handler.ServeHTTP(jsW, httptest.NewRequest(http.MethodGet, "/agentusage/app.js", nil))
 	js := jsW.Body.String()
 	if strings.Contains(js, `"/api/v1/`) || strings.Contains(js, `"/partial/`) {
 		t.Error("app.js must not use root-absolute API/fragment URLs")
@@ -602,24 +349,9 @@ func TestBasePathServesUnderPrefix(t *testing.T) {
 }
 
 func TestNewServerRejectsInvalidBasePath(t *testing.T) {
-	_, err := NewServer(Options{Demo: true, ListenAddr: "127.0.0.1:0", BasePath: "/../secret"})
-	if err == nil {
+	if _, err := NewServer(Options{Demo: true, ListenAddr: "127.0.0.1:0", BasePath: "/../secret"}); err == nil {
 		t.Fatal("expected invalid base path to fail")
 	}
-}
-
-// firstGaugePercent returns the drawn percent of the first gauge in env.
-func firstGaugePercent(t *testing.T, env Envelope) float64 {
-	t.Helper()
-	for _, v := range env.Views {
-		for _, g := range v.Gauges {
-			if g.UsedPercent != 50 {
-				return g.Percent
-			}
-		}
-	}
-	t.Fatal("no gauge in envelope")
-	return 0
 }
 
 func f64(v float64) *float64 { return &v }
@@ -641,11 +373,9 @@ func TestIsLoopbackAddr(t *testing.T) {
 		{"localhost", true},
 	}
 	for _, tc := range cases {
-		t.Run(tc.addr, func(t *testing.T) {
-			if got := IsLoopbackAddr(tc.addr); got != tc.want {
-				t.Errorf("IsLoopbackAddr(%q) = %v, want %v", tc.addr, got, tc.want)
-			}
-		})
+		if got := isLoopbackAddr(tc.addr); got != tc.want {
+			t.Errorf("isLoopbackAddr(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
 	}
 }
 
@@ -670,16 +400,13 @@ func TestValidateExposure(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateExposure(tc.addr, tc.authToken, tc.allowPublic)
+			err := validateExposure(tc.addr, tc.authToken, tc.allowPublic)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected error for addr=%q", tc.addr)
 				}
-				if !strings.Contains(err.Error(), "AGENTUSAGE_SERVE_TOKEN") {
-					t.Errorf("error should mention AGENTUSAGE_SERVE_TOKEN, got: %v", err)
-				}
-				if !strings.Contains(err.Error(), "--allow-public") {
-					t.Errorf("error should mention --allow-public, got: %v", err)
+				if !strings.Contains(err.Error(), "AGENTUSAGE_SERVE_TOKEN") || !strings.Contains(err.Error(), "--allow-public") {
+					t.Errorf("unexpected error: %v", err)
 				}
 				return
 			}
@@ -719,20 +446,11 @@ func TestNormalizeBasePath(t *testing.T) {
 		{"/agentusage/extra", "", true},
 	}
 	for _, tc := range cases {
-		t.Run(tc.in, func(t *testing.T) {
-			got, err := normalizeBasePath(tc.in)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("expected error for %q, got %q", tc.in, got)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error for %q: %v", tc.in, err)
-			}
-			if got != tc.want {
-				t.Errorf("normalizeBasePath(%q) = %q, want %q", tc.in, got, tc.want)
-			}
-		})
+		got, err := normalizeBasePath(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("normalizeBasePath(%q) err=%v wantErr=%v", tc.in, err, tc.wantErr)
+		} else if !tc.wantErr && got != tc.want {
+			t.Errorf("normalizeBasePath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

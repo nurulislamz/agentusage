@@ -98,10 +98,10 @@ func TestPIDFileRoundTrip(t *testing.T) {
 	if filepath.Base(path) != "serve.pid" {
 		t.Fatalf("PIDFile base = %q", filepath.Base(path))
 	}
-	if err := WritePID(path, 4242); err != nil {
+	if err := writePID(path, 4242); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadPID(path)
+	got, err := readPID(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,13 +116,13 @@ func TestWaitHealthy(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	}))
 	t.Cleanup(srv.Close)
-	if err := WaitHealthy(srv.URL+"/healthz", time.Second); err != nil {
+	if err := waitHealthy(srv.URL+"/healthz", time.Second); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestWaitHealthyTimesOut(t *testing.T) {
-	err := WaitHealthy("http://127.0.0.1:1/healthz", 50*time.Millisecond)
+	err := waitHealthy("http://127.0.0.1:1/healthz", 50*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected timeout")
 	}
@@ -151,7 +151,7 @@ func TestStartAndStopDetached(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = StopDetached(pidPath) })
 
-	if !ProcessAlive(pid) {
+	if !processAlive(pid) {
 		t.Fatal("child not alive")
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -184,10 +184,10 @@ func TestStartAndStopDetached(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && ProcessAlive(pid) {
+	for time.Now().Before(deadline) && processAlive(pid) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if ProcessAlive(pid) {
+	if processAlive(pid) {
 		t.Fatal("child still alive after stop")
 	}
 	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
@@ -198,7 +198,7 @@ func TestStartAndStopDetached(t *testing.T) {
 func TestStartDetachedReplacesStalePIDFile(t *testing.T) {
 	dir := t.TempDir()
 	pidPath := PIDFile(dir)
-	if err := WritePID(pidPath, 999999); err != nil {
+	if err := writePID(pidPath, 999999); err != nil {
 		t.Fatal(err)
 	}
 	pid, err := StartDetached(DetachConfig{
@@ -214,7 +214,7 @@ func TestStartDetachedReplacesStalePIDFile(t *testing.T) {
 	if pid == 999999 {
 		t.Fatal("did not replace stale pid")
 	}
-	if !ProcessAlive(pid) {
+	if !processAlive(pid) {
 		t.Fatal("replacement child not alive")
 	}
 }

@@ -13,12 +13,10 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/gofrs/flock"
-
 	"github.com/nurulislamz/agentusage/internal/config"
+	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
 
@@ -44,11 +42,11 @@ const (
 )
 
 // Package variables rather than constants so tests can point them at an
-// httptest server and a temp credentials file.
+// httptest server.
 var (
 	claudeOAuthAuthorizeURL = "https://claude.ai/oauth/authorize"
 	claudeOAuthTokenURL     = "https://platform.claude.com/v1/oauth/token"
-	agentOAuthCredsPath     = config.CredentialsPath
+	claudeOAuthHTTPClient   = &http.Client{Timeout: 15 * time.Second}
 )
 
 // ErrAgentOAuthNotSignedIn means no agentusage Claude sign-in is stored.
@@ -106,7 +104,7 @@ func (l *ClaudeLogin) Complete(ctx context.Context, pasted string) (config.OAuth
 	if err != nil {
 		return config.OAuthToken{}, err
 	}
-	if err := config.SaveOAuthTokenTo(agentOAuthCredsPath(), AgentOAuthAccountID, token); err != nil {
+	if err := config.SaveOAuthToken(AgentOAuthAccountID, token); err != nil {
 		return config.OAuthToken{}, fmt.Errorf("claude_code: saving sign-in: %w", err)
 	}
 	return token, nil
@@ -146,7 +144,7 @@ func postClaudeToken(ctx context.Context, fields map[string]string) (config.OAut
 		ExpiresIn    float64 `json:"expires_in"`
 		Scope        string  `json:"scope"`
 	}
-	_, err := shared.Request(ctx, &http.Client{Timeout: 15 * time.Second}, http.MethodPost, claudeOAuthTokenURL, "", nil, fields, &tr)
+	_, err := shared.Request(ctx, claudeOAuthHTTPClient, http.MethodPost, claudeOAuthTokenURL, "", nil, fields, &tr)
 	var httpErr *shared.HTTPError
 	if errors.As(err, &httpErr) {
 		if fields["grant_type"] == "refresh_token" && slices.Contains(signInExpiredCodes, oauthErrorCode(httpErr.Body)) {
@@ -185,7 +183,7 @@ func agentOAuthNeedsRefresh(t config.OAuthToken, now time.Time) bool {
 }
 
 func loadAgentToken() (config.OAuthToken, error) {
-	tok, ok, err := config.LoadOAuthTokenFrom(agentOAuthCredsPath(), AgentOAuthAccountID)
+	tok, ok, err := config.LoadOAuthToken(AgentOAuthAccountID)
 	if err != nil {
 		return tok, fmt.Errorf("claude_code: reading sign-in: %w", err)
 	}
@@ -194,11 +192,6 @@ func loadAgentToken() (config.OAuthToken, error) {
 	}
 	return tok, nil
 }
-
-// agentOAuthMu serializes renewals within this process; a best-effort file
-// lock beside the credentials file does the same across processes (daemon, `agentusage get`, the TUI), since
-// a refresh token is single-use and two concurrent renewals would kill it.
-var agentOAuthMu sync.Mutex
 
 // agentOAuthAccessToken returns a usable access token from agentusage's own
 // sign-in, renewing it first when it is about to expire or when force is set
@@ -212,11 +205,7 @@ func agentOAuthAccessToken(ctx context.Context, force bool) (string, error) {
 		return tok.AccessToken, nil
 	}
 
-	agentOAuthMu.Lock()
-	defer agentOAuthMu.Unlock()
-	fl := flock.New(agentOAuthCredsPath() + ".claude-oauth.lock")
-	_ = fl.Lock() // if the file lock can't be taken, proceed unlocked
-	defer fl.Unlock()
+	defer core.LockFile(config.CredentialsPath() + ".claude-oauth.lock")()
 
 	// Re-read under the lock: another process may have renewed it already.
 	current, err := loadAgentToken()
@@ -240,7 +229,7 @@ func agentOAuthAccessToken(ctx context.Context, force bool) (string, error) {
 	}
 	renewed.RefreshToken = cmp.Or(renewed.RefreshToken, current.RefreshToken)
 	renewed.Scope = cmp.Or(renewed.Scope, current.Scope)
-	if err := config.SaveOAuthTokenTo(agentOAuthCredsPath(), AgentOAuthAccountID, renewed); err != nil {
+	if err := config.SaveOAuthToken(AgentOAuthAccountID, renewed); err != nil {
 		return "", fmt.Errorf("claude_code: saving renewed sign-in: %w", err)
 	}
 	return renewed.AccessToken, nil

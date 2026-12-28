@@ -92,7 +92,7 @@ func TestBandPillAndTitle(t *testing.T) {
 	}{
 		{view.Gauge{Label: "Gemini (5h Limit)", Window: "5h"}, "5h", "Gemini"},
 		{view.Gauge{Label: "Claude/Opus (Weekly)", Window: "7d"}, "7d", "Claude/Opus"},
-		{view.Gauge{Label: "Weekly Quota"}, "7d", "Quota"},
+		{view.Gauge{Label: "Weekly Quota", Window: "7d"}, "7d", "Quota"},
 		{view.Gauge{Label: "Included"}, "Quota", "Included"},
 	}
 	for _, c := range cases {

@@ -26,7 +26,6 @@ import (
 // SnapshotsMsg delivers a fresh frame of snapshots.
 type SnapshotsMsg struct {
 	Snapshots map[string]core.UsageSnapshot
-	RequestID uint64
 }
 
 // RefreshRequest scopes a manual refresh. An empty AccountID refreshes every
@@ -41,7 +40,7 @@ type tickMsg time.Time
 type Model struct {
 	cfg       config.Config
 	opts      view.Options
-	onRefresh func(RefreshRequest) uint64
+	onRefresh func(RefreshRequest)
 
 	snaps    map[string]core.UsageSnapshot
 	all      []view.Account
@@ -71,7 +70,7 @@ func NewModel(cfg config.Config) Model {
 }
 
 // SetOnRefresh wires the r/R keys to a refresh callback.
-func (m *Model) SetOnRefresh(fn func(RefreshRequest) uint64) { m.onRefresh = fn }
+func (m *Model) SetOnRefresh(fn func(RefreshRequest)) { m.onRefresh = fn }
 
 func (m Model) Init() tea.Cmd { return tick() }
 
@@ -132,12 +131,12 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.flash("showing " + mode + " quota")
 		m.rebuild()
 	case "t", "T":
+		var name string
 		if msg.String() == "t" {
-			theme.CycleTheme()
+			name = theme.CycleTheme()
 		} else {
-			theme.CycleThemeBackward()
+			name = theme.CycleThemeBackward()
 		}
-		name := theme.ThemeName()
 		_ = config.SaveTheme(name)
 		m.flash("theme: " + name)
 	case "/":
@@ -197,21 +196,12 @@ func (m *Model) rebuild() {
 		snaps = append(snaps, m.snaps[id])
 	}
 	m.opts.Now = time.Now()
-	m.all = view.OrderByProvider(view.BuildAll(view.Visible(m.cfg, snaps), m.opts), nil)
+	m.all = view.OrderByProvider(view.BuildAll(view.Visible(m.cfg, snaps), m.opts), m.cfg.Dashboard.ProviderOrder)
 	m.applyFilter()
 }
 
 func (m *Model) applyFilter() {
-	q := strings.ToLower(strings.TrimSpace(m.filter))
-	m.accounts = m.all
-	if q != "" {
-		m.accounts = nil
-		for _, a := range m.all {
-			if strings.Contains(strings.ToLower(a.AccountID+" "+a.ProviderName+" "+a.ProviderID+" "+a.Badge), q) {
-				m.accounts = append(m.accounts, a)
-			}
-		}
-	}
+	m.accounts = view.Filter(m.all, m.filter)
 	if _, ok := m.current(); !ok {
 		m.selected = ""
 		if len(m.accounts) > 0 {
@@ -403,12 +393,8 @@ func accountLines(st styles, a view.Account, w int, active bool) []string {
 		marker, name = st.selected.Render("▌ "), st.selected
 	}
 	head := marker + name.Render(trunc(a.AccountID, w-6-lipgloss.Width(a.Badge)))
-	meta := a.Plan
-	if a.Balance != "" {
-		meta = strings.TrimPrefix(meta+" · "+a.Balance+" left", " · ")
-	}
-	if meta != "" {
-		head += "  " + st.dim.Render(meta)
+	if a.Plan != "" {
+		head += "  " + st.dim.Render(a.Plan)
 	}
 	lines := []string{spread(head, st.toned(a.Tone).Render(a.Badge)+" ", w)}
 

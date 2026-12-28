@@ -138,7 +138,7 @@ docker-run-daemon: ## Run the telemetry daemon in Docker
 	docker run --rm -it \
 		-v $(HOME)/.config/agentusage:/home/agentusage/.config/agentusage \
 		-v $(HOME)/.local/state/agentusage:/home/agentusage/.local/state/agentusage \
-		$(APP_NAME):latest telemetry daemon run
+		$(APP_NAME):latest daemon run
 
 .PHONY: clean
 clean: ## Clean build artifacts

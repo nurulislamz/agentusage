@@ -19,7 +19,7 @@ box_status() {
 
 box_init() {
   local dir="$1" flag="$2"
-  mkdir -p "$dir/.gemini/antigravity-cli" "$HOME/.local/state/openusage"
+  mkdir -p "$dir/.gemini/antigravity-cli"
   box_sync_entries "$flag" "$HOME/.gemini/config" "$dir/.gemini/config" workflows global_workflows skills agents rules
   if [ -d "$HOME/.gemini/antigravity-cli/builtin" ]; then
     mkdir -p "$dir/.gemini/antigravity-cli/builtin"
@@ -42,7 +42,6 @@ exec "$BWRAP_BIN" \
   --bind "$HOME" "$HOME" \
   "${RUNTIME_BIND[@]}" \
   --bind "$PROFILE_DIR/.gemini" "$HOME/.gemini" \
-  --bind "$HOME/.local/state/openusage" "$HOME/.local/state/openusage" \
   --setenv HOME "$HOME" \
   --setenv AGY_ACCOUNT "$ACCOUNT" \
   --chdir "$PWD" \

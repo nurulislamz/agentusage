@@ -10,20 +10,22 @@ import (
 
 var now = time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 
+func f64(v float64) *float64 { return &v }
+
 func claudeSnap() core.UsageSnapshot {
 	s := core.NewUsageSnapshot("claude_code", "claude-code")
 	s.Status = core.StatusOK
 	s.Timestamp = now
 	s.Metrics = map[string]core.Metric{
-		"usage_five_hour": {Used: core.Float64Ptr(38), Limit: core.Float64Ptr(100), Remaining: core.Float64Ptr(62), Unit: "%", Window: "rolling-5h"},
-		"today_api_cost":  {Used: core.Float64Ptr(9.2), Unit: "USD", Window: "today"},
+		"usage_five_hour": {Used: f64(38), Limit: f64(100), Remaining: f64(62), Unit: "%", Window: "rolling-5h"},
+		"today_api_cost":  {Used: f64(9.2), Unit: "USD", Window: "today"},
 	}
 	return s
 }
 
 func TestBuildGaugeRemainingAndUsedModes(t *testing.T) {
 	a := Build(claudeSnap(), Options{Now: now})
-	g, ok := a.Tightest()
+	g, ok := a.tightest()
 	if !ok {
 		t.Fatalf("no gauge: %+v", a)
 	}
@@ -41,7 +43,7 @@ func TestBuildGaugeRemainingAndUsedModes(t *testing.T) {
 
 func TestBuildGaugeToneFollowsThresholds(t *testing.T) {
 	s := claudeSnap()
-	s.Metrics["usage_five_hour"] = core.Metric{Used: core.Float64Ptr(97), Limit: core.Float64Ptr(100), Unit: "%"}
+	s.Metrics["usage_five_hour"] = core.Metric{Used: f64(97), Limit: f64(100), Unit: "%"}
 	g := Build(s, Options{Now: now}).Gauges[0]
 	if g.Tone != ToneCrit {
 		t.Errorf("3%% left tone = %q, want crit", g.Tone)
@@ -84,8 +86,6 @@ func TestFormatHelpers(t *testing.T) {
 	}
 }
 
-func boolPtr(b bool) *bool { return &b }
-
 func TestResetsAreShortLabelledSortedAndDeduped(t *testing.T) {
 	s := claudeSnap()
 	s.Resets = map[string]time.Time{
@@ -123,18 +123,6 @@ func TestUpdatedAgo(t *testing.T) {
 	}
 }
 
-func TestBalanceShownUnlessCostsHidden(t *testing.T) {
-	s := core.NewUsageSnapshot("deepseek", "ds")
-	s.Status = core.StatusOK
-	s.Metrics = map[string]core.Metric{"total_balance": {Remaining: core.Float64Ptr(42.5), Unit: "CNY"}}
-	if got := Build(s, Options{Now: now}).Balance; got != "42.50 CNY" {
-		t.Errorf("balance = %q", got)
-	}
-	if got := Build(s, Options{Now: now, hideCostsGlobal: boolPtr(true)}).Balance; got != "" {
-		t.Errorf("balance shown with costs hidden: %q", got)
-	}
-}
-
 func TestErrorOnlyWhenAccountNeedsAttention(t *testing.T) {
 	for status, want := range map[core.Status]string{
 		core.StatusOK: "", core.StatusNearLimit: "", core.StatusUnknown: "",
@@ -158,7 +146,7 @@ func TestLimitMessageHiddenWhenGaugeShowsIt(t *testing.T) {
 	s := core.NewUsageSnapshot("cursor", "cursor")
 	s.Timestamp, s.Status, s.Message = now, core.StatusLimited, "Monthly usage has been hit"
 	for used, want := range map[float64]string{100: "", 40: s.Message} {
-		s.Metrics["plan_api_percent_used"] = core.Metric{Used: core.Float64Ptr(used), Limit: core.Float64Ptr(100), Unit: "%"}
+		s.Metrics["plan_api_percent_used"] = core.Metric{Used: f64(used), Limit: f64(100), Unit: "%"}
 		if got := Build(s, Options{Now: now}).Error; got != want {
 			t.Errorf("%v%% used: error = %q, want %q", used, got, want)
 		}

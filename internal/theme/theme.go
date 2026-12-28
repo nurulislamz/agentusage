@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,33 +31,21 @@ type Color = string
 // for example: {"name":"My Theme","base":"#111111",...}.
 type Theme struct {
 	Name string `json:"name"`
-	Icon string `json:"icon"`
 
 	Base     Color `json:"base"`
 	Mantle   Color `json:"mantle"`
 	Surface0 Color `json:"surface0"`
 	Surface1 Color `json:"surface1"`
 	Surface2 Color `json:"surface2"`
-	Overlay  Color `json:"overlay"`
 
 	Text    Color `json:"text"`
 	Subtext Color `json:"subtext"`
 	Dim     Color `json:"dim"`
 
-	Accent    Color `json:"accent"`
-	Blue      Color `json:"blue"`
-	Sapphire  Color `json:"sapphire"`
-	Green     Color `json:"green"`
-	Yellow    Color `json:"yellow"`
-	Red       Color `json:"red"`
-	Peach     Color `json:"peach"`
-	Teal      Color `json:"teal"`
-	Flamingo  Color `json:"flamingo"`
-	Rosewater Color `json:"rosewater"`
-	Lavender  Color `json:"lavender"`
-	Sky       Color `json:"sky"`
-	Maroon    Color `json:"maroon"`
-	Mauve     Color `json:"mauve"`
+	Accent Color `json:"accent"`
+	Green  Color `json:"green"`
+	Yellow Color `json:"yellow"`
+	Red    Color `json:"red"`
 }
 
 // themeMu guards the catalog and the active index.
@@ -68,102 +57,47 @@ var (
 
 func init() {
 	themes = loadDefaultThemes()
-	activeThemeIdx = defaultThemeIndex(themes)
+	activeThemeIdx = 0
 }
 
 // defaultTheme is the single hardcoded fallback theme — a custom deep-space
 // palette with vibrant accent colors designed for high contrast and readability.
 func defaultTheme() Theme {
 	return Theme{
-		Name: "Deep Space", Icon: "✦",
+		Name: "Deep Space",
 		Base: "#0C0E16", Mantle: "#080A11",
-		Surface0: "#161928", Surface1: "#1E2235", Surface2: "#2A2F47", Overlay: "#1E2235",
+		Surface0: "#161928", Surface1: "#1E2235", Surface2: "#2A2F47",
 		Text: "#E4E6F0", Subtext: "#B0B4C8", Dim: "#727899",
-		Accent: "#7EB8F7", Blue: "#5DA4E8", Sapphire: "#4EC5C1",
-		Green: "#59D4A0", Yellow: "#F0C75E", Red: "#F06A7A",
-		Peach: "#F09860", Teal: "#4EC5C1", Flamingo: "#E878B0",
-		Rosewater: "#F0D0C0", Lavender: "#A899F0", Sky: "#70C8E8", Maroon: "#C44B5C",
+		Accent: "#7EB8F7", Green: "#59D4A0", Yellow: "#F0C75E", Red: "#F06A7A",
 	}
 }
 
 // loadDefaultThemes returns the default theme plus all bundled JSON themes.
 func loadDefaultThemes() []Theme {
-	all := []Theme{defaultTheme()}
-
-	entries, err := bundledThemesFS.ReadDir("bundled_themes")
-	if err != nil {
-		return all
-	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		return strings.ToLower(entries[i].Name()) < strings.ToLower(entries[j].Name())
-	})
-
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
-			continue
-		}
-		data, readErr := bundledThemesFS.ReadFile("bundled_themes/" + entry.Name())
-		if readErr != nil {
-			continue
-		}
-		var t Theme
-		if unmarshalErr := json.Unmarshal(data, &t); unmarshalErr != nil {
-			continue
-		}
-		t = normalizeTheme(t)
-		if validateErr := t.validate(); validateErr != nil {
-			continue
-		}
-		all = append(all, t)
-	}
-	return all
+	loaded, _ := loadThemesFromFS(bundledThemesFS, "bundled_themes", "bundled_themes")
+	return append([]Theme{defaultTheme()}, loaded...)
 }
 
-func defaultThemeIndex(all []Theme) int {
-	for i, t := range all {
-		if strings.EqualFold(strings.TrimSpace(t.Name), "Deep Space") {
-			return i
-		}
+func (t *Theme) colorFields() []struct {
+	name string
+	val  *Color
+} {
+	return []struct {
+		name string
+		val  *Color
+	}{
+		{"base", &t.Base}, {"mantle", &t.Mantle},
+		{"surface0", &t.Surface0}, {"surface1", &t.Surface1}, {"surface2", &t.Surface2},
+		{"text", &t.Text}, {"subtext", &t.Subtext}, {"dim", &t.Dim},
+		{"accent", &t.Accent}, {"green", &t.Green}, {"yellow", &t.Yellow}, {"red", &t.Red},
 	}
-	return 0
-}
-
-func trimColor(c Color) Color {
-	return strings.TrimSpace(c)
 }
 
 func normalizeTheme(in Theme) Theme {
 	in.Name = strings.TrimSpace(in.Name)
-	in.Icon = strings.TrimSpace(in.Icon)
-	if in.Icon == "" {
-		in.Icon = "🎨"
+	for _, f := range in.colorFields() {
+		*f.val = strings.TrimSpace(*f.val)
 	}
-
-	in.Base = trimColor(in.Base)
-	in.Mantle = trimColor(in.Mantle)
-	in.Surface0 = trimColor(in.Surface0)
-	in.Surface1 = trimColor(in.Surface1)
-	in.Surface2 = trimColor(in.Surface2)
-	in.Overlay = trimColor(in.Overlay)
-	in.Text = trimColor(in.Text)
-	in.Subtext = trimColor(in.Subtext)
-	in.Dim = trimColor(in.Dim)
-	in.Accent = trimColor(in.Accent)
-	in.Blue = trimColor(in.Blue)
-	in.Sapphire = trimColor(in.Sapphire)
-	in.Green = trimColor(in.Green)
-	in.Yellow = trimColor(in.Yellow)
-	in.Red = trimColor(in.Red)
-	in.Peach = trimColor(in.Peach)
-	in.Teal = trimColor(in.Teal)
-	in.Flamingo = trimColor(in.Flamingo)
-	in.Rosewater = trimColor(in.Rosewater)
-	in.Lavender = trimColor(in.Lavender)
-	in.Sky = trimColor(in.Sky)
-	in.Maroon = trimColor(in.Maroon)
-	in.Mauve = trimColor(in.Mauve)
-
 	return in
 }
 
@@ -171,22 +105,9 @@ func (t Theme) validate() error {
 	if strings.TrimSpace(t.Name) == "" {
 		return fmt.Errorf("missing required field: name")
 	}
-	fields := []struct {
-		name  string
-		value Color
-	}{
-		{"base", t.Base}, {"mantle", t.Mantle},
-		{"surface0", t.Surface0}, {"surface1", t.Surface1}, {"surface2", t.Surface2}, {"overlay", t.Overlay},
-		{"text", t.Text}, {"subtext", t.Subtext}, {"dim", t.Dim},
-		{"accent", t.Accent}, {"blue", t.Blue}, {"sapphire", t.Sapphire},
-		{"green", t.Green}, {"yellow", t.Yellow}, {"red", t.Red},
-		{"peach", t.Peach}, {"teal", t.Teal}, {"flamingo", t.Flamingo},
-		{"rosewater", t.Rosewater}, {"lavender", t.Lavender}, {"sky", t.Sky}, {"maroon", t.Maroon},
-		{"mauve", t.Mauve},
-	}
-	missing := make([]string, 0, len(fields))
-	for _, f := range fields {
-		if strings.TrimSpace(string(f.value)) == "" {
+	var missing []string
+	for _, f := range t.colorFields() {
+		if strings.TrimSpace(*f.val) == "" {
 			missing = append(missing, f.name)
 		}
 	}
@@ -223,13 +144,13 @@ func themeSearchDirs(configDir string) []string {
 	return out
 }
 
-func loadThemesFromDir(dir string) ([]Theme, error) {
-	entries, err := os.ReadDir(dir)
+func loadThemesFromFS(fsys fs.FS, dir, labelDir string) ([]Theme, error) {
+	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("read theme dir %s: %w", dir, err)
+		return nil, fmt.Errorf("read theme dir %s: %w", labelDir, err)
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
@@ -243,22 +164,27 @@ func loadThemesFromDir(dir string) ([]Theme, error) {
 			continue
 		}
 
-		path := filepath.Join(dir, entry.Name())
-		data, readErr := os.ReadFile(path)
+		fsPath := entry.Name()
+		if dir != "." {
+			fsPath = dir + "/" + entry.Name()
+		}
+		labelPath := filepath.Join(labelDir, entry.Name())
+
+		data, readErr := fs.ReadFile(fsys, fsPath)
 		if readErr != nil {
-			errs = append(errs, fmt.Errorf("read %s: %w", path, readErr))
+			errs = append(errs, fmt.Errorf("read %s: %w", labelPath, readErr))
 			continue
 		}
 
 		var t Theme
 		if unmarshalErr := json.Unmarshal(data, &t); unmarshalErr != nil {
-			errs = append(errs, fmt.Errorf("parse %s: %w", path, unmarshalErr))
+			errs = append(errs, fmt.Errorf("parse %s: %w", labelPath, unmarshalErr))
 			continue
 		}
 
 		t = normalizeTheme(t)
 		if validateErr := t.validate(); validateErr != nil {
-			errs = append(errs, fmt.Errorf("validate %s: %w", path, validateErr))
+			errs = append(errs, fmt.Errorf("validate %s: %w", labelPath, validateErr))
 			continue
 		}
 		loaded = append(loaded, t)
@@ -288,9 +214,6 @@ func mergeThemes(base, extra []Theme) []Theme {
 	return merged
 }
 
-// setActiveThemeByNameLocked sets the active theme by name. The caller MUST
-// hold themeMu for writing (the "Locked" suffix indicates the lock is already
-// held). This function writes to activeThemeIdx.
 func setActiveThemeByNameLocked(name string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" || len(themes) == 0 {
@@ -313,14 +236,7 @@ func setActiveThemeByNameLocked(name string) bool {
 }
 
 // LoadThemes reloads the theme catalog from the default theme, bundled themes,
-// plus external theme files.
-//
-// External files are loaded from:
-//  1. <configDir>/themes
-//  2. each path in AGENTUSAGE_THEME_DIR (path-list separated)
-//
-// Invalid theme files are skipped. The function returns an aggregated error when
-// one or more files fail to load, while still keeping valid themes available.
+// plus external theme files from <configDir>/themes and AGENTUSAGE_THEME_DIR.
 func LoadThemes(configDir string) error {
 	themeMu.Lock()
 	defer themeMu.Unlock()
@@ -333,7 +249,7 @@ func LoadThemes(configDir string) error {
 	nextThemes := loadDefaultThemes()
 	var errs []error
 	for _, dir := range themeSearchDirs(configDir) {
-		loaded, err := loadThemesFromDir(dir)
+		loaded, err := loadThemesFromFS(os.DirFS(dir), ".", dir)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -342,7 +258,7 @@ func LoadThemes(configDir string) error {
 
 	themes = nextThemes
 	if !setActiveThemeByNameLocked(currentName) {
-		activeThemeIdx = defaultThemeIndex(themes)
+		activeThemeIdx = 0
 	}
 
 	return errors.Join(errs...)
@@ -363,7 +279,7 @@ func ActiveTheme() Theme {
 	themeMu.RLock()
 	defer themeMu.RUnlock()
 	if len(themes) == 0 {
-		return Theme{Name: "Theme", Icon: "🎨"}
+		return Theme{Name: "Theme"}
 	}
 	if activeThemeIdx < 0 || activeThemeIdx >= len(themes) {
 		return themes[0]
@@ -371,38 +287,19 @@ func ActiveTheme() Theme {
 	return themes[activeThemeIdx]
 }
 
-func CycleTheme() string {
+func cycleTheme(delta int) string {
 	themeMu.Lock()
 	defer themeMu.Unlock()
 
 	if len(themes) == 0 {
 		return ""
 	}
-	activeThemeIdx = (activeThemeIdx + 1) % len(themes)
+	activeThemeIdx = (activeThemeIdx + delta + len(themes)) % len(themes)
 	return themes[activeThemeIdx].Name
 }
 
-func CycleThemeBackward() string {
-	themeMu.Lock()
-	defer themeMu.Unlock()
-
-	if len(themes) == 0 {
-		return ""
-	}
-	activeThemeIdx = (activeThemeIdx - 1 + len(themes)) % len(themes)
-	return themes[activeThemeIdx].Name
-}
-
-func ThemeName() string {
-	t := ActiveTheme()
-	if t.Name == "" {
-		return "🎨 Theme"
-	}
-	if strings.TrimSpace(t.Icon) == "" {
-		return t.Name
-	}
-	return t.Icon + " " + t.Name
-}
+func CycleTheme() string         { return cycleTheme(1) }
+func CycleThemeBackward() string { return cycleTheme(-1) }
 
 func SetThemeByName(name string) bool {
 	themeMu.Lock()

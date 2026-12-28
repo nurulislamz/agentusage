@@ -100,25 +100,6 @@ func TestCollectorDemoDecorates(t *testing.T) {
 	if len(env.Snapshots) == 0 {
 		t.Fatal("expected demo snapshots")
 	}
-	if len(env.Catalog) == 0 {
-		t.Fatal("expected catalog")
-	}
-}
-
-func TestProviderCatalogIncludesKnownIDs(t *testing.T) {
-	cat := newCollector(Options{Demo: true}).catalog
-	seen := map[string]bool{}
-	for _, entry := range cat {
-		if entry.ID == "" || entry.Name == "" {
-			t.Fatalf("empty catalog entry: %#v", entry)
-		}
-		seen[entry.ID] = true
-	}
-	for _, id := range []string{"codex", "claude_code", "cursor"} {
-		if !seen[id] {
-			t.Errorf("catalog missing %s", id)
-		}
-	}
 }
 
 func TestCollectorDefaultFetchTimeoutLeavesRoomToWrite(t *testing.T) {

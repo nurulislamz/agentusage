@@ -206,7 +206,7 @@ func applyUsageResponse(usage *usageResponse, snap *core.UsageSnapshot, now time
 				snap.Resets[b.key] = t
 			}
 		}
-		snap.Metrics[b.key] = shared.Gauge(used, 100, "%", b.window)
+		snap.Metrics[b.key] = shared.Percent(100-used, b.window)
 	}
 }
 

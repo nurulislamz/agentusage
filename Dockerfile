@@ -32,8 +32,8 @@ FROM alpine:3.21
 
 # ca-certificates: HTTPS calls to provider APIs.
 # tzdata: timezone handling in logs and timestamps.
-# wget, curl: minimal HTTP clients for HEALTHCHECK / scripts.
-RUN apk add --no-cache ca-certificates tzdata wget curl
+# wget: minimal HTTP client for HEALTHCHECK.
+RUN apk add --no-cache ca-certificates tzdata wget
 
 COPY --from=builder /agentusage /usr/local/bin/agentusage
 

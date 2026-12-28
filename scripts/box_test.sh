@@ -50,7 +50,7 @@ BINDST="$WORKDIR/bin"
 trap 'rm -rf "$WORKDIR" /tmp/box_test_out.$$ /tmp/box_test_err.$$' EXIT
 
 mkdir -p "$SCRIPTS" "$BINDST"
-for kind in agent-box agy-box opencode-box codex-box; do
+for kind in agent-box agy-box codex-box; do
   cat >"$SCRIPTS/$kind" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >"$WORKDIR/${kind}.invoked"
@@ -82,9 +82,6 @@ assert_ok "installed agy-box" test -x "$BINDST/agy-box"
 
 assert_ok "add cursor alias" run_box add cursor-box nurulz
 assert_eq "$(cat "$WORKDIR/agent-box.invoked")" "add nurulz" "cursor-box maps to agent-box"
-
-assert_ok "add opencode" run_box add opencode-box work
-assert_eq "$(cat "$WORKDIR/opencode-box.invoked")" "add work" "opencode-box invoked"
 
 assert_ok "add codex alias" run_box add codex dev
 assert_eq "$(cat "$WORKDIR/codex-box.invoked")" "add dev" "codex maps to codex-box"

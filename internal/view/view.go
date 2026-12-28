@@ -43,8 +43,6 @@ type Account struct {
 	Badge        string      `json:"badge"`
 	Tone         Tone        `json:"tone"`
 	Plan         string      `json:"plan,omitempty"`
-	// Balance is the prepaid credit left ("$34.20"), for pay-as-you-go providers.
-	Balance string `json:"balance,omitempty"`
 	// Error says in one line what needs attention; empty when all is well.
 	Error     string    `json:"error,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -104,8 +102,8 @@ type Gauge struct {
 // RemainingPercent is the share of the window still available.
 func (g Gauge) RemainingPercent() float64 { return 100 - g.UsedPercent }
 
-// Tightest returns the gauge with the least remaining headroom.
-func (a Account) Tightest() (Gauge, bool) {
+// tightest returns the gauge with the least remaining headroom.
+func (a Account) tightest() (Gauge, bool) {
 	if len(a.Gauges) == 0 {
 		return Gauge{}, false
 	}
@@ -141,12 +139,27 @@ func Build(snap core.UsageSnapshot, opt Options) Account {
 		UpdatedAt:    snap.Timestamp,
 	}
 	a.Gauges = b.gauges()
-	a.Balance = b.balance()
 	a.Resets = b.allResets(a.Gauges)
 	a.StaleFor = staleFor(snap, b.now)
 	a.Error = errorLine(a, snap.Message)
 	a.Badge, a.Tone = badge(a)
 	return a
+}
+
+// Filter returns accounts matching query across account ID, provider, and badge.
+func Filter(accounts []Account, query string) []Account {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return accounts
+	}
+	var out []Account
+	for _, a := range accounts {
+		hay := strings.ToLower(a.AccountID + " " + a.ProviderID + " " + a.ProviderName + " " + a.Badge)
+		if strings.Contains(hay, q) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 type builder struct {
@@ -206,26 +219,6 @@ func resetFor(snap core.UsageSnapshot, key string) time.Time {
 	return snap.Resets[key+"_reset"]
 }
 
-// balanceKeys are the metrics providers report prepaid credit under.
-var balanceKeys = []string{"credit_balance", "total_balance", "console_balance", "balance"}
-
-func (b *builder) balance() string {
-	if b.opt.hideCosts(b.snap.AccountID) {
-		return ""
-	}
-	for _, key := range balanceKeys {
-		met, ok := b.snap.Metrics[key]
-		if !ok || met.Remaining == nil {
-			continue
-		}
-		if unit := strings.ToUpper(met.Unit); unit != "" && unit != "USD" {
-			return fmt.Sprintf("%.2f %s", *met.Remaining, unit)
-		}
-		return formatUSD(*met.Remaining)
-	}
-	return ""
-}
-
 // extraResets lists reset times not already shown on a gauge, such as
 // billing cycles.
 func (b *builder) extraResets() []Reset {
@@ -268,10 +261,10 @@ func (b *builder) allResets(gauges []Gauge) []Reset {
 	out = append(out, b.extraResets()...)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
 	// Providers often report one reset under several keys; show it once.
-	seen := map[string]bool{}
+	seen := map[int64]bool{}
 	uniq := out[:0]
 	for _, r := range out {
-		k := strconv.FormatInt(r.At.Unix()/60, 10)
+		k := r.At.Unix() / 60
 		if !seen[k] {
 			seen[k] = true
 			uniq = append(uniq, r)
@@ -324,14 +317,14 @@ func badge(a Account) (string, Tone) {
 	}
 	switch a.Status {
 	case core.StatusOK:
-		if g, ok := a.Tightest(); ok && g.Tone != ToneOK {
+		if g, ok := a.tightest(); ok && g.Tone != ToneOK {
 			return "LOW", ToneWarn
 		}
 		return "OK", ToneOK
 	case core.StatusNearLimit:
 		return "LOW", ToneWarn
 	case core.StatusLimited:
-		if g, ok := a.Tightest(); ok && g.RemainingPercent() <= 0.5 {
+		if g, ok := a.tightest(); ok && g.RemainingPercent() <= 0.5 {
 			return strings.ToUpper(g.Label) + " LIMIT", ToneCrit
 		}
 		return "LIMIT", ToneCrit
@@ -339,8 +332,6 @@ func badge(a Account) (string, Tone) {
 		return "SIGN IN", ToneWarn
 	case core.StatusError:
 		return "ERROR", ToneCrit
-	case core.StatusUnsupported:
-		return "N/A", ToneDim
 	default:
 		return "…", ToneDim
 	}
@@ -361,8 +352,7 @@ func errorLine(a Account, message string) string {
 		msg = note
 	case a.Status == core.StatusLimited && anyExhausted(a.Gauges):
 		return "" // the empty bar already says it
-	case a.Status == core.StatusAuth, a.Status == core.StatusError,
-		a.Status == core.StatusLimited, a.Status == core.StatusUnsupported:
+	case a.Status == core.StatusAuth, a.Status == core.StatusError, a.Status == core.StatusLimited:
 	default:
 		return ""
 	}
@@ -373,54 +363,15 @@ func errorLine(a Account, message string) string {
 }
 
 func anyExhausted(gauges []Gauge) bool {
-	for _, g := range gauges {
-		if g.UsedPercent >= 100 {
-			return true
-		}
-	}
-	return false
-}
-
-func formatUSD(v float64) string {
-	switch {
-	case math.Abs(v) >= 1000:
-		return "$" + formatNumber(v)
-	case math.Abs(v) >= 0.01 || v == 0:
-		return fmt.Sprintf("$%.2f", v)
-	default:
-		return fmt.Sprintf("$%.4f", v)
-	}
-}
-
-// formatNumber renders a count compactly: 950, 12.3k, 4.5M.
-func formatNumber(v float64) string {
-	a := math.Abs(v)
-	switch {
-	case a >= 1e9:
-		return trimZero(fmt.Sprintf("%.1f", v/1e9)) + "B"
-	case a >= 1e6:
-		return trimZero(fmt.Sprintf("%.1f", v/1e6)) + "M"
-	case a >= 1e3:
-		return trimZero(fmt.Sprintf("%.1f", v/1e3)) + "k"
-	case a == math.Trunc(a):
-		return strconv.FormatFloat(v, 'f', 0, 64)
-	default:
-		return trimZero(fmt.Sprintf("%.2f", v))
-	}
+	return slices.ContainsFunc(gauges, func(g Gauge) bool { return g.UsedPercent >= 100 })
 }
 
 func formatPercent(p float64) string {
 	if p >= 10 || p == math.Trunc(p) {
 		return strconv.FormatFloat(math.Round(p), 'f', 0, 64)
 	}
-	return trimZero(fmt.Sprintf("%.1f", p))
-}
-
-func trimZero(s string) string {
-	if strings.Contains(s, ".") {
-		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
-	}
-	return s
+	s := fmt.Sprintf("%.1f", p)
+	return strings.TrimRight(strings.TrimRight(s, "0"), ".")
 }
 
 // formatDuration renders a countdown with its two largest units: 9d 4h, 1h 4m.
@@ -449,26 +400,15 @@ type Options struct {
 	WarnThreshold float64
 	CritThreshold float64
 	Now           time.Time
-
-	hideCostsGlobal    *bool
-	hideCostsByAccount map[string]*bool
 }
 
 // OptionsFromConfig derives display options from the user's config.
 func OptionsFromConfig(cfg config.Config) Options {
-	o := Options{
-		UsedMode:           cfg.Dashboard.UsageMode == config.UsageModeUsed,
-		WarnThreshold:      cfg.UI.WarnThreshold,
-		CritThreshold:      cfg.UI.CritThreshold,
-		hideCostsGlobal:    cfg.Dashboard.HideCosts,
-		hideCostsByAccount: map[string]*bool{},
+	return Options{
+		UsedMode:      cfg.Dashboard.UsageMode == config.UsageModeUsed,
+		WarnThreshold: cfg.UI.WarnThreshold,
+		CritThreshold: cfg.UI.CritThreshold,
 	}
-	for _, p := range cfg.Dashboard.Providers {
-		if p.AccountID != "" {
-			o.hideCostsByAccount[p.AccountID] = p.HideCosts
-		}
-	}
-	return o
 }
 
 func (o Options) now() time.Time {
@@ -487,12 +427,6 @@ func (o Options) thresholds() (warn, crit float64) {
 		crit = 0.05
 	}
 	return warn, crit
-}
-
-// hideCosts reports whether dollar figures are suppressed for an account.
-func (o Options) hideCosts(accountID string) bool {
-	hide := cmp.Or(o.hideCostsByAccount[accountID], o.hideCostsGlobal)
-	return hide != nil && *hide
 }
 
 // remainingTone colours a quota by how much of it is left.

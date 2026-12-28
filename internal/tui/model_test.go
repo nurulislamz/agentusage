@@ -9,13 +9,16 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/theme"
 )
+
+func float64Ptr(v float64) *float64 { return &v }
 
 func snap(provider, id string, usedPct float64) core.UsageSnapshot {
 	s := core.NewUsageSnapshot(provider, id)
 	s.Status = core.StatusOK
 	s.Metrics = map[string]core.Metric{
-		"usage_five_hour": {Used: core.Float64Ptr(usedPct), Limit: core.Float64Ptr(100), Unit: "%", Window: "rolling-5h"},
+		"usage_five_hour": {Used: float64Ptr(usedPct), Limit: float64Ptr(100), Unit: "%", Window: "rolling-5h"},
 	}
 	return s
 }
@@ -97,10 +100,22 @@ func TestUsageModeToggle(t *testing.T) {
 func TestRefreshKeysCallBack(t *testing.T) {
 	m := newTestModel(t)
 	var got []RefreshRequest
-	m.SetOnRefresh(func(r RefreshRequest) uint64 { got = append(got, r); return 1 })
+	m.SetOnRefresh(func(r RefreshRequest) { got = append(got, r) })
 	press(m, "r", "R")
 	if len(got) != 2 || got[0].AccountID != "claude-a" || got[1].AccountID != "" {
 		t.Fatalf("refresh requests = %+v", got)
+	}
+}
+
+func TestThemeCycleSavesCleanName(t *testing.T) {
+	m := newTestModel(t)
+	press(m, "t")
+	loaded, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if !theme.SetThemeByName(loaded.Theme) {
+		t.Fatalf("saved theme %q cannot be loaded back by SetThemeByName", loaded.Theme)
 	}
 }
 

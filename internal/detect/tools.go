@@ -14,7 +14,7 @@ import (
 
 func addTool(result *Result, name, binary string) {
 	log.Printf("[detect] Found %s at %q", name, binary)
-	result.Tools = append(result.Tools, DetectedTool{Name: name, BinaryPath: binary, Type: "cli"})
+	result.Tools = append(result.Tools, DetectedTool{Name: name, BinaryPath: binary})
 }
 
 // addBoxes registers an account for every container profile, which are the
@@ -40,7 +40,7 @@ func detectClaudeCode(result *Result) {
 		return
 	}
 	addTool(result, "Claude Code CLI", bin)
-	if path := filepath.Join(homeDir(), ".claude.json"); fileExists(path) {
+	if path := filepath.Join(homeDir(), ".claude.json"); core.FileExists(path) {
 		acct := core.AccountConfig{ID: "claude-code", Provider: "claude_code", Auth: "local"}
 		acct.SetPath("account_config", path)
 		addAccount(result, acct)
@@ -51,7 +51,7 @@ func detectCodex(result *Result) {
 	bin := FindBinary("codex")
 	addBoxes(result, ".codex-containers", "codex", func(name, dir string) core.AccountConfig {
 		configDir := filepath.Join(dir, ".codex")
-		if !dirExists(configDir) && (dirExists(filepath.Join(dir, "sessions")) || fileExists(filepath.Join(dir, "auth.json"))) {
+		if !dirExists(configDir) && (dirExists(filepath.Join(dir, "sessions")) || core.FileExists(filepath.Join(dir, "auth.json"))) {
 			configDir = dir
 		}
 		acct := codexAccount(bin, configDir)
@@ -63,7 +63,7 @@ func detectCodex(result *Result) {
 		addTool(result, "Codex", bin)
 	}
 	configDir := cmp.Or(strings.TrimSpace(os.Getenv("CODEX_CONFIG_DIR")), filepath.Join(homeDir(), ".codex"))
-	if dirExists(filepath.Join(configDir, "sessions")) || fileExists(filepath.Join(configDir, "auth.json")) {
+	if dirExists(filepath.Join(configDir, "sessions")) || core.FileExists(filepath.Join(configDir, "auth.json")) {
 		acct := codexAccount(bin, configDir)
 		acct.ID, acct.Provider = "codex-cli", "codex"
 		addAccount(result, acct)
@@ -74,7 +74,7 @@ func codexAccount(bin, configDir string) core.AccountConfig {
 	acct := core.AccountConfig{Auth: "local", Binary: bin}
 	acct.SetHint("config_dir", configDir)
 	authFile := filepath.Join(configDir, "auth.json")
-	if !fileExists(authFile) {
+	if !core.FileExists(authFile) {
 		return acct
 	}
 	acct.SetHint("auth_file", authFile)

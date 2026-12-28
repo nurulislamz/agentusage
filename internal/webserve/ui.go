@@ -115,7 +115,6 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) error {
 	}
 	return render(w, "shell", map[string]string{
 		"Filter":     filter,
-		"ThemeSlug":  themeSlug(active.Name),
 		"ThemeColor": core.FirstNonEmpty(active.Base, "#0C0E16"),
 	})
 }
@@ -278,7 +277,7 @@ func (s *Server) applyTheme(target string, backward bool) (Envelope, error) {
 // applyUsageMode sets the usage mode (or toggles it when requested is empty),
 // saves it, and returns the re-rendered envelope.
 func (s *Server) applyUsageMode(requested string) (Envelope, error) {
-	mode := normalizeUsageMode(requested)
+	mode := config.NormalizeUsageMode(requested)
 	if strings.TrimSpace(requested) == "" && s.collector.cfg.Load().Dashboard.UsageMode != config.UsageModeUsed {
 		mode = config.UsageModeUsed
 	}
@@ -322,13 +321,13 @@ type rosterItem struct {
 }
 
 func buildPage(env Envelope, in pageInput) pageModel {
-	accounts := view.OrderByProvider(filterAccounts(env.Views, in.Filter), in.ProviderOrder)
+	accounts := view.OrderByProvider(view.Filter(env.Views, in.Filter), in.ProviderOrder)
 	m := pageModel{
 		Env:            env,
 		Filter:         in.Filter,
 		Filtered:       in.Filter != "",
 		HasData:        len(accounts) > 0,
-		UsageModeLabel: normalizeUsageMode(env.UsageMode),
+		UsageModeLabel: config.NormalizeUsageMode(env.UsageMode),
 		RefreshSeconds: cmp.Or(env.RefreshIntervalSeconds, 30),
 		StatusText:     in.Toast,
 		EmptyTitle:     "No usage data yet",
@@ -362,18 +361,6 @@ func buildPage(env Envelope, in pageInput) pageModel {
 	return m
 }
 
-func filterAccounts(all []view.Account, filter string) []view.Account {
-	q := strings.ToLower(filter)
-	var out []view.Account
-	for _, a := range all {
-		hay := strings.ToLower(a.AccountID + " " + a.ProviderID + " " + a.ProviderName + " " + a.Badge)
-		if strings.Contains(hay, q) {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
 func selectIndex(accounts []view.Account, account, dir string) int {
 	n := len(accounts)
 	if n == 0 {
@@ -392,23 +379,7 @@ func selectIndex(accounts []view.Account, account, dir string) int {
 }
 
 // band is the short time-band pill for a gauge: "5h", "7d", "30d", or "Quota".
-func band(g view.Gauge) string {
-	if g.Window != "" {
-		return g.Window
-	}
-	l := strings.ToLower(g.Label)
-	switch {
-	case strings.Contains(l, "5h"), strings.Contains(l, "5-hour"), strings.Contains(l, "five hour"):
-		return "5h"
-	case strings.Contains(l, "week"), strings.Contains(l, "7d"):
-		return "7d"
-	case strings.Contains(l, "month"), strings.Contains(l, "30d"):
-		return "30d"
-	case strings.Contains(l, "daily"), strings.Contains(l, "24h"):
-		return "24h"
-	}
-	return "Quota"
-}
+func band(g view.Gauge) string { return cmp.Or(g.Window, "Quota") }
 
 var bandWordsRe = regexp.MustCompile(`(?i)\(\s*(5h|weekly|7d|30d|monthly)?\s*(limit)?\s*\)|\b(5h|5-hour|five hour|weekly|7d|30d|monthly|daily|limit|remaining)\b`)
 

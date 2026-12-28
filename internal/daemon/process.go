@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/version"
 )
 
@@ -27,7 +28,7 @@ func classifyError(err error) DaemonState {
 
 // Replaced by tests, which must never start a real daemon.
 var (
-	runCommand      = RunCommand
+	runCommand      = execCommand
 	spawnDaemonFunc = spawnDaemonProcess
 )
 
@@ -39,7 +40,7 @@ func EnsureRunning(ctx context.Context, socketPath string, verbose bool) (*Clien
 		return nil, errors.New("daemon socket path is empty")
 	}
 	client := NewClient(socketPath)
-	health, err := WaitForHealth(ctx, client, 1200*time.Millisecond)
+	health, err := waitForHealth(ctx, client, 1200*time.Millisecond)
 	if err != nil {
 		manager, managerErr := NewServiceManager(socketPath)
 		managed := managerErr == nil && manager.IsInstalled()
@@ -50,17 +51,17 @@ func EnsureRunning(ctx context.Context, socketPath string, verbose bool) (*Clien
 			return nil, fmt.Errorf("start telemetry daemon: %w", startErr)
 		}
 		// A service manager may report an error and still bring the daemon up.
-		if health, err = WaitForHealth(ctx, client, 25*time.Second); err != nil {
+		if health, err = waitForHealth(ctx, client, 25*time.Second); err != nil {
 			if startErr != nil {
 				err = fmt.Errorf("start telemetry daemon service: %w", startErr)
 			}
 			if managed {
-				err = fmt.Errorf("%w\n%s", err, StartupDiagnostics(manager))
+				err = fmt.Errorf("%w\n%s", err, startupDiagnostics(manager))
 			}
 			return nil, err
 		}
 	}
-	if !HealthCurrent(health) {
+	if !healthCurrent(health) {
 		return nil, fmt.Errorf("%w (running=%s expected=%s); run `agentusage daemon install` to upgrade",
 			errOutdated, HealthVersion(health), strings.TrimSpace(version.Version))
 	}
@@ -74,9 +75,9 @@ func HealthVersion(health HealthResponse) string {
 	return "unknown"
 }
 
-// HealthCurrent reports whether the running daemon fits this binary. Release
+// healthCurrent reports whether the running daemon fits this binary. Release
 // builds need the same version; dev builds only a compatible one.
-func HealthCurrent(health HealthResponse) bool {
+func healthCurrent(health HealthResponse) bool {
 	return healthAPICompatible(health) && healthRegistryCompatible(health) &&
 		(!version.IsRelease(version.Version) || health.DaemonVersion == strings.TrimSpace(version.Version))
 }
@@ -86,12 +87,12 @@ func healthAPICompatible(health HealthResponse) bool {
 }
 
 func healthRegistryCompatible(health HealthResponse) bool {
-	return health.ProviderRegistry == ProviderRegistryHash() ||
+	return health.ProviderRegistry == providerRegistryHash() ||
 		health.ProviderRegistry == "" && !version.IsRelease(version.Version)
 }
 
-// WaitForHealth retries the health check until it answers or timeout passes.
-func WaitForHealth(ctx context.Context, client *Client, timeout time.Duration) (HealthResponse, error) {
+// waitForHealth retries the health check until it answers or timeout passes.
+func waitForHealth(ctx context.Context, client *Client, timeout time.Duration) (HealthResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
@@ -109,15 +110,15 @@ func WaitForHealth(ctx context.Context, client *Client, timeout time.Duration) (
 	}
 }
 
-// StartupDiagnostics describes the service and its recent logs for bug reports.
-func StartupDiagnostics(m ServiceManager) string {
+// startupDiagnostics describes the service and its recent logs for bug reports.
+func startupDiagnostics(m ServiceManager) string {
 	_, exeErr := os.Stat(m.exePath)
 	lines := []string{
 		fmt.Sprintf("service_installed=%t", m.IsInstalled()),
 		"socket_path=" + m.socketPath,
 		"unit_path=" + m.unitPath,
 		"service_executable=" + m.exePath,
-		fmt.Sprintf("service_executable_exists=%t transient=%t", exeErr == nil, isTransientExecutablePath(m.exePath)),
+		fmt.Sprintf("service_executable_exists=%t transient=%t", exeErr == nil, core.IsTransientExecutable(m.exePath)),
 		"status_cmd=" + statusHint,
 	}
 	tail := func(label, text string) {
@@ -125,7 +126,7 @@ func StartupDiagnostics(m ServiceManager) string {
 			lines = append(lines, label+":\n"+text)
 		}
 	}
-	tail("socket_owner", SocketOwnerSummary(m.socketPath))
+	tail("socket_owner", socketOwnerSummary(m.socketPath))
 	for _, path := range []string{m.logPath("stderr"), m.logPath("stdout")} {
 		data, _ := os.ReadFile(path)
 		tail(path, string(data))
@@ -154,7 +155,7 @@ func spawnDaemonProcess(socketPath string, verbose bool) error {
 	if verbose {
 		args = append(args, "--verbose")
 	}
-	cmd := exec.Command(ResolveStableExecutable(manager.exePath), args...)
+	cmd := exec.Command(resolveStableExecutable(manager.exePath), args...)
 	_ = os.MkdirAll(filepath.Dir(manager.logPath("stdout")), 0o755)
 	open := func(name string) *os.File {
 		f, _ := os.OpenFile(manager.logPath(name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)

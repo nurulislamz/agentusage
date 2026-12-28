@@ -55,14 +55,14 @@ func HealthzURL(listenAddr, basePath string) string {
 	return "http://" + addr + prefix + "/healthz"
 }
 
-func WritePID(path string, pid int) error {
+func writePID(path string, pid int) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("serve: pid dir: %w", err)
 	}
 	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"), 0o600)
 }
 
-func ReadPID(path string) (int, error) {
+func readPID(path string) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
@@ -75,15 +75,15 @@ func ReadPID(path string) (int, error) {
 }
 
 func RunningPID(pidPath string) (int, bool) {
-	pid, err := ReadPID(pidPath)
-	if err != nil || !ProcessAlive(pid) {
+	pid, err := readPID(pidPath)
+	if err != nil || !processAlive(pid) {
 		return 0, false
 	}
 	return pid, true
 }
 
-// ProcessAlive reports whether pid is a running process (zombies don't count).
-func ProcessAlive(pid int) bool {
+// processAlive reports whether pid is a running process (zombies don't count).
+func processAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
@@ -96,7 +96,7 @@ func ProcessAlive(pid int) bool {
 	return proc.Signal(syscall.Signal(0)) == nil && !strings.Contains(string(stat), ") Z ")
 }
 
-func WaitHealthy(url string, timeout time.Duration) error {
+func waitHealthy(url string, timeout time.Duration) error {
 	client := &http.Client{Timeout: 500 * time.Millisecond}
 	var last error
 	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
@@ -134,13 +134,13 @@ func StartDetached(cfg DetachConfig) (int, error) {
 		return 0, fmt.Errorf("serve: detach start: %w", err)
 	}
 	pid := cmd.Process.Pid
-	if err := WritePID(cfg.PIDPath, pid); err != nil {
+	if err := writePID(cfg.PIDPath, pid); err != nil {
 		_ = cmd.Process.Kill()
 		return 0, err
 	}
 	_ = cmd.Process.Release()
 	if cfg.HealthURL != "" {
-		if err := WaitHealthy(cfg.HealthURL, 10*time.Second); err != nil {
+		if err := waitHealthy(cfg.HealthURL, 10*time.Second); err != nil {
 			_ = StopDetached(cfg.PIDPath)
 			return 0, fmt.Errorf("%w\n  logs: %s", err, cfg.LogPath)
 		}
@@ -151,14 +151,14 @@ func StartDetached(cfg DetachConfig) (int, error) {
 // StopDetached asks the recorded process to exit, kills it if it doesn't, and
 // removes the pid file. It is not an error when nothing is running.
 func StopDetached(pidPath string) error {
-	pid, err := ReadPID(pidPath)
+	pid, err := readPID(pidPath)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if ProcessAlive(pid) {
+	if processAlive(pid) {
 		proc, err := os.FindProcess(pid)
 		if err != nil {
 			return err
@@ -180,7 +180,7 @@ func StopDetached(pidPath string) error {
 
 func waitGone(pid int, timeout time.Duration) bool {
 	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if !ProcessAlive(pid) {
+		if !processAlive(pid) {
 			return true
 		}
 	}

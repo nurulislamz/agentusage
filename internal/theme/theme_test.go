@@ -34,7 +34,7 @@ func restoreThemeState(saved []Theme, savedIdx int) {
 		return
 	}
 	if savedIdx < 0 || savedIdx >= len(themes) {
-		savedIdx = defaultThemeIndex(themes)
+		savedIdx = 0
 	}
 	activeThemeIdx = savedIdx
 }
@@ -50,33 +50,21 @@ func writeThemeFile(t *testing.T, dir, filename, content string) {
 	}
 }
 
-func externalThemeJSON(name, icon, accent string) string {
+func externalThemeJSON(name, accent string) string {
 	return `{
   "name": "` + name + `",
-  "icon": "` + icon + `",
   "base": "#111111",
   "mantle": "#161616",
   "surface0": "#232323",
   "surface1": "#303030",
   "surface2": "#424242",
-  "overlay": "#303030",
   "text": "#E8E8E8",
   "subtext": "#BDBDBD",
   "dim": "#7F7F7F",
   "accent": "` + accent + `",
-  "blue": "#CFCFCF",
-  "sapphire": "#BBBBBB",
   "green": "#ABABAB",
   "yellow": "#9A9A9A",
-  "red": "#878787",
-  "peach": "#DCDCDC",
-  "teal": "#B3B3B3",
-  "flamingo": "#8F8F8F",
-  "rosewater": "#E1E1E1",
-  "lavender": "#C4C4C4",
-  "sky": "#B4B4B4",
-  "maroon": "#757575",
-  "mauve": "#B0A0BE"
+  "red": "#878787"
 }`
 }
 
@@ -146,7 +134,7 @@ func TestLoadThemesFromConfigDir(t *testing.T) {
 
 	cfgDir := t.TempDir()
 	themesDir := filepath.Join(cfgDir, "themes")
-	writeThemeFile(t, themesDir, "custom-gray.json", externalThemeJSON("Custom Gray", "◼", "#FAFAFA"))
+	writeThemeFile(t, themesDir, "custom-gray.json", externalThemeJSON("Custom Gray", "#FAFAFA"))
 
 	if err := LoadThemes(cfgDir); err != nil {
 		t.Fatalf("LoadThemes error: %v", err)
@@ -170,7 +158,7 @@ func TestLoadThemesCanOverrideBundledByName(t *testing.T) {
 
 	cfgDir := t.TempDir()
 	themesDir := filepath.Join(cfgDir, "themes")
-	writeThemeFile(t, themesDir, "gruvbox-override.json", externalThemeJSON("Gruvbox", "🌻", "#FFFFFF"))
+	writeThemeFile(t, themesDir, "gruvbox-override.json", externalThemeJSON("Gruvbox", "#FFFFFF"))
 
 	if err := LoadThemes(cfgDir); err != nil {
 		t.Fatalf("LoadThemes error: %v", err)
@@ -189,7 +177,7 @@ func TestLoadThemesFromEnvPath(t *testing.T) {
 	defer restoreThemeState(savedThemes, savedIdx)
 
 	extraDir := t.TempDir()
-	writeThemeFile(t, extraDir, "env-theme.json", externalThemeJSON("Env Gray", "◻", "#F0F0F0"))
+	writeThemeFile(t, extraDir, "env-theme.json", externalThemeJSON("Env Gray", "#F0F0F0"))
 	t.Setenv(themeDirEnvVar, extraDir)
 
 	if err := LoadThemes(t.TempDir()); err != nil {

@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,24 +30,22 @@ func runDashboard(cfg config.Config) {
 	defer cancel()
 
 	model := tui.NewModel(cfg)
-
 	viewRuntime := daemon.NewViewRuntime(daemon.ResolveSocketPath(), verbose)
 
 	var program *tea.Program
-	dispatcher := &SnapshotDispatcher{}
-
-	model.SetOnRefresh(func(req tui.RefreshRequest) uint64 {
-		return dispatcher.Refresh(ctx, viewRuntime, req)
+	model.SetOnRefresh(func(req tui.RefreshRequest) {
+		go func() {
+			program.Send(tui.SnapshotsMsg{Snapshots: viewRuntime.Refresh(ctx, req.AccountID).Snapshots})
+		}()
 	})
 
 	program = tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithFPS(30))
-	dispatcher.bind(program)
 
 	daemon.StartBroadcaster(
 		ctx,
 		viewRuntime,
 		interval,
-		dispatcher.Dispatch,
+		func(frame daemon.SnapshotFrame) { program.Send(tui.SnapshotsMsg{Snapshots: frame.Snapshots}) },
 		func(state daemon.DaemonState) { program.Send(state) },
 	)
 
@@ -66,47 +63,4 @@ func runDashboard(cfg config.Config) {
 		log.SetOutput(os.Stderr)
 		log.Fatalf("TUI error: %v", err)
 	}
-}
-
-type SnapshotDispatcher struct {
-	program *tea.Program
-	nextID  atomic.Uint64
-	SendMsg func(tea.Msg)
-}
-
-func (d *SnapshotDispatcher) bind(program *tea.Program) {
-	d.program = program
-	if program != nil {
-		d.SendMsg = program.Send
-	}
-}
-
-func (d *SnapshotDispatcher) Dispatch(frame daemon.SnapshotFrame) {
-	requestID := d.nextID.Add(1)
-	d.send(frame, requestID)
-}
-
-func (d *SnapshotDispatcher) Refresh(ctx context.Context, rt *daemon.ViewRuntime, req tui.RefreshRequest) uint64 {
-	requestID := d.nextID.Add(1)
-	go func() {
-		d.send(rt.Refresh(ctx, req.AccountID), requestID)
-	}()
-	return requestID
-}
-
-func (d *SnapshotDispatcher) send(frame daemon.SnapshotFrame, requestID uint64) {
-	if d == nil {
-		return
-	}
-	sendFn := d.SendMsg
-	if sendFn == nil && d.program != nil {
-		sendFn = d.program.Send
-	}
-	if sendFn == nil {
-		return
-	}
-	sendFn(tui.SnapshotsMsg{
-		Snapshots: frame.Snapshots,
-		RequestID: requestID,
-	})
 }

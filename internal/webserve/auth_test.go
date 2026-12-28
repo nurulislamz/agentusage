@@ -162,7 +162,6 @@ func TestReauthRejects(t *testing.T) {
 	wantReply(t, s, "start", "account_id=antigravity-work", http.StatusBadGateway, "without a link")
 	wantReply(t, s, "start", "account_id=nope", http.StatusBadRequest, "no browser sign-in")
 	wantReply(t, s, "finish", "account_id=codex-work&code=x", http.StatusBadRequest, "expired")
-	wantReply(t, s, "key", "account_id=nope&key=k", http.StatusBadRequest, "does not take an API key")
 	wantReply(t, s, "start", "account_id=claude-code", http.StatusOK, "https://claude.ai/oauth/authorize")
 	wantReply(t, s, "finish", "account_id=claude-code&code=", http.StatusBadRequest, "paste the code")
 	if w := getHTML(t, s, "/actions/auth/start"); w.Code != http.StatusMethodNotAllowed {
@@ -176,7 +175,7 @@ func TestClaudeSignInNote(t *testing.T) {
 	defer func() { hasClaudeSignIn = old }()
 
 	live := core.NewUsageSnapshot("claude_code", "acct")
-	live.Metrics["usage_five_hour"] = core.Metric{Used: core.Float64Ptr(10)}
+	live.Metrics["usage_five_hour"] = core.Metric{Used: f64(10)}
 	dead := core.NewUsageSnapshot("claude_code", "acct")
 
 	for _, tc := range []struct {

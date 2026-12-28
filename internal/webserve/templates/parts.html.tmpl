@@ -15,17 +15,11 @@
     <span class="providers-name">{{.AccountID}}</span>
     {{if .Enabled}}<span class="pill {{.Tone}}">{{if .StatusBadge}}{{.StatusBadge}}{{else}}{{.Status}}{{end}}</span>{{else}}<span class="pill dim">HIDDEN</span>{{end}}
     <div class="providers-actions">
-      {{if .NeedsKey}}<button type="button" class="providers-btn" data-key-start>Add key</button>{{end}}
       {{if .CanReauth}}<button type="button" class="providers-btn" data-reauth="{{$pid}}" data-account="{{.AccountID}}" title="Sign {{.AccountID}} in again in your browser" aria-label="Re-Auth {{.AccountID}}">Re-Auth</button>{{end}}
       {{if .Enabled}}<button type="button" class="providers-btn" hx-get="partial/app?refresh=1&amp;focus={{urlquery .AccountID}}&amp;account={{urlquery .AccountID}}" hx-target="#app" hx-swap="outerHTML" hx-disabled-elt="this" title="Refresh {{.AccountID}}" aria-label="Refresh {{.AccountID}}">Refresh</button>{{end}}
       <button type="button" class="providers-btn" hx-post="actions/providers" hx-vals='{"op":"{{if .Enabled}}hide{{else}}show{{end}}","account_id":"{{.AccountID}}"}' hx-target="#app" hx-swap="outerHTML" title="{{if .Enabled}}Hide from dashboard{{else}}Show on dashboard{{end}}" aria-label="{{if .Enabled}}Hide {{.AccountID}}{{else}}Show {{.AccountID}}{{end}}">{{if .Enabled}}Hide{{else}}Show{{end}}</button>
       <button type="button" class="providers-btn danger" hx-post="actions/providers" hx-vals='{"op":"delete","account_id":"{{.AccountID}}"}' hx-target="#app" hx-swap="outerHTML" hx-confirm="Remove {{.AccountID}} from agentUsage?" title="Remove account and stored credentials" aria-label="Remove {{.AccountID}}">✕</button>
     </div>
-    {{if .NeedsKey}}<form class="providers-signin-form" data-key-form data-account="{{.AccountID}}" hidden>
-      <input type="password" name="key" placeholder="Paste API key" autocomplete="off" spellcheck="false" aria-label="API key for {{.AccountID}}">
-      <button type="submit" class="providers-btn">Save</button>
-      <span class="providers-signin-msg" data-signin-msg role="status"></span>
-    </form>{{end}}
     {{if .CanReauth}}<form class="providers-signin-form" data-reauth-form data-account="{{.AccountID}}" hidden>
       <input type="text" name="code" placeholder="Paste the code" autocomplete="off" spellcheck="false" aria-label="Sign-in code for {{.AccountID}}">
       <button type="submit" class="providers-btn">Finish</button>
@@ -69,27 +63,4 @@
   <path d="M 9.5 21.5 A 9 9 0 1 1 22.5 21.5" stroke="url(#auGaugeGrad)" stroke-width="2.2" stroke-linecap="round" fill="none"/>
   <path d="M 8.5 16.5 L 12 16.5 L 14 12.5 L 17 20.5 L 19 16.5 L 23.5 16.5" stroke="#ffffff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
   <circle cx="16" cy="7" r="1.25" fill="#30d158"/>
-</svg>{{end}}
-
-{{define "apple-logo-lg"}}<svg class="au-apple-logo-lg" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <defs>
-    <linearGradient id="auSquircleGradLg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2c2c2e"/>
-      <stop offset="100%" stop-color="#141416"/>
-    </linearGradient>
-    <linearGradient id="auGaugeGradLg" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2997ff"/>
-      <stop offset="60%" stop-color="#0071e3"/>
-      <stop offset="100%" stop-color="#5ac8fa"/>
-    </linearGradient>
-    <linearGradient id="auBorderGradLg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="rgba(255,255,255,0.28)"/>
-      <stop offset="50%" stop-color="rgba(255,255,255,0.08)"/>
-      <stop offset="100%" stop-color="rgba(0,0,0,0.45)"/>
-    </linearGradient>
-  </defs>
-  <rect x="2" y="2" width="60" height="60" rx="14.5" fill="url(#auSquircleGradLg)" stroke="url(#auBorderGradLg)" stroke-width="1.6"/>
-  <path d="M 19 43 A 18 18 0 1 1 45 43" stroke="url(#auGaugeGradLg)" stroke-width="4.2" stroke-linecap="round" fill="none"/>
-  <path d="M 17 33 L 24 33 L 28 25 L 34 41 L 38 33 L 47 33" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-  <circle cx="32" cy="14" r="2.5" fill="#30d158"/>
 </svg>{{end}}

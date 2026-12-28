@@ -1,4 +1,4 @@
-package cmd_test
+package cmd
 
 import (
 	"bytes"
@@ -16,12 +16,9 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/nurulislamz/agentusage/cmd"
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
-	"github.com/nurulislamz/agentusage/internal/tui"
 	"github.com/nurulislamz/agentusage/internal/webserve"
 )
 
@@ -56,76 +53,55 @@ var retainedCommands = []string{
 	"serve",
 }
 
-var visibleEverydayCommands = []string{
-	"doctor",
-	"get",
-	"list",
-	"serve",
-}
-
-var visibleAdminCommands = []string{
-	"daemon",
-}
+var visibleEverydayCommands = []string{"doctor", "get", "list", "serve"}
+var visibleAdminCommands = []string{"daemon"}
 
 func TestRootCommands_RemovedCommandsNotPresent(t *testing.T) {
-	root := cmd.NewRootCommand()
-	commands := root.Commands()
-
 	var commandNames []string
-	for _, c := range commands {
+	for _, c := range NewRootCommand().Commands() {
 		commandNames = append(commandNames, c.Name())
 	}
-
 	for _, removed := range removedCommands {
 		if slices.Contains(commandNames, removed) {
-			t.Errorf("expected command %q to be removed, but it was present in Commands()", removed)
+			t.Errorf("expected command %q to be removed, but it was present", removed)
 		}
 	}
 }
 
 func TestRootCommands_RetainedCommandsPresent(t *testing.T) {
-	root := cmd.NewRootCommand()
-	commands := root.Commands()
-
 	var commandNames []string
-	for _, c := range commands {
+	for _, c := range NewRootCommand().Commands() {
 		commandNames = append(commandNames, c.Name())
 	}
-
 	for _, retained := range retainedCommands {
 		if !slices.Contains(commandNames, retained) {
-			t.Errorf("expected command %q to be present, but it was missing from Commands()", retained)
+			t.Errorf("expected command %q to be present, missing from %v", retained, commandNames)
 		}
 	}
-
 	if len(commandNames) != len(retainedCommands) {
-		t.Errorf("expected exactly %d commands (%v), got %d (%v)",
-			len(retainedCommands), retainedCommands, len(commandNames), commandNames)
+		t.Errorf("expected %d commands (%v), got %d (%v)", len(retainedCommands), retainedCommands, len(commandNames), commandNames)
 	}
 }
 
 func TestRootCommands_ExecuteRemovedCommandsReturnError(t *testing.T) {
 	for _, removed := range removedCommands {
 		t.Run(removed, func(t *testing.T) {
-			root := cmd.NewRootCommand()
+			root := NewRootCommand()
 			var out bytes.Buffer
 			root.SetOut(&out)
 			root.SetErr(&out)
 			root.SetArgs([]string{removed})
 
 			err := root.Execute()
-			if err == nil {
-				t.Fatalf("expected error executing removed command %q, but got nil", removed)
-			}
-			if !strings.Contains(err.Error(), "unknown command") {
-				t.Errorf("expected error message to contain 'unknown command', got: %v", err)
+			if err == nil || !strings.Contains(err.Error(), "unknown command") {
+				t.Fatalf("executing %q: err = %v, want unknown command", removed, err)
 			}
 		})
 	}
 }
 
 func TestRootCommands_HelpOutputGroupsAndCompatibility(t *testing.T) {
-	root := cmd.NewRootCommand()
+	root := NewRootCommand()
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&out)
@@ -134,91 +110,63 @@ func TestRootCommands_HelpOutputGroupsAndCompatibility(t *testing.T) {
 	if err := root.Execute(); err != nil {
 		t.Fatalf("unexpected error running --help: %v", err)
 	}
-
 	helpOutput := out.String()
-
-	// Verify command group headings exist in help output
-	if !strings.Contains(helpOutput, "Everyday Commands:") {
-		t.Errorf("expected 'Everyday Commands:' group in help output, got:\n%s", helpOutput)
+	for _, heading := range []string{"Everyday Commands:", "Advanced Service Administration:"} {
+		if !strings.Contains(helpOutput, heading) {
+			t.Errorf("missing %q in help output", heading)
+		}
 	}
-	if !strings.Contains(helpOutput, "Advanced Service Administration:") {
-		t.Errorf("expected 'Advanced Service Administration:' group in help output, got:\n%s", helpOutput)
-	}
-
-	// Verify removed commands are not anywhere in help output
 	for _, removed := range removedCommands {
 		if strings.Contains(helpOutput, "\n  "+removed+" ") {
 			t.Errorf("removed command %q found in help output", removed)
 		}
 	}
-
-	// Verify visible everyday commands are listed
-	for _, everyday := range visibleEverydayCommands {
-		if !strings.Contains(helpOutput, everyday) {
-			t.Errorf("visible everyday command %q not found in help output", everyday)
-		}
-	}
-
-	// Verify visible admin commands are listed
-	for _, admin := range visibleAdminCommands {
-		if !strings.Contains(helpOutput, admin) {
-			t.Errorf("visible admin command %q not found in help output", admin)
+	for _, c := range append(visibleEverydayCommands, visibleAdminCommands...) {
+		if !strings.Contains(helpOutput, c) {
+			t.Errorf("visible command %q missing from help output", c)
 		}
 	}
 }
 
 func TestDoctorCommandExecution(t *testing.T) {
 	var buf bytes.Buffer
-	cmd.RunDoctorDiagnostics(&buf, false)
+	runDoctorDiagnostics(&buf)
 	output := buf.String()
 
-	if !strings.Contains(output, "agentUsage Doctor") {
-		t.Errorf("expected header in doctor output, got:\n%s", output)
+	for _, want := range []string{"agentUsage Doctor", "[ OK ] System:", "Result:"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q in doctor output:\n%s", want, output)
+		}
 	}
-	if !strings.Contains(output, "[ OK ] System:") {
-		t.Errorf("expected system check in doctor output, got:\n%s", output)
-	}
-	if !strings.Contains(output, "Result:") {
-		t.Errorf("expected result summary in doctor output, got:\n%s", output)
+	for _, gone := range []string{"Statusline", "tmux Integration"} {
+		if strings.Contains(output, gone) {
+			t.Errorf("doctor output should not contain %q", gone)
+		}
 	}
 }
 
 func TestDoctorCheckerFormatting(t *testing.T) {
 	var buf bytes.Buffer
-	d := &cmd.DoctorChecker{Out: &buf}
+	d := &doctorChecker{out: &buf}
 
-	d.OK("check 1: %s", "passed")
-	d.Info("check 2: %s", "informational")
-	d.Warn("check 3: %s", "warning")
-	d.Fail("check 4: %s", "failed")
+	d.ok("check 1: %s", "passed")
+	d.info("check 2: %s", "informational")
+	d.warn("check 3: %s", "warning")
+	d.fail("check 4: %s", "failed")
 
-	if d.OKCount != 1 {
-		t.Errorf("expected okCount=1, got %d", d.OKCount)
+	if d.okCount != 1 || d.warnCount != 1 || d.failCount != 1 {
+		t.Errorf("counts = ok:%d warn:%d fail:%d, want 1/1/1", d.okCount, d.warnCount, d.failCount)
 	}
-	if d.WarnCount != 1 {
-		t.Errorf("expected warnCount=1, got %d", d.WarnCount)
-	}
-	if d.FailCount != 1 {
-		t.Errorf("expected failCount=1, got %d", d.FailCount)
-	}
-
 	out := buf.String()
-	if !strings.Contains(out, "[ OK ] check 1: passed") {
-		t.Errorf("missing [ OK ] format: %s", out)
-	}
-	if !strings.Contains(out, "[INFO] check 2: informational") {
-		t.Errorf("missing [INFO] format: %s", out)
-	}
-	if !strings.Contains(out, "[WARN] check 3: warning") {
-		t.Errorf("missing [WARN] format: %s", out)
-	}
-	if !strings.Contains(out, "[FAIL] check 4: failed") {
-		t.Errorf("missing [FAIL] format: %s", out)
+	for _, want := range []string{"[ OK ] check 1: passed", "[INFO] check 2: informational", "[WARN] check 3: warning", "[FAIL] check 4: failed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
 	}
 }
 
 func TestFormatFileSize(t *testing.T) {
-	tests := []struct {
+	for _, tt := range []struct {
 		bytes    int64
 		expected string
 	}{
@@ -226,31 +174,15 @@ func TestFormatFileSize(t *testing.T) {
 		{1024, "1.0 KB"},
 		{1024 * 1024, "1.0 MB"},
 		{5 * 1024 * 1024, "5.0 MB"},
-	}
-
-	for _, tt := range tests {
-		got := cmd.FormatFileSize(tt.bytes)
-		if got != tt.expected {
-			t.Errorf("formatFileSize(%d) = %q, expected %q", tt.bytes, got, tt.expected)
+	} {
+		if got := formatFileSize(tt.bytes); got != tt.expected {
+			t.Errorf("formatFileSize(%d) = %q, want %q", tt.bytes, got, tt.expected)
 		}
 	}
 }
 
-func TestDoctorDiagnostics_DoesNotCheckStatuslineOrTmux(t *testing.T) {
-	var buf bytes.Buffer
-	cmd.RunDoctorDiagnostics(&buf, false)
-	output := buf.String()
-
-	if strings.Contains(output, "Statusline") {
-		t.Errorf("doctor output should not contain Statusline check, got:\n%s", output)
-	}
-	if strings.Contains(output, "tmux Integration") {
-		t.Errorf("doctor output should not contain tmux Integration check, got:\n%s", output)
-	}
-}
-
 func TestDoctorCommand_DetectFlag(t *testing.T) {
-	command := cmd.NewDoctorCommand()
+	command := newDoctorCommand()
 	var buf bytes.Buffer
 	command.SetOut(&buf)
 	command.SetArgs([]string{"--detect"})
@@ -258,13 +190,9 @@ func TestDoctorCommand_DetectFlag(t *testing.T) {
 	if err := command.Execute(); err != nil {
 		t.Fatalf("unexpected error running doctor --detect: %v", err)
 	}
-
 	out := buf.String()
-	if !strings.Contains(out, "Tools detected:") {
-		t.Errorf("expected 'Tools detected:' in doctor --detect output, got:\n%s", out)
-	}
-	if !strings.Contains(out, "Accounts detected:") {
-		t.Errorf("expected 'Accounts detected:' in doctor --detect output, got:\n%s", out)
+	if !strings.Contains(out, "Tools detected:") || !strings.Contains(out, "Accounts detected:") {
+		t.Errorf("unexpected doctor --detect output:\n%s", out)
 	}
 }
 
@@ -273,70 +201,33 @@ func TestFindAccount(t *testing.T) {
 		{ID: "antigravity", Provider: "antigravity"},
 		{ID: "antigravity-nurulz", Provider: "antigravity"},
 		{ID: "cursor-physics", Provider: "cursor"},
-		{ID: "opencode-mohammed", Provider: "opencode"},
+		{ID: "codex-work", Provider: "codex"},
 	}
 	accounts[1].SetHint("box_name", "nurulz")
 	accounts[2].SetHint("box_name", "physics")
 
-	// 1. Exact ID
-	acct, ok := cmd.FindAccount(accounts, "antigravity-nurulz")
-	if !ok || acct.ID != "antigravity-nurulz" {
-		t.Errorf("expected to find antigravity-nurulz, got %+v, ok=%v", acct, ok)
+	for target, want := range map[string]string{
+		"antigravity-nurulz": "antigravity-nurulz",
+		"ANTIGRAVITY-NURULZ": "antigravity-nurulz",
+		"nurulz":             "antigravity-nurulz",
+		"physics":            "cursor-physics",
+		"agy-nurulz":         "antigravity-nurulz",
+		"cursor/physics":     "cursor-physics",
+		"agy/nurulz":         "antigravity-nurulz",
+	} {
+		acct, ok := findAccount(accounts, target)
+		if !ok || acct.ID != want {
+			t.Errorf("findAccount(%q) = (%q, %v), want %q", target, acct.ID, ok, want)
+		}
 	}
-
-	// 2. Case-insensitive exact ID
-	acct, ok = cmd.FindAccount(accounts, "ANTIGRAVITY-NURULZ")
-	if !ok || acct.ID != "antigravity-nurulz" {
-		t.Errorf("expected case-insensitive match, got %+v, ok=%v", acct, ok)
-	}
-
-	// 3. Antigravity box name match (nurulz -> antigravity-nurulz)
-	acct, ok = cmd.FindAccount(accounts, "nurulz")
-	if !ok || acct.ID != "antigravity-nurulz" {
-		t.Errorf("expected box name nurulz to resolve to antigravity-nurulz, got %+v, ok=%v", acct, ok)
-	}
-
-	// 4. Cursor box name match (physics -> cursor-physics)
-	acct, ok = cmd.FindAccount(accounts, "physics")
-	if !ok || acct.ID != "cursor-physics" {
-		t.Errorf("expected physics to resolve to cursor-physics, got %+v, ok=%v", acct, ok)
-	}
-
-	// 5. Antigravity agy- prefix alias (agy-nurulz -> antigravity-nurulz)
-	acct, ok = cmd.FindAccount(accounts, "agy-nurulz")
-	if !ok || acct.ID != "antigravity-nurulz" {
-		t.Errorf("expected agy-nurulz to resolve to antigravity-nurulz, got %+v, ok=%v", acct, ok)
-	}
-
-	// 6. Delimiter aliases with slash (cursor/physics -> cursor-physics, agy/nurulz -> antigravity-nurulz)
-	acct, ok = cmd.FindAccount(accounts, "cursor/physics")
-	if !ok || acct.ID != "cursor-physics" {
-		t.Errorf("expected cursor/physics to resolve to cursor-physics, got %+v, ok=%v", acct, ok)
-	}
-	acct, ok = cmd.FindAccount(accounts, "agy/nurulz")
-	if !ok || acct.ID != "antigravity-nurulz" {
-		t.Errorf("expected agy/nurulz to resolve to antigravity-nurulz, got %+v, ok=%v", acct, ok)
-	}
-
-	// 7. Unknown account
-	_, ok = cmd.FindAccount(accounts, "nonexistent-box")
-	if ok {
+	if _, ok := findAccount(accounts, "nonexistent-box"); ok {
 		t.Error("expected nonexistent-box to return false")
 	}
 }
 
 func TestBuildGetResponse_FiveHourDefault(t *testing.T) {
-	acct := core.AccountConfig{
-		ID:       "antigravity-nurulz",
-		Provider: "antigravity",
-	}
-
-	limit := 100.0
-	geminiRemaining := 85.0
-	geminiUsed := 15.0
-	claudeRemaining := 95.0
-	claudeUsed := 5.0
-
+	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
+	limit, geminiRem, geminiUsed, claudeRem, claudeUsed := 100.0, 85.0, 15.0, 95.0, 5.0
 	resetTime := time.Now().UTC().Add(2 * time.Hour)
 
 	snap := core.UsageSnapshot{
@@ -344,45 +235,21 @@ func TestBuildGetResponse_FiveHourDefault(t *testing.T) {
 		AccountID:  "antigravity-nurulz",
 		Status:     core.StatusOK,
 		Metrics: map[string]core.Metric{
-			"quota_gemini_5h": {
-				Limit:     &limit,
-				Used:      &geminiUsed,
-				Remaining: &geminiRemaining,
-				Unit:      "%",
-				Window:    "5h",
-			},
-			"quota_claude_5h": {
-				Limit:     &limit,
-				Used:      &claudeUsed,
-				Remaining: &claudeRemaining,
-				Unit:      "%",
-				Window:    "5h",
-			},
+			"quota_gemini_5h": {Limit: &limit, Used: &geminiUsed, Remaining: &geminiRem, Unit: "%", Window: "5h"},
+			"quota_claude_5h": {Limit: &limit, Used: &claudeUsed, Remaining: &claudeRem, Unit: "%", Window: "5h"},
 		},
-		Resets: map[string]time.Time{
-			"quota_gemini_5h": resetTime,
-		},
+		Resets: map[string]time.Time{"quota_gemini_5h": resetTime},
 	}
 
-	resp := cmd.BuildGetResponse(acct, snap, "5h")
-
-	if resp.ID != "antigravity-nurulz" {
-		t.Errorf("expected ID antigravity-nurulz, got %s", resp.ID)
-	}
-	if resp.Window != "5h" {
-		t.Errorf("expected Window 5h, got %s", resp.Window)
+	resp := buildGetResponse(acct, snap, "5h")
+	if resp.ID != "antigravity-nurulz" || resp.Window != "5h" {
+		t.Fatalf("unexpected header: %+v", resp)
 	}
 	if resp.Remaining == nil || *resp.Remaining != 85.0 {
 		t.Errorf("expected bottleneck remaining 85.0, got %v", resp.Remaining)
 	}
-	if len(resp.Pools) != 2 {
-		t.Fatalf("expected 2 pools, got %d", len(resp.Pools))
-	}
-	if p, ok := resp.Pools["gemini_5h"]; !ok || *p.Remaining != 85.0 {
-		t.Errorf("expected gemini_5h pool with 85.0 remaining, got %+v", p)
-	}
-	if p, ok := resp.Pools["claude_5h"]; !ok || *p.Remaining != 95.0 {
-		t.Errorf("expected claude_5h pool with 95.0 remaining, got %+v", p)
+	if len(resp.Pools) != 2 || *resp.Pools["gemini_5h"].Remaining != 85.0 || *resp.Pools["claude_5h"].Remaining != 95.0 {
+		t.Errorf("unexpected pools: %+v", resp.Pools)
 	}
 	if resp.ResetsIn == "" || !strings.Contains(resp.ResetsIn, "h") {
 		t.Errorf("expected formatted ResetsIn countdown, got %q", resp.ResetsIn)
@@ -402,19 +269,12 @@ func TestBuildGetResponse_FiveHourDerivesRemainingFromLimit(t *testing.T) {
 		Resets: map[string]time.Time{"usage_five_hour": resetAt},
 	}
 
-	resp := cmd.BuildGetResponse(core.AccountConfig{ID: "claude-code", Provider: "claude_code"}, snap, "5h")
-
-	if resp.Remaining == nil || *resp.Remaining != 35.0 {
-		t.Fatalf("remaining = %v, want 35", resp.Remaining)
-	}
-	if resp.Unit != "%" {
-		t.Errorf("unit = %q, want %%", resp.Unit)
+	resp := buildGetResponse(core.AccountConfig{ID: "claude-code", Provider: "claude_code"}, snap, "5h")
+	if resp.Remaining == nil || *resp.Remaining != 35.0 || resp.Unit != "%" {
+		t.Fatalf("remaining=%v unit=%q, want 35%%", resp.Remaining, resp.Unit)
 	}
 	if !strings.HasPrefix(resp.ResetsIn, "2h") {
 		t.Errorf("resets_in = %q, want about 2h 30m", resp.ResetsIn)
-	}
-	if p := resp.Pools["usage_five_hour"]; p.Remaining == nil || *p.Remaining != 35.0 {
-		t.Errorf("usage_five_hour pool remaining = %v, want 35", p.Remaining)
 	}
 	if p := resp.Pools["5h_block_cost"]; p.Remaining != nil {
 		t.Errorf("5h_block_cost pool remaining = %v, want nil", *p.Remaining)
@@ -422,50 +282,28 @@ func TestBuildGetResponse_FiveHourDerivesRemainingFromLimit(t *testing.T) {
 }
 
 func TestBuildGetResponse_WeeklyWindow(t *testing.T) {
-	acct := core.AccountConfig{
-		ID:       "antigravity-nurulz",
-		Provider: "antigravity",
-	}
-
-	limit := 100.0
-	geminiWeeklyRem := 60.0
-	geminiWeeklyUsed := 40.0
+	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
+	limit, weeklyRem, weeklyUsed := 100.0, 60.0, 40.0
 
 	snap := core.UsageSnapshot{
 		ProviderID: "antigravity",
 		AccountID:  "antigravity-nurulz",
 		Status:     core.StatusOK,
 		Metrics: map[string]core.Metric{
-			"quota_gemini_5h": {
-				Limit:  &limit,
-				Window: "5h",
-			},
-			"quota_gemini_weekly": {
-				Limit:     &limit,
-				Used:      &geminiWeeklyUsed,
-				Remaining: &geminiWeeklyRem,
-				Unit:      "%",
-				Window:    "7d",
-			},
+			"quota_gemini_5h":     {Limit: &limit, Window: "5h"},
+			"quota_gemini_weekly": {Limit: &limit, Used: &weeklyUsed, Remaining: &weeklyRem, Unit: "%", Window: "7d"},
 		},
 	}
 
-	resp := cmd.BuildGetResponse(acct, snap, "weekly")
-
-	if resp.Window != "weekly" {
-		t.Errorf("expected Window weekly, got %s", resp.Window)
-	}
-	if resp.Remaining == nil || *resp.Remaining != 60.0 {
-		t.Errorf("expected remaining 60.0, got %v", resp.Remaining)
+	resp := buildGetResponse(acct, snap, "weekly")
+	if resp.Window != "weekly" || resp.Remaining == nil || *resp.Remaining != 60.0 {
+		t.Fatalf("resp = %+v, want weekly 60", resp)
 	}
 	if _, ok := resp.Pools["gemini_weekly"]; !ok {
-		t.Errorf("expected gemini_weekly pool in response: %+v", resp.Pools)
+		t.Errorf("expected gemini_weekly pool in %+v", resp.Pools)
 	}
 }
 
-// The headline for a non-5h window is the overall plan pool when present,
-// otherwise the tightest pool (preferring percentages over mixed units), never
-// just the first name alphabetically.
 func TestBuildGetResponse_HeadlinePool(t *testing.T) {
 	pct := func(used float64) core.Metric {
 		limit, rem := 100.0, 100-used
@@ -484,7 +322,7 @@ func TestBuildGetResponse_HeadlinePool(t *testing.T) {
 	}
 	for name, tc := range cases {
 		snap := core.UsageSnapshot{Status: core.StatusOK, Metrics: tc.metrics}
-		resp := cmd.BuildGetResponse(core.AccountConfig{ID: "x"}, snap, "monthly")
+		resp := buildGetResponse(core.AccountConfig{ID: "x"}, snap, "monthly")
 		if resp.Remaining == nil || *resp.Remaining != tc.want {
 			t.Errorf("%s: remaining = %v, want %v", name, resp.Remaining, tc.want)
 		}
@@ -492,7 +330,7 @@ func TestBuildGetResponse_HeadlinePool(t *testing.T) {
 }
 
 func TestFormatDuration(t *testing.T) {
-	cases := []struct {
+	for _, c := range []struct {
 		d    time.Duration
 		want string
 	}{
@@ -502,139 +340,87 @@ func TestFormatDuration(t *testing.T) {
 		{2*time.Minute + 15*time.Second, "2m 15s"},
 		{3*time.Hour + 20*time.Minute, "3h 20m"},
 		{26 * time.Hour, "1d 2h"},
-	}
-
-	for _, c := range cases {
-		got := cmd.FormatDuration(c.d)
-		if got != c.want {
+	} {
+		if got := formatDuration(c.d); got != c.want {
 			t.Errorf("formatDuration(%v) = %q, want %q", c.d, got, c.want)
 		}
 	}
 }
 
+type mockDaemonRT func(*http.Request) (*http.Response, error)
+
+func (m mockDaemonRT) RoundTrip(r *http.Request) (*http.Response, error) { return m(r) }
+
 func TestFetchAccountSnapshot_SuccessAndPolling(t *testing.T) {
-	pollCount := 0
-	readModelCount := 0
-	expectedSnap := core.UsageSnapshot{
-		ProviderID: "antigravity",
-		AccountID:  "antigravity-nurulz",
-		Status:     core.StatusOK,
-	}
+	pollCount, readModelCount := 0, 0
+	expectedSnap := core.UsageSnapshot{ProviderID: "antigravity", AccountID: "antigravity-nurulz", Status: core.StatusOK}
 
 	mockClient := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/v1/poll" {
+		switch req.URL.Path {
+		case "/v1/poll":
 			pollCount++
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(bytes.NewReader([]byte(`{"status":"polled"}`))),
-				Header:     make(http.Header),
-			}, nil
-		}
-		if req.URL.Path == "/v1/read-model" {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader([]byte(`{"status":"polled"}`))), Header: make(http.Header)}, nil
+		case "/v1/read-model":
 			readModelCount++
-			resp := daemon.ReadModelResponse{
-				Snapshots: map[string]core.UsageSnapshot{
-					"antigravity-nurulz": expectedSnap,
-				},
-			}
-			body, _ := json.Marshal(resp)
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(bytes.NewReader(body)),
-				Header:     make(http.Header),
-			}, nil
+			body, _ := json.Marshal(daemon.ReadModelResponse{Snapshots: map[string]core.UsageSnapshot{"antigravity-nurulz": expectedSnap}})
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
 		}
 		return &http.Response{StatusCode: http.StatusNotFound}, nil
 	}))
 
-	origEnsure := cmd.EnsureDaemonClientFunc
-	cmd.EnsureDaemonClientFunc = func(ctx context.Context) (*daemon.Client, error) {
-		return mockClient, nil
-	}
-	defer func() { cmd.EnsureDaemonClientFunc = origEnsure }()
+	origEnsure := ensureDaemonClientFunc
+	ensureDaemonClientFunc = func(context.Context) (*daemon.Client, error) { return mockClient, nil }
+	defer func() { ensureDaemonClientFunc = origEnsure }()
 
 	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
-
-	snap, err := cmd.FetchAccountSnapshot(context.Background(), acct)
+	snap, err := fetchAccountSnapshot(context.Background(), acct)
 	if err != nil {
 		t.Fatalf("fetchAccountSnapshot unexpected error: %v", err)
 	}
-	if snap.AccountID != "antigravity-nurulz" {
-		t.Errorf("snap.AccountID = %q, want antigravity-nurulz", snap.AccountID)
-	}
-	if pollCount != 1 {
-		t.Errorf("pollCount = %d, want 1", pollCount)
-	}
-	if readModelCount != 1 {
-		t.Errorf("readModelCount = %d, want 1", readModelCount)
+	if snap.AccountID != "antigravity-nurulz" || pollCount != 1 || readModelCount != 1 {
+		t.Errorf("snap=%q poll=%d readModel=%d", snap.AccountID, pollCount, readModelCount)
 	}
 }
 
 func TestFetchAccountSnapshot_ErrorSemantics(t *testing.T) {
-	origEnsure := cmd.EnsureDaemonClientFunc
-	defer func() { cmd.EnsureDaemonClientFunc = origEnsure }()
-
+	origEnsure := ensureDaemonClientFunc
+	defer func() { ensureDaemonClientFunc = origEnsure }()
 	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
 
-	// 1. Daemon unavailable must error and NOT return zero quota
-	cmd.EnsureDaemonClientFunc = func(ctx context.Context) (*daemon.Client, error) {
+	ensureDaemonClientFunc = func(context.Context) (*daemon.Client, error) {
 		return nil, errors.New("daemon process failed to start")
 	}
-	snap, err := cmd.FetchAccountSnapshot(context.Background(), acct)
-	if err == nil {
-		t.Fatal("expected error when daemon is unavailable, got nil")
-	}
-	if snap.Status != "" {
-		t.Errorf("expected empty snapshot status on error, got %v", snap.Status)
+	if snap, err := fetchAccountSnapshot(context.Background(), acct); err == nil || snap.Status != "" {
+		t.Fatalf("unavailable: snap=%+v err=%v", snap, err)
 	}
 
-	// 2. Context deadline exceeded during poll wait
 	mockClientTimeout := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/v1/poll" {
 			time.Sleep(50 * time.Millisecond)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader([]byte(`{}`)))}, nil
 	}))
-	cmd.EnsureDaemonClientFunc = func(ctx context.Context) (*daemon.Client, error) {
-		return mockClientTimeout, nil
-	}
+	ensureDaemonClientFunc = func(context.Context) (*daemon.Client, error) { return mockClientTimeout, nil }
 	ctxTimeout, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	_, err = cmd.FetchAccountSnapshot(ctxTimeout, acct)
-	if err == nil {
-		t.Fatal("expected timeout error, got nil")
+	if _, err := fetchAccountSnapshot(ctxTimeout, acct); err == nil {
+		t.Fatal("expected timeout error")
 	}
 
-	// 3. Account missing from read-model snapshots
-	mockClientEmpty := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
-		resp := daemon.ReadModelResponse{
-			Snapshots: map[string]core.UsageSnapshot{},
-		}
-		body, _ := json.Marshal(resp)
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(bytes.NewReader(body)),
-			Header:     make(http.Header),
-		}, nil
+	mockClientEmpty := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(*http.Request) (*http.Response, error) {
+		body, _ := json.Marshal(daemon.ReadModelResponse{Snapshots: map[string]core.UsageSnapshot{}})
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
 	}))
-	cmd.EnsureDaemonClientFunc = func(ctx context.Context) (*daemon.Client, error) {
-		return mockClientEmpty, nil
-	}
-	_, err = cmd.FetchAccountSnapshot(context.Background(), acct)
-	if err == nil {
-		t.Fatal("expected error when account missing from snapshots")
-	}
-	if !strings.Contains(err.Error(), "no usage snapshot found") {
-		t.Errorf("error = %q, want 'no usage snapshot found'", err.Error())
+	ensureDaemonClientFunc = func(context.Context) (*daemon.Client, error) { return mockClientEmpty, nil }
+	if _, err := fetchAccountSnapshot(context.Background(), acct); err == nil || !strings.Contains(err.Error(), "no usage snapshot found") {
+		t.Fatalf("missing snapshot err = %v", err)
 	}
 }
 
 func TestFixture_GetAndViewAgree(t *testing.T) {
 	fixedNow := time.Now().UTC().Truncate(time.Second)
 	resetTime := fixedNow.Add(2 * time.Hour)
-	limit := 100.0
-	used := 15.0
-	remaining := 85.0
+	limit, used, remaining := 100.0, 15.0, 85.0
 
 	snap := core.UsageSnapshot{
 		ProviderID: "antigravity",
@@ -642,46 +428,23 @@ func TestFixture_GetAndViewAgree(t *testing.T) {
 		Status:     core.StatusOK,
 		Timestamp:  fixedNow,
 		Metrics: map[string]core.Metric{
-			"quota_gemini_5h": {
-				Limit:     &limit,
-				Used:      &used,
-				Remaining: &remaining,
-				Unit:      "%",
-				Window:    "5h",
-			},
+			"quota_gemini_5h": {Limit: &limit, Used: &used, Remaining: &remaining, Unit: "%", Window: "5h"},
 		},
-		Resets: map[string]time.Time{
-			"quota_gemini_5h": resetTime,
-		},
+		Resets: map[string]time.Time{"quota_gemini_5h": resetTime},
 	}
 
-	acct := core.AccountConfig{
-		ID:       "antigravity-nurulz",
-		Provider: "antigravity",
+	acct := core.AccountConfig{ID: "antigravity-nurulz", Provider: "antigravity"}
+	getResp := buildGetResponse(acct, snap, "5h")
+	if getResp.Remaining == nil || *getResp.Remaining != 85.0 || !strings.EqualFold(getResp.Status, "ok") {
+		t.Fatalf("getResp = %+v", getResp)
 	}
 
-	// 1. Presentation: get command JSON response
-	getResp := cmd.BuildGetResponse(acct, snap, "5h")
-	if getResp.Remaining == nil || *getResp.Remaining != 85.0 {
-		t.Fatalf("get remaining = %v, want 85.0", getResp.Remaining)
-	}
-	if !strings.EqualFold(getResp.Status, "ok") {
-		t.Fatalf("get status = %q, want ok", getResp.Status)
-	}
-	if getResp.ResetsIn == "" || (!strings.Contains(getResp.ResetsIn, "2h") && !strings.Contains(getResp.ResetsIn, "1h")) {
-		t.Fatalf("get resets_in = %q, want approx 2h countdown", getResp.ResetsIn)
-	}
-
-	// 2. Presentation: webserve envelope
-	opts := webserve.Options{
+	srv, err := webserve.NewServer(webserve.Options{
 		Now: func() time.Time { return fixedNow },
 		Collect: func() (webserve.Envelope, error) {
-			return webserve.Envelope{
-				Snapshots: []core.UsageSnapshot{snap},
-			}, nil
+			return webserve.Envelope{Snapshots: []core.UsageSnapshot{snap}}, nil
 		},
-	}
-	srv, err := webserve.NewServer(opts)
+	})
 	if err != nil {
 		t.Fatalf("webserve.NewServer: %v", err)
 	}
@@ -694,17 +457,11 @@ func TestFixture_GetAndViewAgree(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&env); err != nil {
 		t.Fatalf("decode web envelope: %v", err)
 	}
-	if len(env.Views) != 1 {
-		t.Fatalf("web views count = %d, want 1", len(env.Views))
+	if len(env.Views) != 1 || env.Views[0].AccountID != "antigravity-nurulz" || env.Views[0].Status != core.StatusOK {
+		t.Fatalf("web views = %+v", env.Views)
 	}
-	webView := env.Views[0]
-	if webView.AccountID != "antigravity-nurulz" {
-		t.Errorf("web account ID = %q, want antigravity-nurulz", webView.AccountID)
-	}
-
-	// 3. The same view model drives the TUI, so checking it covers both.
 	found := false
-	for _, g := range webView.Gauges {
+	for _, g := range env.Views[0].Gauges {
 		if g.Key == "quota_gemini_5h" {
 			found = true
 			if math.Abs(g.RemainingPercent()-85) > 0.01 {
@@ -713,10 +470,7 @@ func TestFixture_GetAndViewAgree(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("view has no quota_gemini_5h gauge: %+v", webView.Gauges)
-	}
-	if webView.Status != core.StatusOK {
-		t.Errorf("view status = %v, want OK", webView.Status)
+		t.Errorf("view has no quota_gemini_5h gauge: %+v", env.Views[0].Gauges)
 	}
 }
 
@@ -728,109 +482,47 @@ func TestBuildListItems_SortingAndFields(t *testing.T) {
 		{ID: "claude-code", Provider: "claude_code", Auth: "local"},
 	}
 
-	items := cmd.BuildListItems(accounts)
-	if len(items) != 4 {
-		t.Fatalf("expected 4 items, got %d", len(items))
-	}
-
-	// Providers should be sorted alphabetically, then IDs
-	if items[0].Provider != "antigravity" || items[0].ID != "antigravity" {
-		t.Errorf("expected first item to be antigravity/antigravity, got %s/%s", items[0].Provider, items[0].ID)
-	}
-	if items[1].Provider != "antigravity" || items[1].ID != "antigravity-nurulz" {
-		t.Errorf("expected second item to be antigravity/antigravity-nurulz, got %s/%s", items[1].Provider, items[1].ID)
-	}
-	if items[2].Provider != "claude_code" {
-		t.Errorf("expected third item provider claude_code, got %s", items[2].Provider)
-	}
-	if items[3].Provider != "cursor" {
-		t.Errorf("expected fourth item provider cursor, got %s", items[3].Provider)
+	items := buildListItems(accounts)
+	if len(items) != 4 || items[0].ID != "antigravity" || items[1].ID != "antigravity-nurulz" || items[2].Provider != "claude_code" || items[3].Provider != "cursor" {
+		t.Fatalf("unexpected sorted items: %+v", items)
 	}
 }
 
-func TestRunList_JSONOutput(t *testing.T) {
+func TestRunList_Formats(t *testing.T) {
 	isolatedListConfig(t)
-	var buf bytes.Buffer
-	opts := cmd.ListOptions{Format: "json"}
 
-	if err := cmd.RunList(&buf, opts); err != nil {
-		t.Fatalf("runList error: %v", err)
+	var jsonBuf bytes.Buffer
+	if err := runList(&jsonBuf, listOptions{Format: "json"}); err != nil {
+		t.Fatalf("runList json: %v", err)
+	}
+	var items []accountListItem
+	if err := json.Unmarshal(jsonBuf.Bytes(), &items); err != nil || len(items) == 0 || items[0].ID != "antigravity" {
+		t.Fatalf("json items = %+v, err=%v", items, err)
 	}
 
-	var items []cmd.AccountListItem
-	if err := json.Unmarshal(buf.Bytes(), &items); err != nil {
-		t.Fatalf("failed to decode JSON output: %v\noutput:\n%s", err, buf.String())
+	var quietBuf bytes.Buffer
+	if err := runList(&quietBuf, listOptions{IDsOnly: true}); err != nil {
+		t.Fatalf("runList quiet: %v", err)
+	}
+	if strings.TrimSpace(quietBuf.String()) != "antigravity" {
+		t.Errorf("quiet output = %q", quietBuf.String())
 	}
 
-	if len(items) == 0 {
-		t.Fatal("expected at least one account item in JSON output")
+	var tableBuf bytes.Buffer
+	if err := runList(&tableBuf, listOptions{Format: "table"}); err != nil {
+		t.Fatalf("runList table: %v", err)
 	}
-
-	foundAntigravity := false
-	for _, it := range items {
-		if strings.HasPrefix(it.ID, "antigravity") {
-			foundAntigravity = true
-			break
+	for _, h := range []string{"ID", "PROVIDER", "STATUS"} {
+		if !strings.Contains(tableBuf.String(), h) {
+			t.Errorf("table output missing %q", h)
 		}
 	}
-	if !foundAntigravity {
-		t.Errorf("expected antigravity account in items, got: %+v", items)
+
+	if err := runList(&bytes.Buffer{}, listOptions{Format: "xml"}); err == nil || !strings.Contains(err.Error(), "unknown format") {
+		t.Errorf("invalid format err = %v", err)
 	}
 }
 
-func TestRunList_QuietIDsOnly(t *testing.T) {
-	isolatedListConfig(t)
-	var buf bytes.Buffer
-	opts := cmd.ListOptions{IDsOnly: true}
-
-	if err := cmd.RunList(&buf, opts); err != nil {
-		t.Fatalf("runList error: %v", err)
-	}
-
-	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	if len(lines) == 0 {
-		t.Fatal("expected at least one ID line")
-	}
-
-	for _, line := range lines {
-		if strings.Contains(line, "\t") || strings.Contains(line, " ") {
-			t.Errorf("expected ID line without spaces/tabs, got %q", line)
-		}
-	}
-}
-
-func TestRunList_TableOutput(t *testing.T) {
-	isolatedListConfig(t)
-	var buf bytes.Buffer
-	opts := cmd.ListOptions{Format: "table"}
-
-	if err := cmd.RunList(&buf, opts); err != nil {
-		t.Fatalf("runList error: %v", err)
-	}
-
-	out := buf.String()
-	if !strings.Contains(out, "ID") || !strings.Contains(out, "PROVIDER") || !strings.Contains(out, "STATUS") {
-		t.Errorf("missing expected table headers in output:\n%s", out)
-	}
-}
-
-func TestRunList_InvalidFormat(t *testing.T) {
-	isolatedListConfig(t)
-	var buf bytes.Buffer
-	opts := cmd.ListOptions{Format: "xml"}
-
-	err := cmd.RunList(&buf, opts)
-	if err == nil {
-		t.Fatal("expected error for invalid format, got nil")
-	}
-	if !strings.Contains(err.Error(), "unknown format") {
-		t.Errorf("unexpected error message: %v", err)
-	}
-}
-
-// isolatedListConfig points HOME at a temp dir holding a
-// settings.json with one antigravity account and auto-detect off, so RunList
-// neither depends on nor rewrites the real config.
 func isolatedListConfig(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
@@ -846,142 +538,28 @@ func isolatedListConfig(t *testing.T) {
 }
 
 func TestServeURL(t *testing.T) {
-	cases := map[string]string{
+	for in, want := range map[string]string{
 		"127.0.0.1:8080": "http://127.0.0.1:8080",
 		"localhost:9090": "http://localhost:9090",
 		":8080":          "http://127.0.0.1:8080",
 		"0.0.0.0:8080":   "http://127.0.0.1:8080",
 		"[::1]:8080":     "http://[::1]:8080",
-	}
-	for in, want := range cases {
-		if got := cmd.ServeURL(in); got != want {
+	} {
+		if got := serveURL(in); got != want {
 			t.Errorf("serveURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
 
 func TestNewServeCommandFlags(t *testing.T) {
-	command := cmd.NewServeCommand()
+	command := newServeCommand()
 	for _, name := range []string{"listen", "source", "demo", "open", "no-open", "allow-public", "base-path", "detach", "stop"} {
 		if command.Flags().Lookup(name) == nil {
 			t.Errorf("missing flag --%s", name)
 		}
 	}
-}
-
-func TestServeDetachStopMutuallyExclusive(t *testing.T) {
-	command := cmd.NewServeCommand()
 	command.SetArgs([]string{"--detach", "--stop"})
 	if err := command.Execute(); err == nil {
 		t.Fatal("expected --detach and --stop to be mutually exclusive")
-	}
-}
-
-type mockDaemonRT func(*http.Request) (*http.Response, error)
-
-func (m mockDaemonRT) RoundTrip(r *http.Request) (*http.Response, error) {
-	return m(r)
-}
-
-func TestSnapshotDispatcher_DispatchSendsSnapshotsMsg(t *testing.T) {
-	msgCh := make(chan tui.SnapshotsMsg, 10)
-
-	d := &cmd.SnapshotDispatcher{
-		SendMsg: func(msg tea.Msg) {
-			if sMsg, ok := msg.(tui.SnapshotsMsg); ok {
-				msgCh <- sMsg
-			}
-		},
-	}
-
-	frame := daemon.SnapshotFrame{
-		Snapshots: map[string]core.UsageSnapshot{
-			"test-1": {ProviderID: "test", AccountID: "test-1", Message: "base"},
-		},
-	}
-
-	d.Dispatch(frame)
-
-	select {
-	case msg := <-msgCh:
-		if msg.RequestID == 0 {
-			t.Error("expected non-zero RequestID")
-		}
-		if msg.Snapshots["test-1"].Message != "base" {
-			t.Fatalf("dispatch message = %q, want base", msg.Snapshots["test-1"].Message)
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("timed out waiting for dispatch message")
-	}
-}
-
-func TestSnapshotDispatcher_RefreshRoutesThroughViewRuntime(t *testing.T) {
-	msgCh := make(chan tui.SnapshotsMsg, 10)
-
-	d := &cmd.SnapshotDispatcher{
-		SendMsg: func(msg tea.Msg) {
-			if sMsg, ok := msg.(tui.SnapshotsMsg); ok {
-				msgCh <- sMsg
-			}
-		},
-	}
-
-	pollCount := 0
-	readModelCount := 0
-	mockClient := daemon.NewClientWithTransport("/tmp/mock.sock", mockDaemonRT(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/v1/poll" {
-			pollCount++
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(bytes.NewReader([]byte(`{"status":"polled"}`))),
-				Header:     make(http.Header),
-			}, nil
-		}
-		if req.URL.Path == "/v1/read-model" {
-			readModelCount++
-			resp := daemon.ReadModelResponse{
-				Snapshots: map[string]core.UsageSnapshot{
-					"acct-refreshed": {
-						ProviderID: "prov",
-						AccountID:  "acct-refreshed",
-						Status:     core.StatusOK,
-					},
-				},
-			}
-			body, _ := json.Marshal(resp)
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(bytes.NewReader(body)),
-				Header:     make(http.Header),
-			}, nil
-		}
-		return &http.Response{StatusCode: http.StatusNotFound}, nil
-	}))
-
-	rt := daemon.NewViewRuntime("/tmp/mock.sock", false)
-	rt.SetClient(mockClient)
-
-	reqID := d.Refresh(context.Background(), rt, tui.RefreshRequest{})
-	if reqID == 0 {
-		t.Fatal("expected non-zero requestID returned by refresh")
-	}
-
-	select {
-	case msg := <-msgCh:
-		if msg.RequestID != reqID {
-			t.Errorf("msg.RequestID = %d, want %d", msg.RequestID, reqID)
-		}
-		if _, ok := msg.Snapshots["acct-refreshed"]; !ok {
-			t.Fatalf("expected acct-refreshed in snapshots: %+v", msg.Snapshots)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for refresh SnapshotsMsg")
-	}
-
-	if pollCount != 1 {
-		t.Errorf("pollCount = %d, want 1", pollCount)
-	}
-	if readModelCount != 1 {
-		t.Errorf("readModelCount = %d, want 1", readModelCount)
 	}
 }

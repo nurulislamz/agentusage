@@ -52,8 +52,8 @@ func retrieveUserQuotaSummary(ctx context.Context, accessToken, baseURL string, 
 	return out, err
 }
 
-func quotaMapFromSummary(summary quotaSummaryResponse) map[string]shared.Quota {
-	out := make(map[string]shared.Quota)
+func quotaMapFromSummary(summary quotaSummaryResponse) map[string]quota {
+	out := make(map[string]quota)
 	for _, group := range summary.Groups {
 		for _, bucket := range group.Buckets {
 			id := strings.TrimSpace(bucket.BucketID)
@@ -61,7 +61,7 @@ func quotaMapFromSummary(summary quotaSummaryResponse) map[string]shared.Quota {
 			if id == "" || bucket.Disabled {
 				continue
 			}
-			out[id] = shared.Quota{
+			out[id] = quota{
 				RemainingFraction: bucket.RemainingFraction,
 				ResetTime:         strings.TrimSpace(bucket.ResetTime),
 			}
@@ -93,8 +93,8 @@ func fetchAvailableModels(ctx context.Context, accessToken, baseURL string, clie
 // gemini-weekly buckets. A model's reset horizon tells which limit binds it
 // (about 5 hours away for the 5h window, days away for the weekly one); each
 // bucket takes the lowest remaining fraction among its models.
-func geminiBuckets(resp availableModelsResponse, now time.Time) map[string]shared.Quota {
-	out := map[string]shared.Quota{}
+func geminiBuckets(resp availableModelsResponse, now time.Time) map[string]quota {
+	out := map[string]quota{}
 	for id, m := range resp.Models {
 		if !strings.HasPrefix(strings.ToLower(id), "gemini") || m.QuotaInfo == nil || m.QuotaInfo.RemainingFraction == nil {
 			continue
@@ -116,16 +116,16 @@ func geminiBuckets(resp availableModelsResponse, now time.Time) map[string]share
 		if cur, ok := out[bucket]; ok && *cur.RemainingFraction <= frac {
 			continue
 		}
-		out[bucket] = shared.Quota{RemainingFraction: &frac, ResetTime: reset.UTC().Format(time.RFC3339)}
+		out[bucket] = quota{RemainingFraction: &frac, ResetTime: reset.UTC().Format(time.RFC3339)}
 	}
 	return out
 }
 
 type quotaPayload struct {
-	Model      quotaModel              `json:"model"`
-	Quota      map[string]shared.Quota `json:"quota"`
-	PlanTier   string                  `json:"plan_tier"`
-	ReceivedAt time.Time               `json:"received_at"`
+	Model      quotaModel       `json:"model"`
+	Quota      map[string]quota `json:"quota"`
+	PlanTier   string           `json:"plan_tier"`
+	ReceivedAt time.Time        `json:"received_at"`
 }
 
 type quotaModel struct {

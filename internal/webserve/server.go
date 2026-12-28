@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -22,7 +21,6 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/antigravity"
 	"github.com/nurulislamz/agentusage/internal/theme"
 	"github.com/nurulislamz/agentusage/internal/view"
 )
@@ -58,11 +56,6 @@ type Envelope struct {
 	Theme                  string         `json:"theme"`
 	RefreshIntervalSeconds int            `json:"refresh_interval_seconds"`
 	UsageMode              string         `json:"usage_mode"`
-	OkCount                int            `json:"ok_count"`
-	WarnCount              int            `json:"warn_count"`
-	ErrCount               int            `json:"err_count"`
-	ProviderCount          int            `json:"provider_count"`
-	Catalog                []CatalogEntry `json:"catalog"`
 	ThemeTokens            theme.Theme    `json:"theme_tokens"`
 	AvailableThemes        []string       `json:"available_themes,omitempty"`
 	Error                  string         `json:"error,omitempty"`
@@ -70,12 +63,6 @@ type Envelope struct {
 	// Snapshots is what Views was built from. It stays in-process: the JSON
 	// carries quotas, not raw provider data.
 	Snapshots []core.UsageSnapshot `json:"-"`
-}
-
-// CatalogEntry is a display-name lookup for a registered provider.
-type CatalogEntry struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
 }
 
 // Server serves the local web dashboard and snapshot JSON API.
@@ -92,7 +79,7 @@ type Server struct {
 func NewServer(opts Options) (*Server, error) {
 	addr := normalizeListenAddr(opts.ListenAddr)
 	token := strings.TrimSpace(opts.AuthToken)
-	if err := ValidateExposure(addr, token, opts.AllowPublic); err != nil {
+	if err := validateExposure(addr, token, opts.AllowPublic); err != nil {
 		return nil, err
 	}
 	basePath, err := normalizeBasePath(opts.BasePath)
@@ -167,20 +154,13 @@ func (s *Server) Handler() http.Handler {
 	const get, head, post = http.MethodGet, http.MethodHead, http.MethodPost
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", open(s.handleHealth, get))
-	mux.HandleFunc("/metrics", open(s.handleMetrics, get, head))
 	mux.HandleFunc("/api/v1/snapshots", s.private(s.handleSnapshots, get))
-	mux.HandleFunc("/api/v1/usage-mode", s.private(s.handleUsageMode, post))
-	mux.HandleFunc("/api/v1/theme", s.private(s.handleTheme, get, post))
-	mux.HandleFunc("/api/v1/themes", s.private(s.handleTheme, get, post))
-	mux.HandleFunc("/api/v1/meta", s.private(s.handleMeta, get))
 	mux.HandleFunc("/partial/app", s.private(s.handleAppFragment, get))
 	mux.HandleFunc("/partial/providers", s.private(s.handleProvidersFragment, get))
 	mux.HandleFunc("/actions/theme", s.private(s.handleThemeAction, post))
 	mux.HandleFunc("/actions/usage-mode", s.private(s.handleUsageModeAction, post))
-	mux.HandleFunc("/actions/provider", s.private(s.handleProviderAction, post))
 	mux.HandleFunc("/actions/providers", s.private(s.handleProviderAction, post))
 	mux.HandleFunc("/actions/provider-order", s.private(s.handleProviderOrderAction, post))
-	mux.HandleFunc("/actions/auth/key", s.private(s.handleAuthKey, post))
 	mux.HandleFunc("/actions/auth/start", s.private(s.handleAuthStart, post))
 	mux.HandleFunc("/actions/auth/finish", s.private(s.handleAuthFinish, post))
 	mux.HandleFunc("/{$}", open(s.handleShell, get, head))
@@ -259,13 +239,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) error {
 	return writeJSON(w, map[string]string{"status": "ok", "source": source})
 }
 
-func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) error {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	antigravity.WritePrometheusMetrics(w)
-	return nil
-}
-
 func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) error {
 	env, err := s.collector.envelopeRefresh(param(r, "refresh") == "1", cmp.Or(param(r, "account_id"), param(r, "account")))
 	if err != nil {
@@ -274,74 +247,11 @@ func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, env)
 }
 
-func (s *Server) handleUsageMode(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		UsageMode string `json:"usage_mode"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		return err
-	}
-	env, err := s.applyUsageMode(body.UsageMode)
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, env)
-}
-
-func (s *Server) handleTheme(w http.ResponseWriter, r *http.Request) error {
-	if r.Method == http.MethodGet {
-		return writeJSON(w, map[string]any{"active": theme.ActiveTheme().Name, "themes": theme.AvailableThemeNames()})
-	}
-	var body struct {
-		Theme     string `json:"theme"`
-		Backward  bool   `json:"backward"`
-		Reverse   bool   `json:"reverse"`
-		Prev      bool   `json:"prev"`
-		Direction string `json:"direction"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		return err
-	}
-	env, err := s.applyTheme(body.Theme, body.Backward || body.Reverse || body.Prev || isBackward(body.Direction) || wantsBackward(r))
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, env)
-}
-
-func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request) error {
-	env, err := s.collector.envelope()
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, map[string]any{
-		"agentusage_version":       env.AgentUsageVersion,
-		"source":                   env.Source,
-		"theme":                    env.Theme,
-		"refresh_interval_seconds": env.RefreshIntervalSeconds,
-		"catalog":                  env.Catalog,
-		"available_themes":         env.AvailableThemes,
-		"auth_required":            s.AuthEnabled(),
-	})
-}
-
 // param is one trimmed query or form value.
 func param(r *http.Request, name string) string { return strings.TrimSpace(r.FormValue(name)) }
 
-func isBackward(v string) bool {
-	return slices.Contains([]string{"backward", "prev", "true", "1"}, strings.ToLower(strings.TrimSpace(v)))
-}
-
-// wantsBackward reads the theme direction from query or form values.
 func wantsBackward(r *http.Request) bool {
-	return isBackward(param(r, "direction")) || isBackward(param(r, "backward")) || isBackward(param(r, "prev"))
-}
-
-func decodeBody(r *http.Request, out any) error {
-	if err := json.NewDecoder(r.Body).Decode(out); err != nil && !errors.Is(err, io.EOF) {
-		return badRequest("invalid json")
-	}
-	return nil
+	return slices.Contains([]string{"backward", "prev", "true", "1"}, strings.ToLower(param(r, "direction")))
 }
 
 func writeJSON(w http.ResponseWriter, v any) error {
@@ -370,10 +280,10 @@ func isAllowedOrigin(r *http.Request) bool {
 		strings.EqualFold(host, (&url.URL{Host: r.Host}).Hostname())
 }
 
-// IsLoopbackAddr reports whether addr ("host:port" or a bare host) binds only
+// isLoopbackAddr reports whether addr ("host:port" or a bare host) binds only
 // to a loopback interface. ":port" means all interfaces, and hostnames other
 // than "localhost" count as public because they can't be resolved up front.
-func IsLoopbackAddr(addr string) bool {
+func isLoopbackAddr(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		host = addr
@@ -381,10 +291,10 @@ func IsLoopbackAddr(addr string) bool {
 	return host == "localhost" || net.ParseIP(host).IsLoopback()
 }
 
-// ValidateExposure refuses a non-loopback bind without a bearer token, unless
+// validateExposure refuses a non-loopback bind without a bearer token, unless
 // the operator opts in with allowPublic.
-func ValidateExposure(addr, authToken string, allowPublic bool) error {
-	if strings.TrimSpace(authToken) != "" || allowPublic || IsLoopbackAddr(addr) {
+func validateExposure(addr, authToken string, allowPublic bool) error {
+	if strings.TrimSpace(authToken) != "" || allowPublic || isLoopbackAddr(addr) {
 		return nil
 	}
 	return fmt.Errorf(

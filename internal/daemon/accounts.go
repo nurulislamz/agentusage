@@ -13,8 +13,7 @@ import (
 )
 
 // ResolveAccounts lists the configured accounts plus, with auto-detection on,
-// the ones found on this machine (saved to settings.json when they change),
-// and fills in stored credentials.
+// the ones found on this machine (saved to settings.json when they change).
 func ResolveAccounts(cfg *config.Config) []core.AccountConfig {
 	if cfg.AutoDetect {
 		result := detect.AutoDetect()
@@ -31,9 +30,7 @@ func ResolveAccounts(cfg *config.Config) []core.AccountConfig {
 			log.Printf("Auto-detected %d tool(s) and %d account(s)", len(result.Tools), len(detected))
 		}
 	}
-	out := detect.Result{Accounts: core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts)}
-	detect.ApplyCredentials(&out)
-	return out.Accounts
+	return core.MergeAccounts(cfg.Accounts, cfg.AutoDetectedAccounts)
 }
 
 // sameAccounts compares the saved fields of two account lists in any order.
@@ -41,7 +38,7 @@ func sameAccounts(a, b []core.AccountConfig) bool {
 	keys := func(accounts []core.AccountConfig) (out []string) {
 		for _, acc := range accounts {
 			paths := acc.PathMap() // fmt prints maps in key order
-			out = append(out, fmt.Sprintf("%q %q %q %q %q %q %q", acc.ID, acc.Provider, acc.Auth, acc.APIKeyEnv, acc.BaseURL, acc.Binary, paths))
+			out = append(out, fmt.Sprintf("%q %q %q %q %q %q", acc.ID, acc.Provider, acc.Auth, acc.BaseURL, acc.Binary, paths))
 		}
 		slices.Sort(out)
 		return out

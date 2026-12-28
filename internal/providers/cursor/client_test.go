@@ -48,7 +48,7 @@ func TestClient_FetchLivePlanUsage_NestedPlanUsage(t *testing.T) {
 	ts := startNestedPlanUsageServer(t)
 	defer ts.Close()
 
-	live, err := NewClient(ts.URL, ts.Client()).fetchLivePlanUsage(context.Background(), "test-jwt")
+	live, err := newClient(ts.URL, ts.Client()).fetchLivePlanUsage(context.Background(), "test-jwt")
 	if err != nil {
 		t.Fatalf("fetchLivePlanUsage: %v", err)
 	}

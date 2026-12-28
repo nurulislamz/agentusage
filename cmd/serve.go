@@ -20,10 +20,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const envServeToken = "AGENTUSAGE_SERVE_TOKEN"
-const envServeBasePath = "AGENTUSAGE_SERVE_BASE_PATH"
+const (
+	envServeToken    = "AGENTUSAGE_SERVE_TOKEN"
+	envServeBasePath = "AGENTUSAGE_SERVE_BASE_PATH"
+)
 
-func NewServeCommand() *cobra.Command {
+func newServeCommand() *cobra.Command {
 	var (
 		listenAddr  string
 		basePath    string
@@ -92,8 +94,7 @@ func NewServeCommand() *cobra.Command {
 			if noOpen {
 				shouldOpen = false
 			} else if !cmd.Flags().Changed("open") {
-				fi, statErr := os.Stdout.Stat()
-				shouldOpen = statErr == nil && fi.Mode()&os.ModeCharDevice != 0
+				shouldOpen = isTerminalWriter(os.Stdout)
 			}
 			return runServe(opts, shouldOpen)
 		},
@@ -102,7 +103,7 @@ func NewServeCommand() *cobra.Command {
 	cmd.Flags().StringVar(&listenAddr, "listen", "", "TCP address to listen on (default 127.0.0.1:8080)")
 	cmd.Flags().StringVar(&basePath, "base-path", "", "URL prefix for reverse proxies (e.g. /agentusage); empty means /")
 	cmd.Flags().StringVar(&sourceFlag, "source", "auto", "collection source: auto, direct, or daemon")
-	cmd.Flags().BoolVar(&demo, "demo", false, "Serve synthetic snapshots (no daemon or API keys required)")
+	cmd.Flags().BoolVar(&demo, "demo", false, "Serve synthetic snapshots (no daemon or sign-ins required)")
 	cmd.Flags().BoolVar(&openBrowser, "open", false, "Open the dashboard in the default browser")
 	cmd.Flags().BoolVar(&noOpen, "no-open", false, "Do not open a browser")
 	cmd.Flags().BoolVar(&allowPublic, "allow-public", false, "Allow binding a non-loopback interface without AGENTUSAGE_SERVE_TOKEN")
@@ -165,7 +166,7 @@ func stopDetachedServe() error {
 }
 
 func persistDetachExecutable(src, stateDir string) (string, error) {
-	if !transientGoBuildPath(src) {
+	if !core.IsTransientExecutable(src) {
 		return src, nil
 	}
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
@@ -191,22 +192,6 @@ func persistDetachExecutable(src, stateDir string) (string, error) {
 	return dst, nil
 }
 
-func transientGoBuildPath(path string) bool {
-	p := strings.TrimSpace(path)
-	if p == "" {
-		return true
-	}
-	normalized := filepath.ToSlash(strings.ToLower(filepath.Clean(p)))
-	if strings.Contains(normalized, "/go-build") && strings.Contains(normalized, "/exe/") {
-		return true
-	}
-	tmpRoot := filepath.ToSlash(strings.ToLower(filepath.Clean(os.TempDir())))
-	if tmpRoot == "" || tmpRoot == "." {
-		return false
-	}
-	return strings.HasPrefix(normalized, tmpRoot+"/go-build")
-}
-
 func runServe(opts webserve.Options, openBrowser bool) error {
 	log.SetOutput(os.Stderr)
 	srv, err := webserve.NewServer(opts)
@@ -214,17 +199,10 @@ func runServe(opts webserve.Options, openBrowser bool) error {
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		cancel()
-	}()
-
-	displayURL := ServeURL(srv.Addr())
+	displayURL := serveURL(srv.Addr())
 	if p := srv.BasePath(); p != "" {
 		displayURL += p + "/"
 	}
@@ -243,7 +221,7 @@ func runServe(opts webserve.Options, openBrowser bool) error {
 	if openBrowser {
 		go func() {
 			time.Sleep(200 * time.Millisecond)
-			if err := openBrowserURL(displayURL); err != nil && core.DebugEnabled() {
+			if err := exec.Command("xdg-open", displayURL).Start(); err != nil && core.DebugEnabled() {
 				log.Printf("serve: opening browser: %v", err)
 			}
 		}()
@@ -255,7 +233,7 @@ func runServe(opts webserve.Options, openBrowser bool) error {
 	return nil
 }
 
-func ServeURL(addr string) string {
+func serveURL(addr string) string {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return "http://" + addr
@@ -267,8 +245,4 @@ func ServeURL(addr string) string {
 		host = "[" + host + "]"
 	}
 	return "http://" + host + ":" + port
-}
-
-func openBrowserURL(url string) error {
-	return exec.Command("xdg-open", url).Start()
 }

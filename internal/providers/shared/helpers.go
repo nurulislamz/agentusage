@@ -12,7 +12,6 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +19,8 @@ import (
 )
 
 const maxResponseBytes = 8 << 20
+
+var defaultHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 // HTTPError is a non-200 response.
 type HTTPError struct {
@@ -41,7 +42,7 @@ func (e *HTTPError) Unauthorized() bool {
 // becomes the Bearer header. A non-200 response is an *HTTPError.
 func Request(ctx context.Context, client *http.Client, method, url, token string, headers map[string]string, body, out any) (http.Header, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = defaultHTTPClient
 	}
 	var payload io.Reader
 	contentType := ""
@@ -91,122 +92,10 @@ func Request(ctx context.Context, client *http.Client, method, url, token string
 	return resp.Header, nil
 }
 
-// NearLimitFraction is the remaining share below which a quota is near its limit.
-const NearLimitFraction = 0.15
-
-// FractionStatus maps a remaining share (0-1) onto a status.
-func FractionStatus(remaining float64) core.Status {
-	switch {
-	case remaining <= 0:
-		return core.StatusLimited
-	case remaining < NearLimitFraction:
-		return core.StatusNearLimit
-	}
-	return core.StatusOK
-}
-
 // Percent is a 0-100 "%" gauge with the given percentage remaining.
 func Percent(remaining float64, window string) core.Metric {
 	used, limit := 100-remaining, 100.0
 	return core.Metric{Limit: &limit, Used: &used, Remaining: &remaining, Unit: "%", Window: window}
-}
-
-// Gauge is a used amount against a limit.
-func Gauge(used, limit float64, unit, window string) core.Metric {
-	return core.Metric{Used: &used, Limit: &limit, Unit: unit, Window: window}
-}
-
-// SetReset records a reset under key and key+"_reset", unless it is zero.
-func SetReset(snap *core.UsageSnapshot, key string, at time.Time) {
-	if !at.IsZero() {
-		snap.Resets[key], snap.Resets[key+"_reset"] = at, at
-	}
-}
-
-// Quota is one named quota bucket of a CLI status-line document.
-type Quota struct {
-	RemainingFraction *float64 `json:"remaining_fraction"`
-	ResetTime         string   `json:"reset_time,omitempty"`
-	ResetInSeconds    *int64   `json:"reset_in_seconds,omitempty"`
-	Disabled          bool     `json:"disabled,omitempty"`
-}
-
-// UnmarshalJSON accepts the documented object form and a bare fraction.
-func (q *Quota) UnmarshalJSON(data []byte) error {
-	data = bytes.TrimSpace(data)
-	if len(data) > 0 && data[0] != '{' {
-		return json.Unmarshal(data, &q.RemainingFraction)
-	}
-	type plain Quota
-	return json.Unmarshal(data, (*plain)(q))
-}
-
-// ResetAt is the bucket's next reset, or zero when unknown.
-func (q Quota) ResetAt(receivedAt time.Time) time.Time {
-	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(q.ResetTime)); err == nil {
-		return t.UTC()
-	}
-	if q.ResetInSeconds != nil && *q.ResetInSeconds > 0 {
-		return receivedAt.Add(time.Duration(*q.ResetInSeconds) * time.Second)
-	}
-	return time.Time{}
-}
-
-// WorstQuota is the lowest remaining share among enabled buckets whose name
-// contains one of the keywords (any bucket when none are given).
-func WorstQuota(quotas map[string]Quota, keywords ...string) (worst float64, found bool) {
-	worst = 1
-	for name, q := range quotas {
-		if q.RemainingFraction == nil || q.Disabled || (len(keywords) > 0 && !ContainsAny(SanitizeMetricName(name), keywords...)) {
-			continue
-		}
-		worst, found = min(worst, max(*q.RemainingFraction, 0)), true
-	}
-	return worst, found
-}
-
-// ApplyQuota records a bucket as quota_<name> with its reset and returns the
-// share remaining. A reset already in the past means the window has rolled
-// over: the quota is full again and the reset moves to the next boundary.
-func ApplyQuota(snap *core.UsageSnapshot, name string, q Quota, receivedAt, now time.Time) (key string, remaining float64, ok bool) {
-	if q.RemainingFraction == nil {
-		return "", 0, false
-	}
-	remaining = min(max(*q.RemainingFraction, 0), 1)
-	clean := SanitizeMetricName(name)
-	window, period := "quota", time.Duration(0)
-	if strings.Contains(clean, "5h") {
-		window, period = "5h", 5*time.Hour
-	} else if ContainsAny(clean, "weekly", "7d") {
-		window, period = "7d", 7*24*time.Hour
-	}
-	reset := q.ResetAt(receivedAt)
-	if !reset.IsZero() && period > 0 && reset.Before(now) {
-		for reset.Before(now) {
-			reset = reset.Add(period)
-		}
-		remaining = 1
-	}
-	key = "quota_" + clean
-	snap.Metrics[key] = Percent(remaining*100, window)
-	SetReset(snap, key, reset)
-	return key, remaining, true
-}
-
-// ContainsAny reports whether s contains any of the substrings.
-func ContainsAny(s string, subs ...string) bool {
-	return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })
-}
-
-// ConfigDir is the account's config_dir hint, or ~/<name>.
-func ConfigDir(acct core.AccountConfig, name string) string {
-	if dir := acct.Hint("config_dir", ""); dir != "" {
-		return dir
-	}
-	if home, _ := os.UserHomeDir(); home != "" {
-		return filepath.Join(home, name)
-	}
-	return ""
 }
 
 // ReadJSON decodes a JSON file into out and reports whether that worked.
@@ -258,12 +147,12 @@ type Base struct {
 // NewBase returns the common part of a provider.
 func NewBase(spec core.ProviderSpec) Base { return Base{spec: spec} }
 
-// Client returns the configured HTTP client, or one with a 30-second timeout.
+// Client returns the configured HTTP client, or the shared 30-second client.
 func (b Base) Client() *http.Client {
 	if b.HTTPClient != nil {
 		return b.HTTPClient
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return defaultHTTPClient
 }
 
 func (b Base) ID() string              { return b.spec.ID }

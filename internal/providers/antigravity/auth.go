@@ -17,8 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofrs/flock"
-
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
@@ -30,17 +28,8 @@ const (
 	unifiedTokenFile = oauthTokenFile + "-unified"
 	tokenExpirySkew  = 60 * time.Second
 
-	oauthClientIDEnv          = "OPENUSAGE_ANTIGRAVITY_CLIENT_ID"
-	oauthClientSecretEnv      = "OPENUSAGE_ANTIGRAVITY_CLIENT_SECRET"
-	oauthClientIDEnvAlias     = "ANTIGRAVITY_CLIENT_ID"
-	oauthClientSecretEnvAlias = "ANTIGRAVITY_CLIENT_SECRET"
-
-	// The antigravity CLI authenticates through Google's installed-application
-	// OAuth client whose id/secret ship inside the public CLI binary itself
-	// (same model as gcloud's bundled client). When env vars are unset, the
-	// fallback extracts that client from the local CLI binary so token
-	// refresh works out of the box; the env vars override for custom or
-	// enterprise clients.
+	oauthClientIDEnv     = "ANTIGRAVITY_CLIENT_ID"
+	oauthClientSecretEnv = "ANTIGRAVITY_CLIENT_SECRET"
 )
 
 type oauthClient struct{ id, secret string }
@@ -72,9 +61,7 @@ var (
 )
 
 // extractCLIOAuthClientCandidates scans a binary for every id/secret pairing
-// of the OAuth clients the antigravity CLI ships with. The values are public,
-// but deliberately not embedded in this repository to stay clear of GitHub
-// push protection.
+// of the OAuth clients the antigravity CLI ships with.
 func extractCLIOAuthClientCandidates(path string) []oauthClient {
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) < 1024 {
@@ -91,14 +78,14 @@ func extractCLIOAuthClientCandidates(path string) []oauthClient {
 	return pairs
 }
 
-// AuthError represents an authentication condition requiring user action (non-retryable).
-type AuthError struct {
+// authError represents an authentication condition requiring user action (non-retryable).
+type authError struct {
 	Reason     string
 	StatusCode int
 	Message    string
 }
 
-func (e *AuthError) Error() string {
+func (e *authError) Error() string {
 	return e.Message
 }
 
@@ -113,25 +100,6 @@ type oauthToken struct {
 	RefreshToken string `json:"refresh_token,omitempty"`
 	TokenType    string `json:"token_type,omitempty"`
 	Expiry       string `json:"expiry,omitempty"`
-}
-
-var pathLocks sync.Map // cleaned token path -> *sync.Mutex
-
-// lockTokenFile serializes refreshes of one token file: a mutex per path
-// within this process and a best-effort file lock across processes, since a
-// refresh token can be single-use. If the file lock can't be taken, the
-// caller proceeds holding only the in-process mutex.
-func lockTokenFile(path string) func() {
-	canonical := filepath.Clean(path)
-	mu, _ := pathLocks.LoadOrStore(canonical, &sync.Mutex{})
-	memLock := mu.(*sync.Mutex)
-	memLock.Lock()
-	fl := flock.New(canonical + ".lock")
-	_ = fl.Lock()
-	return func() {
-		_ = fl.Unlock()
-		memLock.Unlock()
-	}
 }
 
 func configDir(acct core.AccountConfig) string {
@@ -160,7 +128,7 @@ func BoxStatus(box string) string {
 
 func boxStatus(profileDir string) string {
 	isFile := func(elem ...string) bool {
-		return fileExists(filepath.Join(append([]string{profileDir, ".gemini"}, elem...)...))
+		return core.FileExists(filepath.Join(append([]string{profileDir, ".gemini"}, elem...)...))
 	}
 	if tokenFile := TokenFile(filepath.Join(profileDir, ".gemini", "antigravity-cli")); isFile("antigravity-cli", filepath.Base(tokenFile)) {
 		if p, err := loadOAuthToken(tokenFile); err == nil &&
@@ -187,15 +155,10 @@ func tokenFilePath(acct core.AccountConfig) string {
 
 // TokenFile is the sign-in agy uses in an antigravity-cli folder.
 func TokenFile(dir string) string {
-	if unified := filepath.Join(dir, unifiedTokenFile); fileExists(unified) {
+	if unified := filepath.Join(dir, unifiedTokenFile); core.FileExists(unified) {
 		return unified
 	}
 	return filepath.Join(dir, oauthTokenFile)
-}
-
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
 }
 
 // boxFromAccount is the account's box by hint or antigravity-<box> ID.
@@ -203,23 +166,11 @@ func boxFromAccount(acct core.AccountConfig) string {
 	if name := strings.TrimSpace(acct.Hint("box_name", "")); name != "" {
 		return name
 	}
-	box, _ := strings.CutPrefix(strings.TrimSpace(acct.ID), "antigravity-")
-	if box == strings.TrimSpace(acct.ID) {
+	box, ok := strings.CutPrefix(strings.TrimSpace(acct.ID), "antigravity-")
+	if !ok {
 		return ""
 	}
 	return box
-}
-
-// boxName also recognises a config dir inside ~/.agy-containers/<box>.
-func boxName(acct core.AccountConfig) string {
-	if name := boxFromAccount(acct); name != "" {
-		return name
-	}
-	parts := strings.Split(filepath.ToSlash(configDir(acct)), "/")
-	if i := slices.Index(parts, ".agy-containers"); i >= 0 && i+3 < len(parts) {
-		return parts[i+1]
-	}
-	return ""
 }
 
 func loadOAuthToken(path string) (oauthTokenFilePayload, error) {
@@ -294,8 +245,8 @@ func tokenExpired(tok oauthToken, now time.Time) bool {
 // clientCandidates returns the client from the env vars, or every pairing
 // found in the CLI binary, scanned once.
 func clientCandidates() []oauthClient {
-	id := core.FirstNonEmpty(os.Getenv(oauthClientIDEnv), os.Getenv(oauthClientIDEnvAlias))
-	secret := core.FirstNonEmpty(os.Getenv(oauthClientSecretEnv), os.Getenv(oauthClientSecretEnvAlias))
+	id := strings.TrimSpace(os.Getenv(oauthClientIDEnv))
+	secret := strings.TrimSpace(os.Getenv(oauthClientSecretEnv))
 	if id != "" && secret != "" {
 		return []oauthClient{{id, secret}}
 	}
@@ -309,7 +260,7 @@ func clientCandidates() []oauthClient {
 // candidate pairs when the pairing is ambiguous: a wrong pair moves on to the
 // next, anything else fails. The pair that works is remembered for this token.
 func refreshAccessToken(ctx context.Context, refreshToken string, client *http.Client) (oauthToken, error) {
-	var err error = &AuthError{
+	var err error = &authError{
 		Reason:  "unconfigured_client",
 		Message: fmt.Sprintf("oauth client not configured (%s / %s)", oauthClientIDEnv, oauthClientSecretEnv),
 	}
@@ -319,23 +270,19 @@ func refreshAccessToken(ctx context.Context, refreshToken string, client *http.C
 	}
 	for _, pair := range pairs {
 		var tok oauthToken
-		var authErr *AuthError
+		var ae *authError
 		tok, err = refreshAccessTokenWithBackoff(ctx, refreshToken, client, pair)
 		if err == nil {
 			workingClients.Store(refreshToken, pair)
 			return tok, nil
 		}
-		if !errors.As(err, &authErr) || !wrongClientPairing(authErr.Reason) {
+		if !errors.As(err, &ae) || !wrongClientPairing(ae.Reason) {
 			break
 		}
 	}
 	return oauthToken{}, err
 }
 
-// wrongClientPairing reports whether a token-endpoint error means this
-// (id, secret) candidate isn't the CLI's real client, so the next should be
-// probed. Google answers a mismatched id/secret with invalid_client, and a
-// valid secret paired with another project's id with unauthorized_client.
 func wrongClientPairing(reason string) bool {
 	return reason == "invalid_client" || reason == "unauthorized_client"
 }
@@ -343,8 +290,8 @@ func wrongClientPairing(reason string) bool {
 // refreshAccessTokenWithBackoff retries once unless the sign-in was refused.
 func refreshAccessTokenWithBackoff(ctx context.Context, refreshToken string, client *http.Client, pair oauthClient) (oauthToken, error) {
 	tok, err := doTokenRefreshRequest(ctx, refreshToken, client, pair)
-	var authErr *AuthError
-	if err == nil || errors.As(err, &authErr) {
+	var ae *authError
+	if err == nil || errors.As(err, &ae) {
 		return tok, err
 	}
 	select {
@@ -372,7 +319,7 @@ func doTokenRefreshRequest(ctx context.Context, refreshToken string, client *htt
 			Error string `json:"error"`
 		}{"invalid_grant"}
 		_ = json.Unmarshal([]byte(httpErr.Body), &payload)
-		return oauthToken{}, &AuthError{
+		return oauthToken{}, &authError{
 			Reason:     payload.Error,
 			StatusCode: httpErr.StatusCode,
 			Message:    fmt.Sprintf("token refresh rejected (HTTP %d: %s)", httpErr.StatusCode, payload.Error),
@@ -397,7 +344,7 @@ func doTokenRefreshRequest(ctx context.Context, refreshToken string, client *htt
 func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *http.Client, force bool) (string, error) {
 	path := tokenFilePath(acct)
 	if path == "" {
-		return "", &AuthError{
+		return "", &authError{
 			Reason:  "no_path",
 			Message: "oauth token path unavailable (set config_dir)",
 		}
@@ -406,12 +353,12 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 	payload, err := loadOAuthToken(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", &AuthError{
+			return "", &authError{
 				Reason:  "missing_file",
 				Message: fmt.Sprintf("oauth token file missing: %s", path),
 			}
 		}
-		return "", &AuthError{
+		return "", &authError{
 			Reason:  "invalid_json",
 			Message: fmt.Sprintf("parse oauth token file: %v", err),
 		}
@@ -423,7 +370,7 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 	}
 
 	// Token expired or forced: coordinate per canonical path
-	defer lockTokenFile(path)()
+	defer core.LockFile(path + ".lock")()
 
 	// Re-read under lock in case another caller or process already refreshed it
 	reloaded, err := loadOAuthToken(path)
@@ -439,7 +386,7 @@ func ensureAccessToken(ctx context.Context, acct core.AccountConfig, client *htt
 
 	refreshTok := strings.TrimSpace(payload.Token.RefreshToken)
 	if refreshTok == "" {
-		return "", &AuthError{
+		return "", &authError{
 			Reason:  "no_refresh_token",
 			Message: "token expired and no refresh token available; please sign in",
 		}

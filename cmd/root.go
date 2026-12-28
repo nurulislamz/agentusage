@@ -12,14 +12,12 @@ import (
 func NewRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:     "agentusage",
-		Aliases: []string{"agu", "openusage"},
+		Aliases: []string{"agu"},
 		Short:   "agentUsage is a terminal dashboard for monitoring AI coding tool quotas.",
 		Version: version.Version,
 		Run: func(_ *cobra.Command, _ []string) {
 			// Loaded here rather than in main so an unreadable config only fails
-			// the dashboard. Subcommands load their own config, and the ones that
-			// do not need it (help) keep
-			// working — including the ones you reach for to dig yourself out.
+			// the dashboard. Subcommands load their own config, and help keeps working.
 			cfg, err := config.Load()
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
@@ -34,45 +32,26 @@ func NewRootCommand() *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 
 	root.AddGroup(
-		&cobra.Group{
-			ID:    "everyday",
-			Title: "Everyday Commands:",
-		},
-		&cobra.Group{
-			ID:    "admin",
-			Title: "Advanced Service Administration:",
-		},
+		&cobra.Group{ID: "everyday", Title: "Everyday Commands:"},
+		&cobra.Group{ID: "admin", Title: "Advanced Service Administration:"},
 	)
 
-	listCmd := newListCommand()
-	listCmd.GroupID = "everyday"
-	root.AddCommand(listCmd)
-
-	getCmd := newGetCommand()
-	getCmd.GroupID = "everyday"
-	root.AddCommand(getCmd)
-
-	doctorCmd := NewDoctorCommand()
-	doctorCmd.GroupID = "everyday"
-	root.AddCommand(doctorCmd)
-
-	serveCmd := NewServeCommand()
-	serveCmd.GroupID = "everyday"
-	root.AddCommand(serveCmd)
-
-	loginCmd := newLoginCommand()
-	loginCmd.GroupID = "everyday"
-	root.AddCommand(loginCmd)
-
-	logoutCmd := newLogoutCommand()
-	logoutCmd.GroupID = "everyday"
-	root.AddCommand(logoutCmd)
+	for _, c := range []*cobra.Command{
+		newListCommand(),
+		newGetCommand(),
+		newDoctorCommand(),
+		newServeCommand(),
+		newLoginCommand(),
+		newLogoutCommand(),
+	} {
+		c.GroupID = "everyday"
+		root.AddCommand(c)
+	}
 
 	daemonCmd := newDaemonCommand()
 	daemonCmd.GroupID = "admin"
 	root.AddCommand(daemonCmd)
 
 	root.InitDefaultHelpCmd()
-
 	return root
 }

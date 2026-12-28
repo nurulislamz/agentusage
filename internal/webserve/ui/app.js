@@ -10,6 +10,19 @@
   const click = (id) => { const el = $(id); if (el) el.click(); };
   const isOpen = (id) => { const el = $(id); return Boolean(el && !el.hidden); };
 
+  const postForm = async (url, fields) => {
+    const token = sessionStorage.getItem(TOKEN_KEY);
+    const res = await fetch(url, {
+      method: "POST",
+      headers: token ? { Authorization: "Bearer " + token } : {},
+      body: new URLSearchParams(fields),
+      credentials: "same-origin",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "request failed (" + res.status + ")");
+    return data;
+  };
+
   document.addEventListener("htmx:configRequest", (ev) => {
     const token = sessionStorage.getItem(TOKEN_KEY);
     if (token) ev.detail.headers.Authorization = "Bearer " + token;
@@ -127,17 +140,16 @@
     if (sel) sel.scrollIntoView({ block: "nearest" });
   });
 
-  // Provider submenu reordering: move provider groups in the Providers & boxes
-  // submenu via drag handle (PointerEvents) or Up/Down switch buttons; the new order
-  // persists in settings.json, cookies, and localStorage, and syncs dashboard views.
+  // Provider submenu reordering: move provider groups via drag handle
+  // (PointerEvents), ArrowUp/ArrowDown, or Up/Down buttons.
   (function providerSubmenuReorder() {
     let activeDrag = null;
+    let saveTimer = null;
 
     const orderFromDOM = () =>
       [...document.querySelectorAll(".providers-group")]
         .map((el) => el.dataset.provider)
-        .filter(Boolean)
-        .filter((id, i, arr) => arr.indexOf(id) === i);
+        .filter((id, i, arr) => id && arr.indexOf(id) === i);
 
     const updateButtonStates = () => {
       const groups = document.querySelectorAll(".providers-group");
@@ -145,12 +157,12 @@
         const upBtn = g.querySelector('.provider-move-btn[data-move="up"]');
         const downBtn = g.querySelector('.provider-move-btn[data-move="down"]');
         if (upBtn) {
-          upBtn.disabled = (idx === 0);
-          upBtn.setAttribute("aria-disabled", idx === 0 ? "true" : "false");
+          upBtn.disabled = idx === 0;
+          upBtn.setAttribute("aria-disabled", String(idx === 0));
         }
         if (downBtn) {
-          downBtn.disabled = (idx === groups.length - 1);
-          downBtn.setAttribute("aria-disabled", idx === groups.length - 1 ? "true" : "false");
+          downBtn.disabled = idx === groups.length - 1;
+          downBtn.setAttribute("aria-disabled", String(idx === groups.length - 1));
         }
       });
     };
@@ -161,145 +173,68 @@
       setTimeout(() => el.classList.remove("moved-highlight"), 250);
     };
 
-    let saveTimer = null;
     const scheduleSaveOrder = () => {
-      if (saveTimer) clearTimeout(saveTimer);
+      clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {
         saveTimer = null;
-        saveOrder();
+        const order = orderFromDOM();
+        if (order.length < 2) return;
+        postForm("actions/provider-order", { order: order.join("|"), silent: "1" })
+          .then(() => {
+            if (window.htmx) window.htmx.ajax("GET", "partial/app", { target: "#app", swap: "outerHTML" });
+          })
+          .catch(() => {});
       }, 200);
     };
 
-    const saveOrder = () => {
-      const order = orderFromDOM();
-      if (order.length < 2) return;
-
-      const orderStr = order.join("|");
-      try { localStorage.setItem("au_provider_order", orderStr); } catch {}
-
-      const basePath = window.location.pathname.startsWith("/agentusage") ? "/agentusage" : "/";
-      document.cookie = `au_provider_order=${encodeURIComponent(orderStr)}; path=${basePath}; max-age=31536000; SameSite=Lax`;
-
-      fetch("actions/provider-order", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "X-Requested-With": "XMLHttpRequest",
-        },
-        body: new URLSearchParams({ order: orderStr, silent: "1" }),
-      }).then(() => {
-        if (window.htmx) {
-          window.htmx.ajax("GET", "partial/app", { target: "#app", swap: "outerHTML" });
-        }
-      }).catch(() => {});
+    const moveGroup = (group, dir, focusEl) => {
+      const parent = group?.parentElement;
+      if (!parent) return false;
+      const sibling = dir === "up" ? group.previousElementSibling : group.nextElementSibling;
+      if (!sibling || !sibling.classList.contains("providers-group")) return false;
+      parent.insertBefore(dir === "up" ? group : sibling, dir === "up" ? sibling : group);
+      flashGroup(group);
+      updateButtonStates();
+      focusEl?.focus();
+      scheduleSaveOrder();
+      return true;
     };
 
-    // Initial cookie sync from localStorage if needed
-    try {
-      const saved = localStorage.getItem("au_provider_order");
-      if (saved && !document.cookie.includes("au_provider_order=")) {
-        const basePath = window.location.pathname.startsWith("/agentusage") ? "/agentusage" : "/";
-        document.cookie = `au_provider_order=${encodeURIComponent(saved)}; path=${basePath}; max-age=31536000; SameSite=Lax`;
-      }
-    } catch {}
-
-    // Up / Down click handlers for quick and clean switching
     document.body.addEventListener("click", (ev) => {
       const btn = ev.target.closest?.(".provider-move-btn");
       if (!btn) return;
       ev.preventDefault();
       ev.stopPropagation();
-
-      const group = btn.closest(".providers-group");
-      if (!group) return;
-      const dir = btn.dataset.move;
-      const parent = group.parentElement;
-      if (!parent) return;
-
-      if (dir === "up") {
-        const prev = group.previousElementSibling;
-        if (prev && prev.classList.contains("providers-group")) {
-          parent.insertBefore(group, prev);
-          flashGroup(group);
-          updateButtonStates();
-          btn.focus();
-          scheduleSaveOrder();
-        }
-      } else if (dir === "down") {
-        const next = group.nextElementSibling;
-        if (next && next.classList.contains("providers-group")) {
-          parent.insertBefore(next, group);
-          flashGroup(group);
-          updateButtonStates();
-          btn.focus();
-          scheduleSaveOrder();
-        }
-      }
+      moveGroup(btn.closest(".providers-group"), btn.dataset.move, btn);
     });
 
-    // Keyboard ArrowUp / ArrowDown support on drag handle
     document.body.addEventListener("keydown", (ev) => {
       const handle = ev.target.closest?.(".provider-drag-handle");
-      if (!handle) return;
-      const group = handle.closest(".providers-group");
-      if (!group) return;
-      const parent = group.parentElement;
-      if (!parent) return;
-
-      if (ev.key === "ArrowUp") {
-        const prev = group.previousElementSibling;
-        if (prev && prev.classList.contains("providers-group")) {
-          ev.preventDefault();
-          parent.insertBefore(group, prev);
-          handle.focus();
-          flashGroup(group);
-          updateButtonStates();
-          scheduleSaveOrder();
-        }
-      } else if (ev.key === "ArrowDown") {
-        const next = group.nextElementSibling;
-        if (next && next.classList.contains("providers-group")) {
-          ev.preventDefault();
-          parent.insertBefore(next, group);
-          handle.focus();
-          flashGroup(group);
-          updateButtonStates();
-          scheduleSaveOrder();
-        }
+      if (!handle || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
+      if (moveGroup(handle.closest(".providers-group"), ev.key === "ArrowUp" ? "up" : "down", handle)) {
+        ev.preventDefault();
       }
     });
 
-    // PointerEvents-based dragging (works smoothly on mouse, trackpad, and touch)
+    // PointerEvents-based dragging (works on mouse, trackpad, and touch).
     document.body.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0 && ev.pointerType === "mouse") return;
       const handle = ev.target.closest?.(".provider-drag-handle");
-      if (!handle) return;
-
-      const group = handle.closest(".providers-group");
-      if (!group) return;
-      const parent = group.parentElement;
-      if (!parent) return;
+      const group = handle?.closest(".providers-group");
+      if (!group?.parentElement) return;
 
       ev.preventDefault();
       try { handle.setPointerCapture(ev.pointerId); } catch {}
-
-      const initialOrder = orderFromDOM().join("|");
       activeDrag = {
-        pointerId: ev.pointerId,
-        handle,
-        group,
-        parent,
-        initialOrder,
-        hasMoved: false,
+        pointerId: ev.pointerId, handle, group, parent: group.parentElement,
+        initialOrder: orderFromDOM().join("|"), hasMoved: false,
       };
-
       group.classList.add("dragging");
       document.body.classList.add("is-dragging");
     });
 
     document.body.addEventListener("pointermove", (ev) => {
       if (!activeDrag || ev.pointerId !== activeDrag.pointerId) return;
-
       const { group, parent } = activeDrag;
       const groups = Array.from(parent.children).filter((el) => el.classList.contains("providers-group"));
       const idxThis = groups.indexOf(group);
@@ -326,17 +261,12 @@
     });
 
     const finishPointerDrag = (ev) => {
-      if (!activeDrag) return;
-      if (ev && ev.pointerId !== activeDrag.pointerId) return;
-
+      if (!activeDrag || (ev && ev.pointerId !== activeDrag.pointerId)) return;
       const { handle, group, initialOrder, hasMoved } = activeDrag;
       try { handle.releasePointerCapture(activeDrag.pointerId); } catch {}
-
       group.classList.remove("dragging");
       document.body.classList.remove("is-dragging");
-
-      const newOrder = orderFromDOM().join("|");
-      if (hasMoved && newOrder !== initialOrder) {
+      if (hasMoved && orderFromDOM().join("|") !== initialOrder) {
         flashGroup(group);
         scheduleSaveOrder();
       }
@@ -347,7 +277,6 @@
     document.body.addEventListener("pointerup", finishPointerDrag);
     document.body.addEventListener("pointercancel", finishPointerDrag);
 
-    // Sync button states whenever providers panel is swapped by htmx
     document.body.addEventListener("htmx:afterSwap", (ev) => {
       const target = ev.detail.target;
       if (target && (target.id === "providers-content" || target.querySelector?.(".providers-group"))) {
@@ -355,7 +284,6 @@
       }
     });
 
-    // Run once on load
     updateButtonStates();
   })();
 
@@ -363,18 +291,6 @@
   // provider the user pastes a code back, enters one on the page, or just
   // approves. Delegated because the providers panel is re-rendered by htmx.
   (function initSignIn() {
-    const postForm = async (url, fields) => {
-      const token = sessionStorage.getItem(TOKEN_KEY);
-      const res = await fetch(url, {
-        method: "POST",
-        headers: token ? { Authorization: "Bearer " + token } : {},
-        body: new URLSearchParams(fields),
-        credentials: "same-origin",
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "request failed (" + res.status + ")");
-      return data;
-    };
     const say = (row, bad, ...parts) => {
       const el = row.querySelector("[data-reauth-msg]");
       el.replaceChildren(...parts);
@@ -441,31 +357,7 @@
       }
     });
 
-    document.body.addEventListener("click", (ev) => {
-      const btn = ev.target.closest?.("[data-key-start]");
-      if (!btn) return;
-      const form = btn.closest(".providers-row")?.querySelector("[data-key-form]");
-      if (!form) return;
-      form.hidden = !form.hidden;
-      if (!form.hidden) form.querySelector("input").focus();
-    });
-
     document.body.addEventListener("submit", async (ev) => {
-      const keyForm = ev.target.closest?.("[data-key-form]");
-      if (keyForm) {
-        ev.preventDefault();
-        const note = keyForm.querySelector("[data-signin-msg]");
-        try {
-          await postForm("actions/auth/key", { account_id: keyForm.dataset.account, key: keyForm.elements.key.value });
-          keyForm.reset();
-          note.style.color = "";
-          note.textContent = "Saved. Restart the daemon/serve to pick it up.";
-        } catch (err) {
-          note.style.color = "var(--danger, #d92d20)";
-          note.textContent = err.message;
-        }
-        return;
-      }
       const form = ev.target.closest?.("[data-reauth-form]");
       if (!form) return;
       ev.preventDefault();

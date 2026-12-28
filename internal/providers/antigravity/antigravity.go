@@ -3,18 +3,16 @@
 package antigravity
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,8 +22,9 @@ import (
 )
 
 const (
-	providerID       = "antigravity"
-	defaultAccountID = "antigravity"
+	providerID        = "antigravity"
+	defaultAccountID  = "antigravity"
+	nearLimitFraction = 0.15
 )
 
 // Provider exposes Antigravity quota via retrieveUserQuotaSummary.
@@ -70,17 +69,13 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	}
 
 	var sf quotaPayload
-	if !shared.ReadJSON(resolveStatusFilePath(acct), &sf) {
-		sf = quotaPayload{}
-	}
-	setIdentity(&snap, sf)
 	if model := acct.Hint("model", ""); model != "" {
 		snap.SetAttribute("model", model)
 		sf.Model.DisplayName = model
 	}
 
 	accessToken, err := ensureAccessToken(ctx, acct, p.Client(), false)
-	var authErr *AuthError
+	var authErr *authError
 	switch {
 	case errors.As(err, &authErr):
 		return fail(core.StatusAuth, "Antigravity OAuth token unavailable", "auth_error", authErr.Message)
@@ -131,37 +126,96 @@ func (p *Provider) Fetch(ctx context.Context, acct core.AccountConfig) (core.Usa
 	return snap, nil
 }
 
-func resolveStatusFilePath(acct core.AccountConfig) string {
-	if p := strings.TrimSpace(acct.Path("status_file", "")); p != "" {
-		return p
+type quota struct {
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	ResetTime         string   `json:"reset_time,omitempty"`
+	ResetInSeconds    *int64   `json:"reset_in_seconds,omitempty"`
+	Disabled          bool     `json:"disabled,omitempty"`
+}
+
+func (q *quota) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) > 0 && data[0] != '{' {
+		return json.Unmarshal(data, &q.RemainingFraction)
 	}
-	stateDir, err := config.DefaultStateDir()
-	if err != nil || stateDir == "" {
-		return ""
+	type plain quota
+	return json.Unmarshal(data, (*plain)(q))
+}
+
+func (q quota) resetAt(receivedAt time.Time) time.Time {
+	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(q.ResetTime)); err == nil {
+		return t.UTC()
 	}
-	for _, name := range []string{"antigravity-" + boxName(acct) + "-status.json", "antigravity-status.json"} {
-		if _, err := os.Stat(filepath.Join(stateDir, name)); err == nil {
-			return filepath.Join(stateDir, name)
+	if q.ResetInSeconds != nil && *q.ResetInSeconds > 0 {
+		return receivedAt.Add(time.Duration(*q.ResetInSeconds) * time.Second)
+	}
+	return time.Time{}
+}
+
+func containsAny(s string, subs ...string) bool {
+	return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })
+}
+
+func fractionStatus(remaining float64) core.Status {
+	switch {
+	case remaining <= 0:
+		return core.StatusLimited
+	case remaining < nearLimitFraction:
+		return core.StatusNearLimit
+	}
+	return core.StatusOK
+}
+
+func worstQuota(quotas map[string]quota, keywords ...string) (worst float64, found bool) {
+	worst = 1
+	for name, q := range quotas {
+		if q.RemainingFraction == nil || q.Disabled || (len(keywords) > 0 && !containsAny(shared.SanitizeMetricName(name), keywords...)) {
+			continue
 		}
+		worst, found = min(worst, max(*q.RemainingFraction, 0)), true
 	}
-	return ""
+	return worst, found
+}
+
+func applyQuota(snap *core.UsageSnapshot, name string, q quota, receivedAt, now time.Time) (key string, remaining float64, ok bool) {
+	if q.RemainingFraction == nil {
+		return "", 0, false
+	}
+	remaining = min(max(*q.RemainingFraction, 0), 1)
+	clean := shared.SanitizeMetricName(name)
+	window, period := "quota", time.Duration(0)
+	if strings.Contains(clean, "5h") {
+		window, period = "5h", 5*time.Hour
+	} else if containsAny(clean, "weekly", "7d") {
+		window, period = "7d", 7*24*time.Hour
+	}
+	reset := q.resetAt(receivedAt)
+	if !reset.IsZero() && period > 0 && reset.Before(now) {
+		for reset.Before(now) {
+			reset = reset.Add(period)
+		}
+		remaining = 1
+	}
+	key = "quota_" + clean
+	snap.Metrics[key] = shared.Percent(remaining*100, window)
+	if !reset.IsZero() {
+		snap.Resets[key] = reset
+	}
+	return key, remaining, true
 }
 
 func projectSnapshot(snap *core.UsageSnapshot, payload quotaPayload) {
 	snap.EnsureMaps()
-	setIdentity(snap, payload)
+	snap.SetAttribute("plan_tier", payload.PlanTier)
+	snap.SetAttribute("model", cmp.Or(payload.Model.DisplayName, payload.Model.ID))
 	if payload.ReceivedAt.IsZero() {
 		payload.ReceivedAt = time.Now()
 	}
 	snap.Timestamp = payload.ReceivedAt.UTC()
-	snap.Status = statusFromQuota(snap, payload)
-	projectQuotaMetrics(snap, payload)
+	overall, status := evaluateQuota(snap, payload)
+	snap.Status = status
+	projectQuotaMetrics(snap, payload, overall)
 	snap.Message = cmp.Or(snap.Message, "Antigravity quota")
-}
-
-func setIdentity(snap *core.UsageSnapshot, payload quotaPayload) {
-	snap.SetAttribute("plan_tier", payload.PlanTier)
-	snap.SetAttribute("model", cmp.Or(payload.Model.DisplayName, payload.Model.ID))
 }
 
 // Gemini and Claude/GPT models draw on separate quota pools.
@@ -174,38 +228,41 @@ var (
 func activePool(snap *core.UsageSnapshot, payload quotaPayload) []string {
 	model := strings.ToLower(core.FirstNonEmpty(payload.Model.DisplayName, snap.Attributes["model"], payload.Model.ID))
 	switch {
-	case shared.ContainsAny(model, geminiPool...):
+	case containsAny(model, geminiPool...):
 		return geminiPool
-	case shared.ContainsAny(model, claudePool...), strings.Contains(model, "gpt"):
+	case containsAny(model, claudePool...), strings.Contains(model, "gpt"):
 		return claudePool
 	}
 	return nil
 }
 
-// overallQuota is the share left for the active model's pool. With no known
-// model it is the healthier pool's, since either can still be used, or the
-// worst bucket when the names match neither pool.
-func overallQuota(snap *core.UsageSnapshot, payload quotaPayload) float64 {
+// evaluateQuota returns the overall remaining share (0-1) and derived status.
+// With an active model its pool governs both; with both pools present and no
+// active model the healthier pool governs (since either can still be used);
+// otherwise the worst bucket across all pools governs.
+func evaluateQuota(snap *core.UsageSnapshot, payload quotaPayload) (float64, core.Status) {
 	if pool := activePool(snap, payload); pool != nil {
-		if remaining, ok := shared.WorstQuota(payload.Quota, pool...); ok {
-			return remaining
+		if remaining, ok := worstQuota(payload.Quota, pool...); ok {
+			return remaining, fractionStatus(remaining)
 		}
 	}
-	gemini, hasGemini := shared.WorstQuota(payload.Quota, geminiPool...)
-	claude, hasClaude := shared.WorstQuota(payload.Quota, claudePool...)
-	switch {
-	case hasGemini && hasClaude:
-		return max(gemini, claude)
-	case hasGemini:
-		return gemini
-	case hasClaude:
-		return claude
+	gemini, hasGemini := worstQuota(payload.Quota, geminiPool...)
+	claude, hasClaude := worstQuota(payload.Quota, claudePool...)
+	if hasGemini && hasClaude {
+		best := max(gemini, claude)
+		return best, fractionStatus(best)
 	}
-	worst, _ := shared.WorstQuota(payload.Quota)
-	return worst
+	worst, _ := worstQuota(payload.Quota)
+	switch {
+	case hasGemini:
+		return gemini, fractionStatus(worst)
+	case hasClaude:
+		return claude, fractionStatus(worst)
+	}
+	return worst, fractionStatus(worst)
 }
 
-func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload) {
+func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload, overall float64) {
 	now := time.Now().UTC()
 	receivedAt := payload.ReceivedAt
 	if receivedAt.IsZero() {
@@ -214,18 +271,20 @@ func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload) {
 	pool := activePool(snap, payload)
 	worst, worstName, worstActive := 2.0, "", false
 	for _, name := range slices.Sorted(maps.Keys(payload.Quota)) {
-		quota := payload.Quota[name]
-		key, remaining, ok := shared.ApplyQuota(snap, name, quota, receivedAt, now)
+		q := payload.Quota[name]
+		key, remaining, ok := applyQuota(snap, name, q, receivedAt, now)
 		if !ok {
 			continue
 		}
 		// Widgets know the third-party pool by its Claude name too.
 		if window, isThirdParty := strings.CutPrefix(key, "quota_3p_"); isThirdParty && (window == "5h" || window == "weekly") {
 			snap.Metrics["quota_claude_"+window] = snap.Metrics[key]
-			shared.SetReset(snap, "quota_claude_"+window, snap.Resets[key])
+			if !snap.Resets[key].IsZero() {
+				snap.Resets["quota_claude_"+window] = snap.Resets[key]
+			}
 		}
-		active := pool == nil || shared.ContainsAny(strings.ToLower(name), pool...)
-		if !quota.Disabled && ((active && !worstActive) || (active == worstActive && remaining < worst)) {
+		active := pool == nil || containsAny(strings.ToLower(name), pool...)
+		if !q.Disabled && ((active && !worstActive) || (active == worstActive && remaining < worst)) {
 			worst, worstName, worstActive = remaining, name, active
 		}
 	}
@@ -248,21 +307,11 @@ func projectQuotaMetrics(snap *core.UsageSnapshot, payload quotaPayload) {
 	}
 
 	if worstName != "" {
-		snap.Metrics["quota"] = shared.Percent(overallQuota(snap, payload)*100, "quota")
-		shared.SetReset(snap, "quota", payload.Quota[worstName].ResetAt(receivedAt))
+		snap.Metrics["quota"] = shared.Percent(overall*100, "quota")
+		if reset := payload.Quota[worstName].resetAt(receivedAt); !reset.IsZero() {
+			snap.Resets["quota"] = reset
+		}
 	}
-}
-
-func statusFromQuota(snap *core.UsageSnapshot, payload quotaPayload) core.Status {
-	_, hasGemini := shared.WorstQuota(payload.Quota, geminiPool...)
-	_, hasClaude := shared.WorstQuota(payload.Quota, claudePool...)
-	_, hasActive := shared.WorstQuota(payload.Quota, activePool(snap, payload)...)
-	if activePool(snap, payload) != nil && hasActive || hasGemini && hasClaude {
-		return shared.FractionStatus(overallQuota(snap, payload))
-	}
-	// Without a usable pool to fall back on, any exhausted bucket counts.
-	worst, _ := shared.WorstQuota(payload.Quota)
-	return shared.FractionStatus(worst)
 }
 
 // fetchAvailableModels reports only each model's binding limit, so while the
@@ -301,76 +350,5 @@ func applyWeeklyResetMemory(snap *core.UsageSnapshot, path string, now time.Time
 	if !shared.ReadJSON(path, &cached) || !cached.GeminiWeeklyReset.After(now) {
 		return
 	}
-	shared.SetReset(snap, key, cached.GeminiWeeklyReset)
-}
-
-// boxPings is one box's line of the agy-box ping log.
-type boxPings struct {
-	seconds  float64
-	lastPing int64
-	success  int
-}
-
-// readPingLog totals ~/.local/state/agentusage/agy-pings.log: ping counts by
-// label set, and each box's latest ping.
-func readPingLog() (counts map[string]int64, boxes map[string]boxPings) {
-	counts, boxes = map[string]int64{}, map[string]boxPings{}
-	home, _ := os.UserHomeDir()
-	data, err := os.ReadFile(filepath.Join(home, ".local", "state", "agentusage", "agy-pings.log"))
-	if home == "" || err != nil {
-		return counts, boxes
-	}
-	for line := range strings.Lines(string(data)) {
-		parts := strings.Fields(line)
-		if len(parts) < 5 {
-			continue
-		}
-		f := map[string]string{"box": "default", "account": "antigravity", "reason": "unknown", "status": "success"}
-		for _, part := range parts[1:] {
-			if k, v, ok := strings.Cut(part, "="); ok && v != "" {
-				f[k] = v
-			}
-		}
-		counts[fmt.Sprintf("box=%q,account_id=%q,reason=%q,status=%q", f["box"], f["account"], f["reason"], f["status"])]++
-		b := boxes[f["box"]]
-		ms, _ := strconv.ParseInt(f["duration_ms"], 10, 64)
-		b.seconds = float64(ms) / 1000
-		if at, _ := time.Parse(time.RFC3339, parts[0]); at.Unix() >= b.lastPing {
-			b.lastPing, b.success = at.Unix(), 0
-			if f["status"] == "success" {
-				b.success = 1
-			}
-		}
-		boxes[f["box"]] = b
-	}
-	return counts, boxes
-}
-
-// WritePrometheusMetrics serializes recorded agy-box pings to w in Prometheus format.
-func WritePrometheusMetrics(w io.Writer) {
-	counts, boxes := readPingLog()
-	family := func(name, kind, help string) {
-		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
-	}
-	family("agy_box_pings_total", "counter", "Total count of agy-box ping invocations")
-	for _, labels := range slices.Sorted(maps.Keys(counts)) {
-		fmt.Fprintf(w, "agy_box_pings_total{%s} %d\n", labels, counts[labels])
-	}
-	names := slices.Sorted(maps.Keys(boxes))
-	family("agy_box_ping_duration_seconds", "gauge", "Duration of last agy-box ping in seconds")
-	for _, b := range names {
-		fmt.Fprintf(w, "agy_box_ping_duration_seconds{box=%q} %.4f\n", b, boxes[b].seconds)
-	}
-	family("agy_box_last_ping_timestamp_seconds", "gauge", "Unix timestamp of last agy-box ping")
-	for _, b := range names {
-		if boxes[b].lastPing > 0 {
-			fmt.Fprintf(w, "agy_box_last_ping_timestamp_seconds{box=%q} %d\n", b, boxes[b].lastPing)
-		}
-	}
-	family("agy_box_last_ping_status", "gauge", "Status of last agy-box ping (1=success, 0=error)")
-	for _, b := range names {
-		if boxes[b].lastPing > 0 {
-			fmt.Fprintf(w, "agy_box_last_ping_status{box=%q} %d\n", b, boxes[b].success)
-		}
-	}
+	snap.Resets[key] = cached.GeminiWeeklyReset
 }

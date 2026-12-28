@@ -22,7 +22,7 @@ box_status() {
 box_init() {
   local dir="$1"
   mkdir -p "$dir/.cursor" "$dir/.config/cursor" "$dir/.config/Cursor" \
-           "$HOME/.config/cursor" "$HOME/.config/Cursor" "$HOME/.local/state/openusage"
+           "$HOME/.config/cursor" "$HOME/.config/Cursor"
 }
 
 box_dispatch "Cursor" box_status box_init nurulz "$@"
@@ -43,7 +43,6 @@ exec "$BWRAP_BIN" \
   --bind "$PROFILE_DIR/.cursor" "$HOME/.cursor" \
   --bind "$PROFILE_DIR/.config/cursor" "$HOME/.config/cursor" \
   --bind "$PROFILE_DIR/.config/Cursor" "$HOME/.config/Cursor" \
-  --bind "$HOME/.local/state/openusage" "$HOME/.local/state/openusage" \
   --setenv HOME "$HOME" \
   --setenv AGENT_CLI_CREDENTIAL_STORE file \
   --setenv CURSOR_ACCOUNT "$ACCOUNT" \

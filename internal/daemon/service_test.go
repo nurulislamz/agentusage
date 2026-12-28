@@ -26,7 +26,6 @@ func testManager(t *testing.T) (ServiceManager, *[]string) {
 }
 
 func TestServiceManager_InstallAndUninstall(t *testing.T) {
-	t.Setenv("AGENTUSAGE_DEBUG", `1`)
 	m, commands := testManager(t)
 	if err := m.Install(); err != nil {
 		t.Fatal(err)
@@ -37,17 +36,11 @@ func TestServiceManager_InstallAndUninstall(t *testing.T) {
 	unit, _ := os.ReadFile(m.unitPath)
 	for _, text := range []string{
 		"ExecStart=/usr/local/bin/agentusage daemon run --socket-path /tmp/agentusage.sock\n",
-		"EnvironmentFile=-" + m.envFilePath(), "Environment=PATH=%h/.local/bin:%h/bin:",
+		"Environment=PATH=%h/.local/bin:%h/bin:",
 	} {
 		if !strings.Contains(string(unit), text) {
 			t.Errorf("unit lacks %q:\n%s", text, unit)
 		}
-	}
-	if strings.Contains(string(unit), "AGENTUSAGE_DEBUG=") {
-		t.Error("the unit file should not inline env vars")
-	}
-	if env, err := os.ReadFile(m.envFilePath()); err != nil || !strings.Contains(string(env), `AGENTUSAGE_DEBUG="1"`) {
-		t.Errorf("env file = %q, %v", env, err)
 	}
 	if !m.IsInstalled() {
 		t.Error("service should be installed")
@@ -64,36 +57,11 @@ func TestServiceManager_InstallErrors(t *testing.T) {
 		t.Errorf("transient executable: %v", err)
 	}
 	m, commands := testManager(t)
-	if err := os.WriteFile(filepath.Dir(m.unitPath), nil, 0o600); err != nil { // a file where the directory goes
+	if err := os.WriteFile(filepath.Dir(m.unitPath), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if m.Install() == nil || len(*commands) != 0 {
 		t.Error("expected an error before any command runs")
-	}
-}
-
-func TestLoadServiceEnv(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("AGENTUSAGE_DEBUG", `a "b" \c`)
-	t.Setenv("UNRELATED_ENV", "ignore-me")
-	m, err := NewServiceManager("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(m.stateDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeServiceEnvFile(m.envFilePath()); err != nil {
-		t.Fatal(err)
-	}
-	if data, _ := os.ReadFile(m.envFilePath()); strings.Contains(string(data), "UNRELATED_ENV") {
-		t.Errorf("env file has unrelated variables:\n%s", data)
-	}
-	LoadServiceEnv() // must be quiet about variables that are set
-	os.Unsetenv("AGENTUSAGE_DEBUG")
-	LoadServiceEnv()
-	if got := os.Getenv("AGENTUSAGE_DEBUG"); got != `a "b" \c` {
-		t.Errorf("AGENTUSAGE_DEBUG = %q", got)
 	}
 }
 
@@ -113,7 +81,7 @@ func TestServiceStatus(t *testing.T) {
 	if got := lastErrorLine(m.logPath("stderr")); got != "second one" {
 		t.Errorf("lastErrorLine = %q", got)
 	}
-	if got := StartupDiagnostics(m); !strings.Contains(got, "service_installed=false") || !strings.Contains(got, "Error: second one\ntail") {
+	if got := startupDiagnostics(m); !strings.Contains(got, "service_installed=false") || !strings.Contains(got, "Error: second one\ntail") {
 		t.Errorf("diagnostics = %s", got)
 	}
 	if got := tailLines("a\nb\nc\n", 2); got != "b\nc" {
@@ -134,27 +102,16 @@ func TestParseLSOF(t *testing.T) {
 }
 
 func TestStableExecutable(t *testing.T) {
-	for path, transient := range map[string]bool{
-		"": true, "  ": true,
-		"/tmp/go-build1234/exe/main":                true,
-		"/home/user/.cache/go-build/e9/agentusage":  true,
-		filepath.Join(os.TempDir(), "x/agentusage"): true,
-		"/usr/local/bin/agentusage":                 false,
-	} {
-		if got := isTransientExecutablePath(path); got != transient {
-			t.Errorf("isTransientExecutablePath(%q) = %v", path, got)
-		}
-	}
-	if got := ResolveStableExecutable("/usr/local/bin/agentusage"); got != "/usr/local/bin/agentusage" {
+	if got := resolveStableExecutable("/usr/local/bin/agentusage"); got != "/usr/local/bin/agentusage" {
 		t.Errorf("stable path changed to %q", got)
 	}
 }
 
-func TestRunCommand(t *testing.T) {
-	if out, err := RunCommand("go", "version"); err != nil || !strings.HasPrefix(out, "go version") {
+func TestExecCommand(t *testing.T) {
+	if out, err := execCommand("go", "version"); err != nil || !strings.HasPrefix(out, "go version") {
 		t.Errorf("go version = %q, %v", out, err)
 	}
-	if _, err := RunCommand("go", "no-such-command"); err == nil {
+	if _, err := execCommand("go", "no-such-command"); err == nil {
 		t.Error("expected an error from a failing command")
 	}
 }

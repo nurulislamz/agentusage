@@ -10,24 +10,22 @@ import (
 	"github.com/nurulislamz/agentusage/internal/view"
 )
 
-// ProviderPanelRow is one account row in the providers dropdown.
-type ProviderPanelRow struct {
+// providerPanelRow is one account row in the providers dropdown.
+type providerPanelRow struct {
 	AccountID   string
 	Status      core.Status
 	StatusBadge string
 	Tone        view.Tone
 	Enabled     bool
-	// NeedsKey: AUTH_REQUIRED on an API-key provider; the row offers a key box.
-	NeedsKey bool
 	// CanReauth: the row offers a browser sign-in.
 	CanReauth bool
 }
 
-// ProviderPanelGroup groups dropdown rows under their provider.
-type ProviderPanelGroup struct {
+// providerPanelGroup groups dropdown rows under their provider.
+type providerPanelGroup struct {
 	ProviderID   string
 	ProviderName string
-	Rows         []ProviderPanelRow
+	Rows         []providerPanelRow
 	// SignInNote, when set, says why to sign in.
 	SignInNote string
 
@@ -58,7 +56,7 @@ func (s *Server) panelProviders(env Envelope) map[string]string {
 
 // providerPanelGroups lists the accounts for the dropdown that shows, hides
 // and removes them. order holds provider IDs the user dragged to the front.
-func (s *Server) providerPanelGroups(env Envelope, order []string) []*ProviderPanelGroup {
+func (s *Server) providerPanelGroups(env Envelope, order []string) []*providerPanelGroup {
 	hidden := map[string]bool{}
 	for _, p := range s.collector.cfg.Load().Dashboard.Providers {
 		hidden[p.AccountID] = !p.Enabled
@@ -67,13 +65,12 @@ func (s *Server) providerPanelGroups(env Envelope, order []string) []*ProviderPa
 	for _, snap := range env.Snapshots {
 		status[snap.AccountID] = view.Build(snap, view.Options{})
 	}
-	keyed := apiKeyProviders()
-	groups := map[string]*ProviderPanelGroup{}
-	var out []*ProviderPanelGroup
+	groups := map[string]*providerPanelGroup{}
+	var out []*providerPanelGroup
 	for id, pid := range s.panelProviders(env) {
 		g := groups[pid]
 		if g == nil {
-			g = &ProviderPanelGroup{ProviderID: pid, ProviderName: view.ProviderName(pid)}
+			g = &providerPanelGroup{ProviderID: pid, ProviderName: view.ProviderName(pid)}
 			if pid == "claude_code" {
 				g.SignInNote = claudeSignInNote(env)
 			}
@@ -81,10 +78,9 @@ func (s *Server) providerPanelGroups(env Envelope, order []string) []*ProviderPa
 			out = append(out, g)
 		}
 		acct := status[id]
-		g.Rows = append(g.Rows, ProviderPanelRow{
+		g.Rows = append(g.Rows, providerPanelRow{
 			AccountID: id, Status: acct.Status, StatusBadge: acct.Badge, Tone: acct.Tone,
 			Enabled:   !hidden[id],
-			NeedsKey:  acct.Status == core.StatusAuth && keyed[pid],
 			CanReauth: slices.Contains(reauthProviders, pid),
 		})
 	}
@@ -96,7 +92,7 @@ func (s *Server) providerPanelGroups(env Envelope, order []string) []*ProviderPa
 			}
 		}
 		g.shown = float64(visible) / float64(len(g.Rows))
-		slices.SortFunc(g.Rows, func(a, b ProviderPanelRow) int {
+		slices.SortFunc(g.Rows, func(a, b providerPanelRow) int {
 			if a.Enabled != b.Enabled {
 				if a.Enabled {
 					return -1
@@ -106,13 +102,13 @@ func (s *Server) providerPanelGroups(env Envelope, order []string) []*ProviderPa
 			return cmp.Compare(a.AccountID, b.AccountID)
 		})
 	}
-	rank := func(g *ProviderPanelGroup) int {
+	rank := func(g *providerPanelGroup) int {
 		if i := slices.Index(order, g.ProviderID); i >= 0 {
 			return i
 		}
 		return len(order)
 	}
-	slices.SortFunc(out, func(a, b *ProviderPanelGroup) int {
+	slices.SortFunc(out, func(a, b *providerPanelGroup) int {
 		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(b.shown, a.shown),
 			cmp.Compare(a.ProviderName, b.ProviderName), cmp.Compare(a.ProviderID, b.ProviderID))
 	})
@@ -161,7 +157,7 @@ func (s *Server) deleteAccount(id string) error {
 		if err := config.Save(cfg); err != nil {
 			return err
 		}
-		_ = config.DeleteCredential(id) // the account is gone from settings either way
+		_ = config.DeleteOAuthToken(id) // the account is gone from settings either way
 		return nil
 	}, change)
 }

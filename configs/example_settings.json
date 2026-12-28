@@ -7,35 +7,19 @@
   "theme": "Gruvbox",
   "dashboard": {
     "usage_mode": "remaining",
-    "hide_costs": null,
     "providers": [
       {
         "account_id": "claude-code",
         "enabled": true
       },
       {
-        "account_id": "openrouter",
-        "enabled": false
+        "account_id": "codex-cli",
+        "enabled": true
       }
     ]
   },
   "auto_detect": true,
   "accounts": [
-    {
-      "id": "openrouter",
-      "provider": "openrouter",
-      "api_key_env": "OPENROUTER_API_KEY"
-    },
-    {
-      "id": "deepseek",
-      "provider": "deepseek",
-      "api_key_env": "DEEPSEEK_API_KEY"
-    },
-    {
-      "id": "gemini-cli",
-      "provider": "gemini_cli",
-      "binary": "gemini"
-    },
     {
       "id": "antigravity",
       "provider": "antigravity",
@@ -43,9 +27,10 @@
       "binary": "agy"
     },
     {
-      "id": "copilot",
-      "provider": "copilot",
-      "binary": "gh"
+      "id": "codex-cli",
+      "provider": "codex",
+      "auth": "local",
+      "binary": "codex"
     }
   ],
   "auto_detected_accounts": [],

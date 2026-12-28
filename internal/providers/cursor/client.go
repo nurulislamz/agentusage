@@ -24,11 +24,13 @@ const (
 // errSessionExpired reports that Cursor rejected the stored session token.
 var errSessionExpired = errors.New("cursor: session token rejected")
 
-// Client talks to Cursor DashboardService over Connect JSON.
-type Client struct {
+// client talks to Cursor DashboardService over Connect JSON.
+type client struct {
 	baseURL    string
 	httpClient *http.Client
 }
+
+var defaultCursorHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 type planUsageBlock struct {
 	AutoPercentUsed  *float64 `json:"autoPercentUsed"`
@@ -63,7 +65,7 @@ type livePlanUsage struct {
 	PlanName string
 }
 
-func (c *Client) dashboardPOST(ctx context.Context, token, method string, dest any) error {
+func (c *client) dashboardPOST(ctx context.Context, token, method string, dest any) error {
 	_, err := shared.Request(ctx, c.httpClient, http.MethodPost, c.baseURL+"/aiserver.v1.DashboardService/"+method,
 		token, map[string]string{"Connect-Protocol-Version": "1"}, struct{}{}, dest)
 	var httpErr *shared.HTTPError
@@ -76,7 +78,7 @@ func (c *Client) dashboardPOST(ctx context.Context, token, method string, dest a
 	return nil
 }
 
-func (c *Client) fetchLivePlanUsage(ctx context.Context, token string) (livePlanUsage, error) {
+func (c *client) fetchLivePlanUsage(ctx context.Context, token string) (livePlanUsage, error) {
 	var period periodUsageResponse
 	if err := c.dashboardPOST(ctx, token, "GetCurrentPeriodUsage", &period); err != nil {
 		return livePlanUsage{}, err
@@ -159,11 +161,11 @@ func authFileCandidates(acct core.AccountConfig) []string {
 	return out
 }
 
-func NewClient(baseURL string, httpClient *http.Client) *Client {
+func newClient(baseURL string, httpClient *http.Client) *client {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
+		httpClient = defaultCursorHTTPClient
 	}
-	return &Client{
+	return &client{
 		baseURL:    strings.TrimRight(cmp.Or(strings.TrimSpace(baseURL), defaultCursorAPIBase), "/"),
 		httpClient: httpClient,
 	}

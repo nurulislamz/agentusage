@@ -16,11 +16,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/daemon"
 	"github.com/nurulislamz/agentusage/internal/detect"
-	"github.com/nurulislamz/agentusage/internal/providers"
 	"github.com/nurulislamz/agentusage/internal/providers/claude_code"
 )
 
@@ -48,31 +46,6 @@ func claudeSignInNote(env Envelope) string {
 		}
 	}
 	return "Live 5h/7d quota unavailable — sign in to Claude"
-}
-
-// apiKeyProviders returns provider IDs that authenticate with a pasted API key.
-func apiKeyProviders() map[string]bool {
-	out := make(map[string]bool)
-	for _, p := range providers.AllProviders() {
-		out[p.ID()] = p.Spec().APIKey
-	}
-	return out
-}
-
-// handleAuthKey stores a pasted API key for an account the panel lists. The
-// key is written to credentials.json (0600) and never echoed back.
-func (s *Server) handleAuthKey(w http.ResponseWriter, r *http.Request) error {
-	id, key := param(r, "account_id"), strings.TrimSpace(r.PostFormValue("key"))
-	if id == "" || key == "" {
-		return badRequest("account and key are required")
-	}
-	if !apiKeyProviders()[s.panelProviders(s.envelopeOrError())[id]] {
-		return badRequest("account does not take an API key")
-	}
-	if err := config.SaveCredential(id, key); err != nil {
-		return err
-	}
-	return writeJSON(w, map[string]string{"status": "saved"})
 }
 
 // reauthProviders are the providers with a browser sign-in.

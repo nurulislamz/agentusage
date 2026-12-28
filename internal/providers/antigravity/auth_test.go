@@ -111,49 +111,15 @@ func TestTokenFilePath_Variations(t *testing.T) {
 	}
 }
 
-func TestBoxName_Variations(t *testing.T) {
-	// 1. Runtime hint
-	acct1 := core.AccountConfig{
-		RuntimeHints: map[string]string{"box_name": "hint-box"},
+func TestBoxFromAccount(t *testing.T) {
+	if got := boxFromAccount(core.AccountConfig{RuntimeHints: map[string]string{"box_name": "hint-box"}}); got != "hint-box" {
+		t.Errorf("boxFromAccount(hint) = %q, want hint-box", got)
 	}
-	if got := boxName(acct1); got != "hint-box" {
-		t.Errorf("boxName(hint) = %q, want hint-box", got)
+	if got := boxFromAccount(core.AccountConfig{ID: "antigravity-id-box"}); got != "id-box" {
+		t.Errorf("boxFromAccount(id prefix) = %q, want id-box", got)
 	}
-
-	// 2. Account ID prefix
-	acct2 := core.AccountConfig{
-		ID: "antigravity-id-box",
-	}
-	if got := boxName(acct2); got != "id-box" {
-		t.Errorf("boxName(id prefix) = %q, want id-box", got)
-	}
-
-	// 3. Config directory path with .agy-containers
-	acct3 := core.AccountConfig{
-		ProviderPaths: map[string]string{
-			"config_dir": "/home/user/.agy-containers/dir-box/.gemini/antigravity-cli",
-		},
-	}
-	if got := boxName(acct3); got != "dir-box" {
-		t.Errorf("boxName(config_dir container) = %q, want dir-box", got)
-	}
-
-	// 4. Config directory path without .agy-containers
-	acct4 := core.AccountConfig{
-		ProviderPaths: map[string]string{
-			"config_dir": "/home/user/.gemini/antigravity-cli",
-		},
-	}
-	if got := boxName(acct4); got != "" {
-		t.Errorf("boxName(no container) = %q, want empty string", got)
-	}
-
-	// 5. Empty account config
-	acct5 := core.AccountConfig{
-		ID: "arbitrary-id",
-	}
-	if got := boxName(acct5); got != "" {
-		t.Errorf("boxName(arbitrary) = %q, want empty string", got)
+	if got := boxFromAccount(core.AccountConfig{ID: "arbitrary-id"}); got != "" {
+		t.Errorf("boxFromAccount(arbitrary) = %q, want empty string", got)
 	}
 }
 
@@ -375,9 +341,9 @@ func TestRefreshAccessToken_Branches(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on invalid_grant")
 	}
-	var authErr *AuthError
-	if !errors.As(err, &authErr) || !strings.Contains(err.Error(), "invalid_grant") {
-		t.Errorf("expected AuthError with invalid_grant, got %v", err)
+	var ae *authError
+	if !errors.As(err, &ae) || !strings.Contains(err.Error(), "invalid_grant") {
+		t.Errorf("expected authError with invalid_grant, got %v", err)
 	}
 
 	// Server error 500 case (retryable, bounded backoff)
@@ -423,7 +389,7 @@ func TestEnsureAccessToken_Flows(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on missing token file")
 	}
-	var aErr *AuthError
+	var aErr *authError
 	if !errors.As(err, &aErr) || !strings.Contains(err.Error(), "missing") {
 		t.Errorf("expected missing file error, got %v", err)
 	}
@@ -443,8 +409,6 @@ func TestEnsureAccessToken_Flows(t *testing.T) {
 	writeTestToken(t, tokenPath, "expired-token", "2020-01-01T00:00:00Z", "my-refresh-token")
 	t.Setenv(oauthClientIDEnv, "")
 	t.Setenv(oauthClientSecretEnv, "")
-	t.Setenv(oauthClientIDEnvAlias, "")
-	t.Setenv(oauthClientSecretEnvAlias, "")
 	wantID := "1071006060591-abc123x." + "apps." + "googleusercontent" + ".com"
 	wantSecret := "GO" + "CSPX-" + "ZZZTESTSECRETVALUE1234567890"
 	cliBin2 := filepath.Join(t.TempDir(), "agy")
@@ -706,7 +670,7 @@ func TestWrongClientPairing(t *testing.T) {
 // agy 1.6 leaves the old sign-in in place and signs in to a second file, using
 // another OAuth client. Both kinds must keep renewing side by side.
 func TestUnifiedSignIn(t *testing.T) {
-	for _, env := range []string{oauthClientIDEnv, oauthClientSecretEnv, oauthClientIDEnvAlias, oauthClientSecretEnvAlias} {
+	for _, env := range []string{oauthClientIDEnv, oauthClientSecretEnv} {
 		t.Setenv(env, "")
 	}
 	resetCLIOAuthClientCache()

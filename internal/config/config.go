@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -21,10 +20,6 @@ type UIConfig struct {
 type DashboardProviderConfig struct {
 	AccountID string `json:"account_id"`
 	Enabled   bool   `json:"enabled"`
-	// HideCosts overrides the dashboard-level setting for this account.
-	// nil means "fall through to DashboardConfig.HideCosts (and then to the
-	// plan-aware auto policy)".
-	HideCosts *bool `json:"hide_costs,omitempty"`
 }
 
 const (
@@ -33,34 +28,22 @@ const (
 )
 
 func (p *DashboardProviderConfig) UnmarshalJSON(data []byte) error {
-	type rawDashboardProviderConfig struct {
+	var raw struct {
 		AccountID string `json:"account_id"`
 		Enabled   *bool  `json:"enabled"`
-		HideCosts *bool  `json:"hide_costs"`
 	}
-
-	var raw rawDashboardProviderConfig
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-
 	p.AccountID = raw.AccountID
-	p.Enabled = true
-	if raw.Enabled != nil {
-		p.Enabled = *raw.Enabled
-	}
-	p.HideCosts = raw.HideCosts
+	p.Enabled = raw.Enabled == nil || *raw.Enabled
 	return nil
 }
 
 type DashboardConfig struct {
-	Providers []DashboardProviderConfig `json:"providers"`
-	UsageMode string                    `json:"usage_mode,omitempty"`
-	// HideCosts is the global default for suppressing monetary metrics.
-	// nil means "fall through to the plan-aware auto policy" (see
-	// core.ResolveHideCosts).
-	HideCosts     *bool    `json:"hide_costs,omitempty"`
-	ProviderOrder []string `json:"provider_order,omitempty"`
+	Providers     []DashboardProviderConfig `json:"providers"`
+	UsageMode     string                    `json:"usage_mode,omitempty"`
+	ProviderOrder []string                  `json:"provider_order,omitempty"`
 }
 
 // ServeConfig configures the local web dashboard started by `agentusage serve`.
@@ -101,9 +84,7 @@ func DefaultConfig() Config {
 	}
 }
 
-// ConfigDir returns the directory that holds settings.json and other agentUsage
-// config: ~/.config/agentusage
-// (XDG_CONFIG_HOME is intentionally not honored).
+// ConfigDir returns ~/.config/agentusage (XDG_CONFIG_HOME is intentionally not honored).
 func ConfigDir() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "agentusage")
@@ -122,8 +103,7 @@ func DefaultStateDir() (string, error) {
 	return filepath.Join(home, ".local", "state", "agentusage"), nil
 }
 
-// DefaultSnapshotsPath returns the path to the JSON file holding the latest
-// reading per account.
+// DefaultSnapshotsPath returns the path to the JSON file holding the latest reading per account.
 func DefaultSnapshotsPath() (string, error) {
 	stateDir, err := DefaultStateDir()
 	if err != nil {
@@ -146,53 +126,21 @@ func ConfigPath() string {
 }
 
 func Load() (Config, error) {
-	path := ConfigPath()
-
-	cfg, salvaged, err := loadFrom(path)
-	if err != nil || !salvaged {
-		return cfg, err
-	}
-
-	// Rewrite the salvaged config so the stale bytes are gone for good, keeping
-	// the corrupt original alongside it for inspection. Best effort: a repair we
-	// cannot write must not stop the caller from using what we just salvaged.
-	if err := repairCorruptFile(path, cfg); err != nil {
-		core.Tracef("config: repairing %s failed: %v", path, err)
-	}
-	return cfg, nil
+	return loadFrom(ConfigPath())
 }
 
-func LoadFrom(path string) (Config, error) {
-	cfg, _, err := loadFrom(path)
-	return cfg, err
-}
-
-// loadFrom reads and normalizes the config at path. The salvaged return reports
-// that the file did not parse cleanly but a complete config was recovered from
-// it, so the caller may want to rewrite the file.
-func loadFrom(path string) (Config, bool, error) {
+func loadFrom(path string) (Config, error) {
 	cfg := DefaultConfig()
 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return cfg, false, nil
+			return cfg, nil
 		}
-		return cfg, false, fmt.Errorf("reading config: %w", err)
+		return cfg, fmt.Errorf("reading config: %w", err)
 	}
-
-	salvaged := false
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		// A failed Unmarshal leaves cfg partially populated, so salvage into a
-		// fresh value rather than the half-written one.
-		cfg = DefaultConfig()
-		trailing, rerr := decodeLeadingValue(data, &cfg)
-		if rerr != nil {
-			return DefaultConfig(), false, fmt.Errorf("parsing config %s: %w", path, err)
-		}
-		core.Tracef("config: %s holds a complete config followed by %d stale bytes "+
-			"(left by a write that did not truncate); recovering it and discarding the tail", path, trailing)
-		salvaged = true
+		return DefaultConfig(), fmt.Errorf("parsing config %s: %w", path, err)
 	}
 
 	cfg.UI = normalizeUIConfig(cfg.UI)
@@ -202,54 +150,8 @@ func loadFrom(path string) (Config, bool, error) {
 	cfg.Accounts = normalizeAccounts(cfg.Accounts)
 	cfg.AutoDetectedAccounts = normalizeAccounts(cfg.AutoDetectedAccounts)
 	cfg.Dashboard.Providers = normalizeDashboardProviders(cfg.Dashboard.Providers)
-	cfg.Dashboard.UsageMode = normalizeDashboardUsageMode(cfg.Dashboard.UsageMode)
-
-	return cfg, salvaged, nil
-}
-
-// decodeLeadingValue decodes the first complete JSON value in data into out and
-// returns the number of bytes left over after it.
-//
-// This is the recovery path for a config file whose writer did not truncate: a
-// shorter document written over a longer one from offset 0 leaves a valid config
-// object followed by the tail of the previous version, which json.Unmarshal
-// rejects wholesale ("invalid character 's' after top-level value"). Everything
-// the config owns is in that leading object, so it is fully recoverable. A file
-// that is truncated or structurally broken instead has no complete leading
-// value, and decoding it fails here as it should.
-func decodeLeadingValue(data []byte, out *Config) (int, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(out); err != nil {
-		return 0, err
-	}
-	return len(data) - int(dec.InputOffset()), nil
-}
-
-// corruptBackupSuffix names the copy repairCorruptFile keeps of a config file it
-// had to salvage.
-const corruptBackupSuffix = ".corrupt"
-
-// repairCorruptFile backs up the unparseable config at path and rewrites it from
-// the config salvaged out of it. The backup is overwritten on each repair: it is
-// a debugging aid for the corruption just seen, not a version history.
-func repairCorruptFile(path string, cfg Config) error {
-	saveMu.Lock()
-	defer saveMu.Unlock()
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("reading corrupt config: %w", err)
-	}
-	// Re-check under the lock: another writer may have replaced the file with a
-	// good one between the salvaging read and this repair, and overwriting that
-	// with our salvaged copy would throw away their write.
-	if json.Valid(data) {
-		return nil
-	}
-	if err := os.WriteFile(path+corruptBackupSuffix, data, 0o600); err != nil {
-		return fmt.Errorf("backing up corrupt config: %w", err)
-	}
-	return saveLocked(path, cfg)
+	cfg.Dashboard.UsageMode = NormalizeUsageMode(cfg.Dashboard.UsageMode)
+	return cfg, nil
 }
 
 func clampThreshold(name string, val, fallback float64) float64 {
@@ -276,10 +178,6 @@ func normalizeUIConfig(in UIConfig) UIConfig {
 	return in
 }
 
-func normalizeAccountID(id string) string {
-	return strings.TrimSpace(id)
-}
-
 func dedupeByID[T any](in []T, idOf func(*T) string, prepare func(*T)) []T {
 	if len(in) == 0 {
 		return nil
@@ -290,7 +188,7 @@ func dedupeByID[T any](in []T, idOf func(*T) string, prepare func(*T)) []T {
 		if prepare != nil {
 			prepare(&item)
 		}
-		id := normalizeAccountID(idOf(&item))
+		id := strings.TrimSpace(idOf(&item))
 		if id == "" {
 			continue
 		}
@@ -308,51 +206,37 @@ func dedupeByID[T any](in []T, idOf func(*T) string, prepare func(*T)) []T {
 
 func normalizeAccounts(in []core.AccountConfig) []core.AccountConfig {
 	return dedupeByID(in, func(a *core.AccountConfig) string { return a.ID }, func(a *core.AccountConfig) {
-		a.ID = normalizeAccountID(a.ID)
-		if len(a.ProviderPaths) == 0 && len(a.Paths) > 0 {
-			a.ProviderPaths = make(map[string]string, len(a.Paths))
-			for key, value := range a.Paths {
-				if k, v := strings.TrimSpace(key), strings.TrimSpace(value); k != "" && v != "" {
-					a.ProviderPaths[k] = v
-				}
-			}
-		}
-		a.Paths = nil
+		a.ID = strings.TrimSpace(a.ID)
 	})
 }
 
 func normalizeDashboardProviders(in []DashboardProviderConfig) []DashboardProviderConfig {
 	return dedupeByID(in, func(p *DashboardProviderConfig) string { return p.AccountID }, func(p *DashboardProviderConfig) {
-		p.AccountID = normalizeAccountID(p.AccountID)
+		p.AccountID = strings.TrimSpace(p.AccountID)
 	})
 }
 
-func normalizeDashboardUsageMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case UsageModeUsed:
+// NormalizeUsageMode returns UsageModeUsed when mode is "used", else UsageModeRemaining.
+func NormalizeUsageMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), UsageModeUsed) {
 		return UsageModeUsed
-	default:
-		return UsageModeRemaining
 	}
+	return UsageModeRemaining
 }
 
-// saveMu guards every code path that writes the config file. Both modifyConfig
-// (read-modify-write helpers like SaveTheme) and direct Save/SaveTo callers
-// must take it; otherwise a Save() can race a concurrent modifyConfig and
-// roll back the modification.
+// saveMu guards every code path that writes the config file.
 var saveMu sync.Mutex
 
 func Save(cfg Config) error {
-	return SaveTo(ConfigPath(), cfg)
+	return saveTo(ConfigPath(), cfg)
 }
 
-func SaveTo(path string, cfg Config) error {
+func saveTo(path string, cfg Config) error {
 	saveMu.Lock()
 	defer saveMu.Unlock()
 	return saveLocked(path, cfg)
 }
 
-// saveLocked is the actual write path; callers MUST hold saveMu.
 func saveLocked(path string, cfg Config) error {
 	target := path
 	if _, err := os.Lstat(path); err == nil {
@@ -367,8 +251,7 @@ func saveLocked(path string, cfg Config) error {
 		return fmt.Errorf("stat config: %w", err)
 	}
 
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("creating config dir: %w", err)
 	}
 
@@ -376,22 +259,19 @@ func saveLocked(path string, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
-	data = append(data, '\n')
-
-	if err := core.WriteFileAtomic(target, data); err != nil {
+	if err := core.WriteFileAtomic(target, append(data, '\n')); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
 	return nil
 }
 
-// modifyConfig performs an atomic read-modify-write on the config file at path.
-// If the file cannot be read, it returns an error without writing — this prevents
-// a failed read from silently overwriting user-set values with zero defaults.
-func modifyConfig(path string, mutate func(*Config)) error {
+// modifyConfig performs an atomic read-modify-write on the config file.
+func modifyConfig(mutate func(*Config)) error {
+	path := ConfigPath()
 	saveMu.Lock()
 	defer saveMu.Unlock()
 
-	cfg, err := LoadFrom(path)
+	cfg, err := loadFrom(path)
 	if err != nil {
 		return fmt.Errorf("modifyConfig: reading current config: %w", err)
 	}
@@ -399,54 +279,29 @@ func modifyConfig(path string, mutate func(*Config)) error {
 	return saveLocked(path, cfg)
 }
 
-// SaveTheme persists a theme name into the config file (read-modify-write).
 func SaveTheme(theme string) error {
-	return SaveThemeTo(ConfigPath(), theme)
+	return modifyConfig(func(cfg *Config) { cfg.Theme = theme })
 }
 
-func SaveThemeTo(path string, theme string) error {
-	return modifyConfig(path, func(cfg *Config) { cfg.Theme = theme })
-}
-
-// SaveDashboardProviders persists dashboard provider preferences into the config file (read-modify-write).
 func SaveDashboardProviders(providers []DashboardProviderConfig) error {
-	return SaveDashboardProvidersTo(ConfigPath(), providers)
-}
-
-func SaveDashboardProvidersTo(path string, providers []DashboardProviderConfig) error {
-	return modifyConfig(path, func(cfg *Config) {
+	return modifyConfig(func(cfg *Config) {
 		cfg.Dashboard.Providers = normalizeDashboardProviders(providers)
 	})
 }
 
-// SaveDashboardProviderOrder persists provider display order into the config file (read-modify-write).
 func SaveDashboardProviderOrder(order []string) error {
-	return SaveDashboardProviderOrderTo(ConfigPath(), order)
-}
-
-func SaveDashboardProviderOrderTo(path string, order []string) error {
 	clean := dedupeByID(order, func(s *string) string { return *s }, func(s *string) { *s = strings.TrimSpace(*s) })
-	return modifyConfig(path, func(cfg *Config) {
+	return modifyConfig(func(cfg *Config) {
 		cfg.Dashboard.ProviderOrder = clean
 	})
 }
 
-// SaveDashboardUsageMode persists dashboard usage mode preference into the config file (read-modify-write).
 func SaveDashboardUsageMode(mode string) error {
-	return SaveDashboardUsageModeTo(ConfigPath(), mode)
-}
-
-func SaveDashboardUsageModeTo(path string, mode string) error {
-	return modifyConfig(path, func(cfg *Config) {
-		cfg.Dashboard.UsageMode = normalizeDashboardUsageMode(mode)
+	return modifyConfig(func(cfg *Config) {
+		cfg.Dashboard.UsageMode = NormalizeUsageMode(mode)
 	})
 }
 
-// SaveAutoDetected persists auto-detected accounts into the config file (read-modify-write).
 func SaveAutoDetected(accounts []core.AccountConfig) error {
-	return SaveAutoDetectedTo(ConfigPath(), accounts)
-}
-
-func SaveAutoDetectedTo(path string, accounts []core.AccountConfig) error {
-	return modifyConfig(path, func(cfg *Config) { cfg.AutoDetectedAccounts = accounts })
+	return modifyConfig(func(cfg *Config) { cfg.AutoDetectedAccounts = accounts })
 }

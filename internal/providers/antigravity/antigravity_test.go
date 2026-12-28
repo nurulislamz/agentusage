@@ -16,8 +16,9 @@ import (
 	"time"
 
 	"github.com/nurulislamz/agentusage/internal/core"
-	"github.com/nurulislamz/agentusage/internal/providers/shared"
 )
+
+func f64(v float64) *float64 { return &v }
 
 func TestFetchQuotaFromAPI(t *testing.T) {
 	quotaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -437,9 +438,9 @@ func TestProjectSnapshot_AttributesAndEdgeCases(t *testing.T) {
 			ID:          "gemini-2.5-flash",
 			DisplayName: "Gemini 2.5 Flash",
 		},
-		Quota: map[string]shared.Quota{
+		Quota: map[string]quota{
 			"gemini_5h": {
-				RemainingFraction: core.Float64Ptr(0.75),
+				RemainingFraction: f64(0.75),
 			},
 		},
 	}
@@ -466,9 +467,9 @@ func TestProjectSnapshot_AttributesAndEdgeCases(t *testing.T) {
 		Model: quotaModel{
 			ID: "claude-3-7-sonnet",
 		},
-		Quota: map[string]shared.Quota{
+		Quota: map[string]quota{
 			"claude_5h": {
-				RemainingFraction: core.Float64Ptr(0.9),
+				RemainingFraction: f64(0.9),
 			},
 		},
 	}
@@ -482,13 +483,13 @@ func TestProjectQuotaMetrics_AdvancesPastReset(t *testing.T) {
 	past := time.Now().UTC().Add(-10 * time.Minute)
 	payload := quotaPayload{
 		ReceivedAt: past.Add(-5 * time.Minute),
-		Quota: map[string]shared.Quota{
+		Quota: map[string]quota{
 			"gemini-weekly": {
-				RemainingFraction: core.Float64Ptr(0),
+				RemainingFraction: f64(0),
 				ResetTime:         past.Format(time.RFC3339Nano),
 			},
 			"gemini-5h": {
-				RemainingFraction: core.Float64Ptr(0),
+				RemainingFraction: f64(0),
 				ResetTime:         past.Format(time.RFC3339Nano),
 			},
 		},
@@ -497,7 +498,7 @@ func TestProjectQuotaMetrics_AdvancesPastReset(t *testing.T) {
 	snap.Metrics = make(map[string]core.Metric)
 	snap.Resets = make(map[string]time.Time)
 
-	projectQuotaMetrics(&snap, payload)
+	projectSnapshot(&snap, payload)
 
 	if rem := metricRemaining(t, snap, "quota_gemini_weekly"); rem != 100 {
 		t.Fatalf("quota_gemini_weekly remaining = %v, want 100 after reset passed", rem)
@@ -517,17 +518,17 @@ func TestProjectQuotaMetrics_AdvancesPastReset(t *testing.T) {
 func TestProjectQuotaMetrics_SynthesisAndAliasing(t *testing.T) {
 	// Synthesize 5h from weekly when 5h is missing
 	payload := quotaPayload{
-		Quota: map[string]shared.Quota{
+		Quota: map[string]quota{
 			"gemini_weekly": {
-				RemainingFraction: core.Float64Ptr(0.85),
+				RemainingFraction: f64(0.85),
 				ResetTime:         "2030-01-01T00:00:00Z",
 			},
 			"claude_weekly": {
-				RemainingFraction: core.Float64Ptr(0.0),
+				RemainingFraction: f64(0.0),
 				ResetTime:         "2030-01-01T00:00:00Z",
 			},
 			"disabled_pool": {
-				RemainingFraction: core.Float64Ptr(0.1),
+				RemainingFraction: f64(0.1),
 				Disabled:          true,
 			},
 			"nil_pool": {
@@ -539,7 +540,7 @@ func TestProjectQuotaMetrics_SynthesisAndAliasing(t *testing.T) {
 	snap.Metrics = make(map[string]core.Metric)
 	snap.Resets = make(map[string]time.Time)
 
-	projectQuotaMetrics(&snap, payload)
+	projectSnapshot(&snap, payload)
 
 	if got := *snap.Metrics["quota_gemini_5h"].Remaining; got != 100 {
 		t.Errorf("quota_gemini_5h synthesized = %v, want 100", got)
@@ -557,18 +558,18 @@ func TestProjectQuotaMetrics_SynthesisAndAliasing(t *testing.T) {
 	snap2.Resets = make(map[string]time.Time)
 
 	payload2 := quotaPayload{
-		Quota: map[string]shared.Quota{
+		Quota: map[string]quota{
 			"3p_5h": {
-				RemainingFraction: core.Float64Ptr(0.44),
+				RemainingFraction: f64(0.44),
 				ResetTime:         "2030-01-01T00:00:00Z",
 			},
 			"3p_weekly": {
-				RemainingFraction: core.Float64Ptr(0.99),
+				RemainingFraction: f64(0.99),
 				ResetTime:         "2030-01-08T00:00:00Z",
 			},
 		},
 	}
-	projectQuotaMetrics(&snap2, payload2)
+	projectSnapshot(&snap2, payload2)
 	if got := *snap2.Metrics["quota_claude_5h"].Remaining; got != 44 {
 		t.Errorf("quota_claude_5h alias = %v, want 44", got)
 	}
@@ -581,16 +582,16 @@ func TestProjectQuotaMetrics_ActivePoolSelection(t *testing.T) {
 	// Active pool Claude selects Claude worst over Gemini
 	payload := quotaPayload{
 		Model: quotaModel{DisplayName: "Claude 3.7 Sonnet"},
-		Quota: map[string]shared.Quota{
-			"gemini_5h": {RemainingFraction: core.Float64Ptr(0.1)},
-			"claude_5h": {RemainingFraction: core.Float64Ptr(0.8)},
+		Quota: map[string]quota{
+			"gemini_5h": {RemainingFraction: f64(0.1)},
+			"claude_5h": {RemainingFraction: f64(0.8)},
 		},
 	}
 	var snap core.UsageSnapshot
 	snap.Metrics = make(map[string]core.Metric)
 	snap.Resets = make(map[string]time.Time)
 
-	projectQuotaMetrics(&snap, payload)
+	projectSnapshot(&snap, payload)
 	if got := *snap.Metrics["quota"].Remaining; got != 80 {
 		t.Errorf("overall quota for claude model = %v, want 80", got)
 	}
@@ -601,7 +602,7 @@ func TestProjectQuotaMetrics_ActivePoolSelection(t *testing.T) {
 		Metrics: make(map[string]core.Metric),
 		Resets:  make(map[string]time.Time),
 	}
-	projectQuotaMetrics(&snap, payload)
+	projectSnapshot(&snap, payload)
 	if got := *snap.Metrics["quota"].Remaining; got != 10 {
 		t.Errorf("overall quota for gemini model = %v, want 10", got)
 	}
@@ -612,7 +613,7 @@ func TestProjectQuotaMetrics_ActivePoolSelection(t *testing.T) {
 		Metrics: make(map[string]core.Metric),
 		Resets:  make(map[string]time.Time),
 	}
-	projectQuotaMetrics(&snap, payload)
+	projectSnapshot(&snap, payload)
 	if got := *snap.Metrics["quota"].Remaining; got != 80 {
 		t.Errorf("overall quota for untargeted model = %v, want 80 (max of 10 and 80)", got)
 	}
@@ -622,7 +623,7 @@ func TestProjectQuotaMetrics_ActivePoolSelection(t *testing.T) {
 		Metrics: make(map[string]core.Metric),
 		Resets:  make(map[string]time.Time),
 	}
-	projectQuotaMetrics(&snapEmpty, quotaPayload{})
+	projectSnapshot(&snapEmpty, quotaPayload{})
 	if _, ok := snapEmpty.Metrics["quota"]; ok {
 		t.Error("expected no overall quota metric for empty payload")
 	}
@@ -633,130 +634,130 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 		name       string
 		model      string
 		snapAttr   string
-		quotas     map[string]shared.Quota
+		quotas     map[string]quota
 		wantStatus core.Status
 	}{
 		{
 			name:  "gemini model - exhausted (0%)",
 			model: "gemini-2.5-pro",
-			quotas: map[string]shared.Quota{
-				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.0)},
+			quotas: map[string]quota{
+				"gemini_5h": {RemainingFraction: f64(0.0)},
 			},
 			wantStatus: core.StatusLimited,
 		},
 		{
 			name:  "gemini model - near limit (10%)",
 			model: "gemini-2.5-pro",
-			quotas: map[string]shared.Quota{
-				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.10)},
+			quotas: map[string]quota{
+				"gemini_5h": {RemainingFraction: f64(0.10)},
 			},
 			wantStatus: core.StatusNearLimit,
 		},
 		{
 			name:  "gemini model - ok (50%)",
 			model: "gemini-2.5-pro",
-			quotas: map[string]shared.Quota{
-				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.50)},
+			quotas: map[string]quota{
+				"gemini_5h": {RemainingFraction: f64(0.50)},
 			},
 			wantStatus: core.StatusOK,
 		},
 		{
 			name:  "claude model - exhausted",
 			model: "claude-3-7-sonnet",
-			quotas: map[string]shared.Quota{
-				"claude_5h": {RemainingFraction: core.Float64Ptr(0.0)},
+			quotas: map[string]quota{
+				"claude_5h": {RemainingFraction: f64(0.0)},
 			},
 			wantStatus: core.StatusLimited,
 		},
 		{
 			name:  "claude model - near limit",
 			model: "claude-3-7-sonnet",
-			quotas: map[string]shared.Quota{
-				"claude_5h": {RemainingFraction: core.Float64Ptr(0.14)},
+			quotas: map[string]quota{
+				"claude_5h": {RemainingFraction: f64(0.14)},
 			},
 			wantStatus: core.StatusNearLimit,
 		},
 		{
 			name:  "claude model - ok",
 			model: "claude-3-7-sonnet",
-			quotas: map[string]shared.Quota{
-				"claude_5h": {RemainingFraction: core.Float64Ptr(0.90)},
+			quotas: map[string]quota{
+				"claude_5h": {RemainingFraction: f64(0.90)},
 			},
 			wantStatus: core.StatusOK,
 		},
 		{
 			name:  "no model specified - both exhausted -> Limited",
 			model: "",
-			quotas: map[string]shared.Quota{
-				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.0)},
-				"claude_5h": {RemainingFraction: core.Float64Ptr(0.0)},
+			quotas: map[string]quota{
+				"gemini_5h": {RemainingFraction: f64(0.0)},
+				"claude_5h": {RemainingFraction: f64(0.0)},
 			},
 			wantStatus: core.StatusLimited,
 		},
 		{
 			name:  "no model specified - both near limit -> NearLimit",
 			model: "",
-			quotas: map[string]shared.Quota{
-				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.10)},
-				"claude_5h": {RemainingFraction: core.Float64Ptr(0.12)},
+			quotas: map[string]quota{
+				"gemini_5h": {RemainingFraction: f64(0.10)},
+				"claude_5h": {RemainingFraction: f64(0.12)},
 			},
 			wantStatus: core.StatusNearLimit,
 		},
 		{
 			name:  "no model specified - one 0 and other near limit -> NearLimit",
 			model: "",
-			quotas: map[string]shared.Quota{
-				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.0)},
-				"claude_5h": {RemainingFraction: core.Float64Ptr(0.10)},
+			quotas: map[string]quota{
+				"gemini_5h": {RemainingFraction: f64(0.0)},
+				"claude_5h": {RemainingFraction: f64(0.10)},
 			},
 			wantStatus: core.StatusNearLimit,
 		},
 		{
 			name:  "no model specified - reverse one 0 and other near limit -> NearLimit",
 			model: "",
-			quotas: map[string]shared.Quota{
-				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.10)},
-				"claude_5h": {RemainingFraction: core.Float64Ptr(0.0)},
+			quotas: map[string]quota{
+				"gemini_5h": {RemainingFraction: f64(0.10)},
+				"claude_5h": {RemainingFraction: f64(0.0)},
 			},
 			wantStatus: core.StatusNearLimit,
 		},
 		{
 			name:  "no model specified - one 0 and other healthy -> OK",
 			model: "",
-			quotas: map[string]shared.Quota{
-				"gemini_5h": {RemainingFraction: core.Float64Ptr(0.0)},
-				"claude_5h": {RemainingFraction: core.Float64Ptr(0.80)},
+			quotas: map[string]quota{
+				"gemini_5h": {RemainingFraction: f64(0.0)},
+				"claude_5h": {RemainingFraction: f64(0.80)},
 			},
 			wantStatus: core.StatusOK,
 		},
 		{
 			name:  "generic pool only - exhausted -> Limited",
 			model: "",
-			quotas: map[string]shared.Quota{
-				"custom_pool": {RemainingFraction: core.Float64Ptr(0.0)},
+			quotas: map[string]quota{
+				"custom_pool": {RemainingFraction: f64(0.0)},
 			},
 			wantStatus: core.StatusLimited,
 		},
 		{
 			name:  "generic pool only - near limit -> NearLimit",
 			model: "",
-			quotas: map[string]shared.Quota{
-				"custom_pool": {RemainingFraction: core.Float64Ptr(0.08)},
+			quotas: map[string]quota{
+				"custom_pool": {RemainingFraction: f64(0.08)},
 			},
 			wantStatus: core.StatusNearLimit,
 		},
 		{
 			name:  "generic pool only - healthy -> OK",
 			model: "",
-			quotas: map[string]shared.Quota{
-				"custom_pool": {RemainingFraction: core.Float64Ptr(0.75)},
+			quotas: map[string]quota{
+				"custom_pool": {RemainingFraction: f64(0.75)},
 			},
 			wantStatus: core.StatusOK,
 		},
 		{
 			name:       "empty quota -> OK",
 			model:      "",
-			quotas:     map[string]shared.Quota{},
+			quotas:     map[string]quota{},
 			wantStatus: core.StatusOK,
 		},
 	}
@@ -773,72 +774,64 @@ func TestStatusFromQuota_ComprehensiveMatrix(t *testing.T) {
 				Model: quotaModel{DisplayName: tc.model},
 				Quota: tc.quotas,
 			}
-			got := statusFromQuota(snap, payload)
+			_, got := evaluateQuota(snap, payload)
 			if got != tc.wantStatus {
-				t.Errorf("statusFromQuota() = %q, want %q", got, tc.wantStatus)
+				t.Errorf("evaluateQuota() status = %q, want %q", got, tc.wantStatus)
 			}
 		})
 	}
 }
 
 func TestWorstQuota(t *testing.T) {
-	// Empty payload
-	if _, ok := shared.WorstQuota(nil); ok {
-		t.Error("WorstQuota should be false for empty payload")
+	if _, ok := worstQuota(nil); ok {
+		t.Error("worstQuota should be false for empty payload")
 	}
 
-	// Payload with all nil or disabled
 	payload := quotaPayload{
-		Quota: map[string]shared.Quota{
+		Quota: map[string]quota{
 			"q1": {RemainingFraction: nil},
-			"q2": {RemainingFraction: core.Float64Ptr(0.2), Disabled: true},
+			"q2": {RemainingFraction: f64(0.2), Disabled: true},
 		},
 	}
-	if _, ok := shared.WorstQuota(payload.Quota); ok {
-		t.Error("WorstQuota should be false when all disabled/nil")
+	if _, ok := worstQuota(payload.Quota); ok {
+		t.Error("worstQuota should be false when all disabled/nil")
 	}
 
-	// Payload with valid items
-	payload.Quota["q3"] = shared.Quota{RemainingFraction: core.Float64Ptr(0.35)}
-	payload.Quota["q4"] = shared.Quota{RemainingFraction: core.Float64Ptr(0.85)}
-	if worst, ok := shared.WorstQuota(payload.Quota); !ok || math.Abs(worst-0.35) > 0.001 {
-		t.Errorf("WorstQuota = (%v, %v), want (0.35, true)", worst, ok)
+	payload.Quota["q3"] = quota{RemainingFraction: f64(0.35)}
+	payload.Quota["q4"] = quota{RemainingFraction: f64(0.85)}
+	if worst, ok := worstQuota(payload.Quota); !ok || math.Abs(worst-0.35) > 0.001 {
+		t.Errorf("worstQuota = (%v, %v), want (0.35, true)", worst, ok)
 	}
 }
 
 func TestQuotaResetTime_Parsing(t *testing.T) {
 	receivedAt := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 
-	// RFC3339Nano
-	qNano := shared.Quota{ResetTime: "2026-08-31T17:00:00.123456789Z"}
-	if got := qNano.ResetAt(receivedAt); got.IsZero() || got.Nanosecond() != 123456789 {
-		t.Errorf("ResetAt RFC3339Nano = %v", got)
+	qNano := quota{ResetTime: "2026-08-31T17:00:00.123456789Z"}
+	if got := qNano.resetAt(receivedAt); got.IsZero() || got.Nanosecond() != 123456789 {
+		t.Errorf("resetAt RFC3339Nano = %v", got)
 	}
 
-	// RFC3339
-	qRFC := shared.Quota{ResetTime: "2026-08-31T17:00:00Z"}
-	if got := qRFC.ResetAt(receivedAt); got.IsZero() || got.Hour() != 17 {
-		t.Errorf("ResetAt RFC3339 = %v", got)
+	qRFC := quota{ResetTime: "2026-08-31T17:00:00Z"}
+	if got := qRFC.resetAt(receivedAt); got.IsZero() || got.Hour() != 17 {
+		t.Errorf("resetAt RFC3339 = %v", got)
 	}
 
-	// ResetInSeconds fallback
 	sec := int64(3600)
-	qSec := shared.Quota{ResetInSeconds: &sec}
+	qSec := quota{ResetInSeconds: &sec}
 	wantSec := receivedAt.Add(time.Hour)
-	if got := qSec.ResetAt(receivedAt); !got.Equal(wantSec) {
-		t.Errorf("ResetAt ResetInSeconds = %v, want %v", got, wantSec)
+	if got := qSec.resetAt(receivedAt); !got.Equal(wantSec) {
+		t.Errorf("resetAt ResetInSeconds = %v, want %v", got, wantSec)
 	}
 
-	// Empty ResetTime and nil ResetInSeconds
-	qEmpty := shared.Quota{}
-	if got := qEmpty.ResetAt(receivedAt); !got.IsZero() {
-		t.Errorf("ResetAt empty = %v, want zero time", got)
+	qEmpty := quota{}
+	if got := qEmpty.resetAt(receivedAt); !got.IsZero() {
+		t.Errorf("resetAt empty = %v, want zero time", got)
 	}
 
-	// Invalid ResetTime format and nil ResetInSeconds
-	qInvalid := shared.Quota{ResetTime: "invalid-time-format"}
-	if got := qInvalid.ResetAt(receivedAt); !got.IsZero() {
-		t.Errorf("ResetAt invalid = %v, want zero time", got)
+	qInvalid := quota{ResetTime: "invalid-time-format"}
+	if got := qInvalid.resetAt(receivedAt); !got.IsZero() {
+		t.Errorf("resetAt invalid = %v, want zero time", got)
 	}
 }
 
@@ -847,8 +840,8 @@ func TestQuotaMapFromSummary(t *testing.T) {
 		Groups: []quotaGroup{
 			{
 				Buckets: []quotaBucket{
-					{BucketID: "gemini-5h", RemainingFraction: core.Float64Ptr(0.5), ResetTime: "2030-01-01T00:00:00Z"},
-					{BucketID: "   ", RemainingFraction: core.Float64Ptr(0.1)}, // empty BucketID should be skipped
+					{BucketID: "gemini-5h", RemainingFraction: f64(0.5), ResetTime: "2030-01-01T00:00:00Z"},
+					{BucketID: "   ", RemainingFraction: f64(0.1)},
 				},
 			},
 		},
@@ -1057,7 +1050,7 @@ func TestExhaustedWeeklyDisablesFiveHour(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := core.NewUsageSnapshot("antigravity", "antigravity")
-	projectQuotaMetrics(&snap, quotaPayload{Quota: quotaMapFromSummary(summary)})
+	projectSnapshot(&snap, quotaPayload{Quota: quotaMapFromSummary(summary)})
 	for key, want := range map[string]float64{
 		"quota_gemini_weekly": 38.158092, "quota_gemini_5h": 100, "quota_claude_weekly": 0, "quota_claude_5h": 0,
 	} {
@@ -1070,7 +1063,7 @@ func TestExhaustedWeeklyDisablesFiveHour(t *testing.T) {
 // The 5h quota says nothing about the weekly one, so it must not be guessed.
 func TestGeminiWeeklyNotGuessedFromFiveHour(t *testing.T) {
 	snap := core.NewUsageSnapshot("antigravity", "antigravity")
-	projectQuotaMetrics(&snap, quotaPayload{Quota: map[string]shared.Quota{"gemini-5h": {RemainingFraction: core.Float64Ptr(1)}}})
+	projectSnapshot(&snap, quotaPayload{Quota: map[string]quota{"gemini-5h": {RemainingFraction: f64(1)}}})
 	if m, ok := snap.Metrics["quota_gemini_weekly"]; ok {
 		t.Errorf("quota_gemini_weekly = %+v, want it absent", m)
 	}
@@ -1103,7 +1096,7 @@ func TestWeeklyResetMemory(t *testing.T) {
 
 	newSnap := func() core.UsageSnapshot {
 		s := core.NewUsageSnapshot("antigravity", "acct")
-		s.Metrics["quota_gemini_weekly"] = core.Metric{Remaining: core.Float64Ptr(80)}
+		s.Metrics["quota_gemini_weekly"] = core.Metric{Remaining: f64(80)}
 		return s
 	}
 

@@ -65,7 +65,7 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, method, path s
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://unix"+path, strings.NewReader("{}")) // older daemons expect a JSON body
+	req, err := http.NewRequestWithContext(ctx, method, "http://unix"+path, nil)
 	if err != nil {
 		return err
 	}
@@ -102,14 +102,18 @@ func (c *Client) ReadModel(ctx context.Context) (map[string]core.UsageSnapshot, 
 // RequestPollWait kicks a provider poll (one account, or all when accountID
 // is empty) and blocks until it finishes; force bypasses rate-limit backoff.
 func (c *Client) RequestPollWait(ctx context.Context, accountID string, force bool) error {
-	q := url.Values{"wait": {"1"}}
+	q := url.Values{}
 	if force {
 		q.Set("force", "1")
 	}
 	if accountID != "" {
 		q.Set("account_id", accountID)
 	}
-	return c.call(ctx, 0, http.MethodPost, "/v1/poll?"+q.Encode(), &struct{}{})
+	path := "/v1/poll"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	return c.call(ctx, 0, http.MethodPost, path, &struct{}{})
 }
 
 type SnapshotFrame struct {

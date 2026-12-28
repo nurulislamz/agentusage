@@ -154,12 +154,3 @@ func TestDetectCodex_ContainerProfiles(t *testing.T) {
 		t.Errorf("expected codex-clientbox account in results: %+v", result.Accounts)
 	}
 }
-
-func TestMaskKey(t *testing.T) {
-	if got := MaskKey("sk-moonshot-1234567890abcdef"); got != "sk-m...cdef" {
-		t.Errorf("MaskKey long = %q, want sk-m...cdef", got)
-	}
-	if got := MaskKey("short"); got != "****" {
-		t.Errorf("MaskKey short = %q, want ****", got)
-	}
-}

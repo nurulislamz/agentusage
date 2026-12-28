@@ -8,16 +8,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 
-	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
 type DetectedTool struct {
 	Name       string // e.g. "Cursor CLI", "Claude Code CLI"
 	BinaryPath string // empty when only the config directory was found
-	Type       string // always "cli" so far
 }
 
 type Result struct {
@@ -70,11 +67,6 @@ func dirExists(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
-}
-
 func readJSON(path string, out any) {
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -94,54 +86,22 @@ func addAccount(result *Result, acct core.AccountConfig) bool {
 	return true
 }
 
-// ApplyCredentials fills in the stored API key of every account that has none.
-func ApplyCredentials(result *Result) {
-	creds, err := config.LoadCredentials()
-	if err != nil {
-		log.Printf("[detect] Failed to load credentials: %v", err)
-		return
-	}
-	for i := range result.Accounts {
-		if acct := &result.Accounts[i]; acct.ResolveAPIKey() == "" {
-			acct.Token = creds.Keys[acct.ID]
-		}
-	}
-}
-
-// MaskKey returns a redacted form of a secret suitable for logging:
-// "first4...last4" for keys longer than 12 characters, "****" otherwise.
-func MaskKey(key string) string {
-	key = strings.TrimSpace(key)
-	if len(key) <= 12 {
-		return "****"
-	}
-	return key[:4] + "..." + key[len(key)-4:]
-}
-
-// noteCredential records where an account's credential lives, creating the
-// account if no detector found it. The provider reads the secret at fetch time.
-func noteCredential(result *Result, id, provider, auth, source, configDir string) {
-	acct := core.AccountConfig{ID: id, Provider: provider, Auth: auth}
-	acct.SetPath("config_dir", configDir)
-	addAccount(result, acct)
-	for i := range result.Accounts {
-		if result.Accounts[i].ID == id {
-			result.Accounts[i].SetHint("credential_source", source)
-		}
-	}
-}
-
 // detectCredentialFiles checks Claude Code's plaintext credentials fallback.
 func detectCredentialFiles(result *Result, home string) {
-	claudeDir := filepath.Join(home, ".claude")
-	claudeCreds := filepath.Join(claudeDir, ".credentials.json")
+	claudeCreds := filepath.Join(home, ".claude", ".credentials.json")
 	var creds struct {
 		ClaudeAiOauth struct {
 			AccessToken string `json:"accessToken"`
 		} `json:"claudeAiOauth"`
 	}
 	readJSON(claudeCreds, &creds)
-	if creds.ClaudeAiOauth.AccessToken != "" {
-		noteCredential(result, "claude-code", "claude_code", "local", "file:"+claudeCreds, claudeDir)
+	if creds.ClaudeAiOauth.AccessToken == "" {
+		return
+	}
+	addAccount(result, core.AccountConfig{ID: "claude-code", Provider: "claude_code", Auth: "local"})
+	for i := range result.Accounts {
+		if result.Accounts[i].ID == "claude-code" {
+			result.Accounts[i].SetHint("credential_source", "file:"+claudeCreds)
+		}
 	}
 }

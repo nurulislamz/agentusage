@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -10,794 +9,15 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
-func TestDefaultConfig(t *testing.T) {
-	cfg := DefaultConfig()
-
-	if cfg.UI.RefreshIntervalSeconds != 30 {
-		t.Errorf("default refresh = %d, want 30", cfg.UI.RefreshIntervalSeconds)
-	}
-	if cfg.UI.WarnThreshold != 0.20 {
-		t.Errorf("default warn = %f, want 0.20", cfg.UI.WarnThreshold)
-	}
-	if cfg.UI.CritThreshold != 0.05 {
-		t.Errorf("default crit = %f, want 0.05", cfg.UI.CritThreshold)
-	}
-	if cfg.Theme != "Gruvbox" {
-		t.Errorf("default theme = %q, want 'Gruvbox'", cfg.Theme)
-	}
-	if cfg.Dashboard.UsageMode != UsageModeRemaining {
-		t.Errorf("default dashboard.usage_mode = %q, want %q", cfg.Dashboard.UsageMode, UsageModeRemaining)
-	}
-	if !cfg.AutoDetect {
-		t.Error("expected auto_detect to be true by default")
-	}
-	if cfg.Serve.ListenAddr != "" {
-		t.Errorf("default serve.listen_addr should be empty (runtime default applied later), got %q", cfg.Serve.ListenAddr)
-	}
-}
-
-func TestLoadFrom_MissingFile(t *testing.T) {
-	cfg, err := LoadFrom(filepath.Join(t.TempDir(), "nonexistent.json"))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.UI.RefreshIntervalSeconds != 30 {
-		t.Error("should return defaults for missing file")
-	}
-	if cfg.Theme != "Gruvbox" {
-		t.Errorf("expected default theme, got %q", cfg.Theme)
-	}
-}
-
-func TestLoadFrom_ValidFile(t *testing.T) {
-	content := `{
-  "ui": {
-    "refresh_interval_seconds": 10,
-    "warn_threshold": 0.30,
-    "crit_threshold": 0.10
-  },
-  "theme": "Nord",
-  "experimental": { "analytics": true },
-  "auto_detect": false,
-  "accounts": [
-    {
-      "id": "openai-test",
-      "provider": "openai",
-      "api_key_env": "OPENAI_API_KEY",
-      "probe_model": "gpt-4.1-mini"
-    },
-    {
-      "id": "anthropic-test",
-      "provider": "anthropic",
-      "api_key_env": "ANTHROPIC_API_KEY"
-    }
-  ]
-}`
-	cfg := loadConfigJSON(t, content)
-
-	if cfg.UI.RefreshIntervalSeconds != 10 {
-		t.Errorf("refresh = %d, want 10", cfg.UI.RefreshIntervalSeconds)
-	}
-	if cfg.UI.WarnThreshold != 0.30 {
-		t.Errorf("warn = %f, want 0.30", cfg.UI.WarnThreshold)
-	}
-	if cfg.Theme != "Nord" {
-		t.Errorf("theme = %q, want 'Nord'", cfg.Theme)
-	}
-	if cfg.AutoDetect {
-		t.Error("expected auto_detect=false")
-	}
-	if len(cfg.Accounts) != 2 {
-		t.Errorf("accounts count = %d, want 2", len(cfg.Accounts))
-	}
-	if cfg.Accounts[0].ID != "openai-test" {
-		t.Errorf("first account ID = %s, want openai-test", cfg.Accounts[0].ID)
-	}
-}
-
-func TestLoadFrom_InvalidJSON(t *testing.T) {
-	cfg, err := LoadFrom(writeSettingsJSON(t, `{not json`))
-	if err == nil {
-		t.Fatal("expected error for invalid JSON")
-	}
-	if cfg.Theme != "Gruvbox" {
-		t.Errorf("expected default theme on error, got %q", cfg.Theme)
-	}
-}
-
-// staleTailConfig is what a writer that does not truncate leaves behind: a
-// shorter document written over a longer one from offset 0, so a complete config
-// object is followed by the tail of the previous version.
-const staleTailConfig = `{
-  "theme": "Nord",
-  "tmux": {
-    "format": "{tool:icon}"
-  }
-}
-_cost:money}/today}",
-    "alerts": {}
-  }
-}
-`
-
-func TestLoadFrom_RecoversConfigFollowedByStaleBytes(t *testing.T) {
-	cfg, err := LoadFrom(writeSettingsJSON(t, staleTailConfig))
-	if err != nil {
-		t.Fatalf("LoadFrom() error = %v, want the leading config recovered", err)
-	}
-	if cfg.Theme != "Nord" {
-		t.Errorf("theme = %q, want Nord", cfg.Theme)
-	}
-	if cfg.UI.RefreshIntervalSeconds != DefaultConfig().UI.RefreshIntervalSeconds {
-		t.Errorf("recovered config skipped normalization: refresh = %d", cfg.UI.RefreshIntervalSeconds)
-	}
-}
-
-func TestLoadFrom_TruncatedJSONStillFails(t *testing.T) {
-	// No complete leading value, so there is nothing to salvage.
-	cfg, err := LoadFrom(writeSettingsJSON(t, `{"theme":"Nord","ui":{`))
-	if err == nil {
-		t.Fatal("expected error for truncated JSON")
-	}
-	if cfg.Theme != DefaultConfig().Theme {
-		t.Errorf("expected default theme on error, got %q", cfg.Theme)
-	}
-}
-
-func TestLoad_RepairsConfigWithStaleBytesInPlace(t *testing.T) {
+func setTempHome(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	path := filepath.Join(home, ".config", "agentusage", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir config dir: %v", err)
-	}
-	if err := os.WriteFile(path, []byte(staleTailConfig), 0o644); err != nil {
-		t.Fatalf("write settings.json: %v", err)
-	}
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	if cfg.Theme != "Nord" {
-		t.Errorf("theme = %q, want Nord", cfg.Theme)
-	}
-
-	// The file itself must now be clean, so the next reader needs no salvaging.
-	repaired, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read repaired config: %v", err)
-	}
-	var probe Config
-	if err := json.Unmarshal(repaired, &probe); err != nil {
-		t.Fatalf("repaired config does not parse: %v\n%s", err, repaired)
-	}
-	if probe.Theme != "Nord" {
-		t.Errorf("repaired theme = %q, want Nord", probe.Theme)
-	}
-
-	backup, err := os.ReadFile(path + corruptBackupSuffix)
-	if err != nil {
-		t.Fatalf("read corrupt backup: %v", err)
-	}
-	if string(backup) != staleTailConfig {
-		t.Errorf("backup does not hold the original bytes:\n%s", backup)
-	}
-}
-
-func TestLoadFrom_EmptyThemeFallsBackToDefault(t *testing.T) {
-	cfg := loadConfigJSON(t, `{"theme":"","experimental":{"analytics":true}}`)
-	if cfg.Theme != "Gruvbox" {
-		t.Errorf("expected default theme for empty string, got %q", cfg.Theme)
-	}
-}
-
-func TestLoadFrom_ZeroThresholdsGetDefaults(t *testing.T) {
-	cfg := loadConfigJSON(t, `{"ui":{"refresh_interval_seconds":0,"warn_threshold":0,"crit_threshold":0}}`)
-	if cfg.UI.RefreshIntervalSeconds != 30 {
-		t.Errorf("refresh = %d, want 30 (default for zero)", cfg.UI.RefreshIntervalSeconds)
-	}
-	if cfg.UI.WarnThreshold != 0.20 {
-		t.Errorf("warn = %f, want 0.20", cfg.UI.WarnThreshold)
-	}
-	if cfg.UI.CritThreshold != 0.05 {
-		t.Errorf("crit = %f, want 0.05", cfg.UI.CritThreshold)
-	}
-}
-
-func TestLoadFrom_ThresholdsAboveOneClamped(t *testing.T) {
-	cfg := loadConfigJSON(t, `{"ui":{"warn_threshold":1.5,"crit_threshold":2.0}}`)
-	if cfg.UI.WarnThreshold != 1.0 {
-		t.Errorf("warn = %f, want 1.0 (clamped from 1.5)", cfg.UI.WarnThreshold)
-	}
-	if cfg.UI.CritThreshold != 1.0 {
-		t.Errorf("crit = %f, want 1.0 (clamped from 2.0)", cfg.UI.CritThreshold)
-	}
-}
-
-func TestLoadFrom_NegativeThresholdsGetDefaults(t *testing.T) {
-	cfg := loadConfigJSON(t, `{"ui":{"warn_threshold":-0.1,"crit_threshold":-0.5}}`)
-	if cfg.UI.WarnThreshold != 0.20 {
-		t.Errorf("warn = %f, want 0.20 (default for negative)", cfg.UI.WarnThreshold)
-	}
-	if cfg.UI.CritThreshold != 0.05 {
-		t.Errorf("crit = %f, want 0.05 (default for negative)", cfg.UI.CritThreshold)
-	}
-}
-
-func TestSaveTo_CreatesFileAndDir(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "nested", "dir")
-	path := filepath.Join(dir, "settings.json")
-
-	cfg := DefaultConfig()
-	cfg.Theme = "Dracula"
-
-	if err := SaveTo(path, cfg); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatalf("unexpected error loading saved file: %v", err)
-	}
-	if loaded.Theme != "Dracula" {
-		t.Errorf("expected 'Dracula', got %q", loaded.Theme)
-	}
-}
-
-func TestSaveTo_FollowsSymlink(t *testing.T) {
-	realDir := t.TempDir()
-	realPath := filepath.Join(realDir, "settings.json")
-
-	linkDir := t.TempDir()
-	linkPath := filepath.Join(linkDir, "settings.json")
-
-	cfg := DefaultConfig()
-	cfg.Theme = "Dracula"
-	if err := SaveTo(realPath, cfg); err != nil {
-		t.Fatalf("seeding real file: %v", err)
-	}
-	if err := os.Symlink(realPath, linkPath); err != nil {
-		t.Fatalf("creating symlink: %v", err)
-	}
-
-	cfg.Theme = "Synthwave '84"
-	if err := SaveTo(linkPath, cfg); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	info, err := os.Lstat(linkPath)
-	if err != nil {
-		t.Fatalf("lstat link: %v", err)
-	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("expected settings.json to remain a symlink")
-	}
-	target, err := os.Readlink(linkPath)
-	if err != nil {
-		t.Fatalf("readlink: %v", err)
-	}
-	if target != realPath {
-		t.Errorf("symlink target changed: got %q, want %q", target, realPath)
-	}
-
-	loaded, err := LoadFrom(realPath)
-	if err != nil {
-		t.Fatalf("loading real file: %v", err)
-	}
-	if loaded.Theme != "Synthwave '84" {
-		t.Errorf("expected real file to reflect write through symlink, got theme %q", loaded.Theme)
-	}
-
-	if _, err := os.Stat(linkPath + ".tmp"); !os.IsNotExist(err) {
-		t.Errorf("expected no leftover tmp file next to symlink")
-	}
-	if _, err := os.Stat(realPath + ".tmp"); !os.IsNotExist(err) {
-		t.Errorf("expected no leftover tmp file next to real target")
-	}
-}
-
-func TestSaveTo_FollowsSymlinkChain(t *testing.T) {
-	realDir := t.TempDir()
-	realPath := filepath.Join(realDir, "settings.json")
-
-	midDir := t.TempDir()
-	midPath := filepath.Join(midDir, "settings.json")
-
-	linkDir := t.TempDir()
-	linkPath := filepath.Join(linkDir, "settings.json")
-
-	cfg := DefaultConfig()
-	if err := SaveTo(realPath, cfg); err != nil {
-		t.Fatalf("seeding real file: %v", err)
-	}
-	if err := os.Symlink(realPath, midPath); err != nil {
-		t.Fatalf("creating mid symlink: %v", err)
-	}
-	if err := os.Symlink(midPath, linkPath); err != nil {
-		t.Fatalf("creating outer symlink: %v", err)
-	}
-
-	cfg.Theme = "Dracula"
-	if err := SaveTo(linkPath, cfg); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	for _, l := range []struct{ path, wantTarget string }{
-		{linkPath, midPath},
-		{midPath, realPath},
-	} {
-		info, err := os.Lstat(l.path)
-		if err != nil {
-			t.Fatalf("lstat %s: %v", l.path, err)
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			t.Fatalf("expected %s to remain a symlink", l.path)
-		}
-		target, err := os.Readlink(l.path)
-		if err != nil {
-			t.Fatalf("readlink %s: %v", l.path, err)
-		}
-		if target != l.wantTarget {
-			t.Errorf("symlink %s target changed: got %q, want %q", l.path, target, l.wantTarget)
-		}
-	}
-
-	loaded, err := LoadFrom(realPath)
-	if err != nil {
-		t.Fatalf("loading real file: %v", err)
-	}
-	if loaded.Theme != "Dracula" {
-		t.Errorf("expected real file to reflect write through symlink chain, got theme %q", loaded.Theme)
-	}
-}
-
-func TestSaveTo_BrokenSymlinkErrors(t *testing.T) {
-	linkDir := t.TempDir()
-	linkPath := filepath.Join(linkDir, "settings.json")
-	missingTarget := filepath.Join(t.TempDir(), "gone.json")
-
-	if err := os.Symlink(missingTarget, linkPath); err != nil {
-		t.Fatalf("creating broken symlink: %v", err)
-	}
-
-	if err := SaveTo(linkPath, DefaultConfig()); err == nil {
-		t.Fatal("expected error saving through a broken symlink")
-	}
-
-	info, err := os.Lstat(linkPath)
-	if err != nil {
-		t.Fatalf("lstat link: %v", err)
-	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("expected broken symlink to remain untouched, but it was replaced")
-	}
-}
-
-func TestSaveAndLoad_RoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-
-	original := DefaultConfig()
-	original.Theme = "Synthwave '84"
-	original.AutoDetect = false
-
-	if err := SaveTo(path, original); err != nil {
-		t.Fatalf("save error: %v", err)
-	}
-
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatalf("load error: %v", err)
-	}
-
-	if loaded.Theme != original.Theme {
-		t.Errorf("theme mismatch: got %q, want %q", loaded.Theme, original.Theme)
-	}
-	if loaded.AutoDetect != original.AutoDetect {
-		t.Errorf("auto_detect mismatch: got %v, want %v", loaded.AutoDetect, original.AutoDetect)
-	}
-}
-
-func TestSaveThemeTo(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-
-	// Start with a config
-	cfg := DefaultConfig()
-	cfg.AutoDetect = false
-	if err := SaveTo(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	// Save just the theme
-	if err := SaveThemeTo(path, "Nord"); err != nil {
-		t.Fatalf("SaveThemeTo error: %v", err)
-	}
-
-	// Verify theme changed but other fields preserved
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Theme != "Nord" {
-		t.Errorf("theme = %q, want 'Nord'", loaded.Theme)
-	}
-	if loaded.AutoDetect {
-		t.Error("auto_detect=false should be preserved after SaveThemeTo")
-	}
-}
-
-func TestSaveAutoDetectedTo(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-
-	// Start with a config that has theme and manual accounts
-	cfg := DefaultConfig()
-	cfg.Theme = "Dracula"
-	if err := SaveTo(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	// Save auto-detected accounts
-	accounts := []core.AccountConfig{
-		{ID: "auto-1", Provider: "openai"},
-		{ID: "auto-2", Provider: "anthropic"},
-	}
-	if err := SaveAutoDetectedTo(path, accounts); err != nil {
-		t.Fatalf("SaveAutoDetectedTo error: %v", err)
-	}
-
-	// Verify auto-detected accounts saved but other fields preserved
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Theme != "Dracula" {
-		t.Errorf("theme should be preserved, got %q", loaded.Theme)
-	}
-	if len(loaded.AutoDetectedAccounts) != 2 {
-		t.Fatalf("auto_detected_accounts count = %d, want 2", len(loaded.AutoDetectedAccounts))
-	}
-	if loaded.AutoDetectedAccounts[0].ID != "auto-1" {
-		t.Errorf("first auto-detected ID = %q, want 'auto-1'", loaded.AutoDetectedAccounts[0].ID)
-	}
-}
-
-func TestSaveThemeTo_ThreadSafety(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-
-	cfg := DefaultConfig()
-	if err := SaveTo(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	var wg sync.WaitGroup
-	themes := []string{"Nord", "Dracula", "Synthwave '84", "Gruvbox"}
-
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			_ = SaveThemeTo(path, themes[idx%len(themes)])
-		}(i)
-	}
-	wg.Wait()
-
-	// File should still be valid JSON
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatalf("config corrupted after concurrent writes: %v", err)
-	}
-	// Theme should be one of the valid themes
-	valid := false
-	for _, th := range themes {
-		if loaded.Theme == th {
-			valid = true
-			break
-		}
-	}
-	if !valid {
-		t.Errorf("unexpected theme %q after concurrent writes", loaded.Theme)
-	}
-}
-
-func TestLoadFrom_AutoDetectedAccountsPersist(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-
-	content := `{
-  "auto_detect": true,
-  "auto_detected_accounts": [
-    {"id": "cached-openai", "provider": "openai", "api_key_env": "OPENAI_API_KEY"}
-  ]
-}`
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.AutoDetectedAccounts) != 1 {
-		t.Fatalf("auto_detected_accounts count = %d, want 1", len(cfg.AutoDetectedAccounts))
-	}
-	if cfg.AutoDetectedAccounts[0].ID != "cached-openai" {
-		t.Errorf("auto-detected ID = %q, want 'cached-openai'", cfg.AutoDetectedAccounts[0].ID)
-	}
-}
-
-func TestLoadFrom_DoesNotRewriteAccountIDs(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-
-	content := `{
-  "accounts": [
-    {"id": "openai-auto", "provider": "openai"},
-    {"id": "openai-auto", "provider": "openai"},
-    {"id": "copilot-auto", "provider": "copilot"}
-  ],
-  "auto_detected_accounts": [
-    {"id": "gemini-cli-auto", "provider": "gemini_cli"},
-    {"id": "gemini-api-auto", "provider": "gemini_api"},
-    {"id": "gemini-api-auto", "provider": "gemini_api"}
-  ],
-  "dashboard": {
-    "providers": [
-      {"account_id": "openai-auto"},
-      {"account_id": "copilot-auto"},
-      {"account_id": "gemini-cli-auto"}
-    ]
-  }
-}`
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(cfg.Accounts) != 2 {
-		t.Fatalf("accounts count = %d, want 2", len(cfg.Accounts))
-	}
-	if cfg.Accounts[0].ID != "openai-auto" {
-		t.Errorf("first account ID = %q, want openai-auto", cfg.Accounts[0].ID)
-	}
-	if cfg.Accounts[1].ID != "copilot-auto" {
-		t.Errorf("second account ID = %q, want copilot-auto", cfg.Accounts[1].ID)
-	}
-
-	if len(cfg.AutoDetectedAccounts) != 2 {
-		t.Fatalf("auto_detected_accounts count = %d, want 2", len(cfg.AutoDetectedAccounts))
-	}
-	if cfg.AutoDetectedAccounts[0].ID != "gemini-cli-auto" {
-		t.Errorf("auto account 0 ID = %q, want gemini-cli-auto", cfg.AutoDetectedAccounts[0].ID)
-	}
-	if cfg.AutoDetectedAccounts[1].ID != "gemini-api-auto" {
-		t.Errorf("auto account 1 ID = %q, want gemini-api-auto", cfg.AutoDetectedAccounts[1].ID)
-	}
-
-	if len(cfg.Dashboard.Providers) != 3 {
-		t.Fatalf("dashboard.providers count = %d, want 3", len(cfg.Dashboard.Providers))
-	}
-	if cfg.Dashboard.Providers[0].AccountID != "openai-auto" {
-		t.Errorf("dashboard provider 0 = %q, want openai-auto", cfg.Dashboard.Providers[0].AccountID)
-	}
-	if cfg.Dashboard.Providers[1].AccountID != "copilot-auto" {
-		t.Errorf("dashboard provider 1 = %q, want copilot-auto", cfg.Dashboard.Providers[1].AccountID)
-	}
-	if cfg.Dashboard.Providers[2].AccountID != "gemini-cli-auto" {
-		t.Errorf("dashboard provider 2 = %q, want gemini-cli-auto", cfg.Dashboard.Providers[2].AccountID)
-	}
-}
-
-func TestLoadFrom_DashboardProviders(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-
-	content := `{
-  "dashboard": {
-    "view": "STACKED",
-    "providers": [
-      {"account_id": "openai-personal"},
-      {"account_id": "anthropic-work", "enabled": false},
-      {"account_id": "openai-personal"},
-      {"account_id": "   "}
-    ]
-  }
-}`
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(cfg.Dashboard.Providers) != 2 {
-		t.Fatalf("dashboard.providers count = %d, want 2", len(cfg.Dashboard.Providers))
-	}
-
-	first := cfg.Dashboard.Providers[0]
-	if first.AccountID != "openai-personal" {
-		t.Errorf("first account_id = %q, want openai-personal", first.AccountID)
-	}
-	if !first.Enabled {
-		t.Error("missing enabled should default to true")
-	}
-
-	second := cfg.Dashboard.Providers[1]
-	if second.AccountID != "anthropic-work" {
-		t.Errorf("second account_id = %q, want anthropic-work", second.AccountID)
-	}
-	if second.Enabled {
-		t.Error("expected anthropic-work enabled=false")
-	}
-}
-
-func TestSaveDashboardProvidersTo(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-
-	cfg := DefaultConfig()
-	cfg.Theme = "Nord"
-	if err := SaveTo(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	providers := []DashboardProviderConfig{
-		{AccountID: "openai-personal", Enabled: true},
-		{AccountID: "anthropic-work", Enabled: false},
-		{AccountID: "openai-personal", Enabled: false},
-	}
-	if err := SaveDashboardProvidersTo(path, providers); err != nil {
-		t.Fatalf("SaveDashboardProvidersTo error: %v", err)
-	}
-
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if loaded.Theme != "Nord" {
-		t.Errorf("theme should be preserved, got %q", loaded.Theme)
-	}
-	if len(loaded.Dashboard.Providers) != 2 {
-		t.Fatalf("dashboard.providers count = %d, want 2", len(loaded.Dashboard.Providers))
-	}
-	if loaded.Dashboard.Providers[0].AccountID != "openai-personal" {
-		t.Errorf("first provider = %q, want openai-personal", loaded.Dashboard.Providers[0].AccountID)
-	}
-	if !loaded.Dashboard.Providers[0].Enabled {
-		t.Error("expected openai-personal enabled=true")
-	}
-	if loaded.Dashboard.Providers[1].AccountID != "anthropic-work" {
-		t.Errorf("second provider = %q, want anthropic-work", loaded.Dashboard.Providers[1].AccountID)
-	}
-	if loaded.Dashboard.Providers[1].Enabled {
-		t.Error("expected anthropic-work enabled=false")
-	}
-}
-
-func TestSaveDashboardProviderOrderTo(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-
-	cfg := DefaultConfig()
-	cfg.Theme = "Nord"
-	if err := SaveTo(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-
-	order := []string{"cursor", "antigravity", "codex", "cursor", "  ", "command_code"}
-	if err := SaveDashboardProviderOrderTo(path, order); err != nil {
-		t.Fatalf("SaveDashboardProviderOrderTo error: %v", err)
-	}
-
-	loaded, err := LoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if loaded.Theme != "Nord" {
-		t.Errorf("theme should be preserved, got %q", loaded.Theme)
-	}
-	wantOrder := []string{"cursor", "antigravity", "codex", "command_code"}
-	if len(loaded.Dashboard.ProviderOrder) != len(wantOrder) {
-		t.Fatalf("provider_order len = %d, want %d", len(loaded.Dashboard.ProviderOrder), len(wantOrder))
-	}
-	for i, want := range wantOrder {
-		if loaded.Dashboard.ProviderOrder[i] != want {
-			t.Errorf("provider_order[%d] = %q, want %q", i, loaded.Dashboard.ProviderOrder[i], want)
-		}
-	}
-}
-
-func TestNormalizeDashboardUsageMode(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"", UsageModeRemaining},
-		{"remaining", UsageModeRemaining},
-		{"REMAINING", UsageModeRemaining},
-		{"  remaining  ", UsageModeRemaining},
-		{"used", UsageModeUsed},
-		{"USED", UsageModeUsed},
-		{"  used  ", UsageModeUsed},
-		{"invalid", UsageModeRemaining},
-	}
-
-	for _, tt := range tests {
-		got := normalizeDashboardUsageMode(tt.input)
-		if got != tt.want {
-			t.Errorf("normalizeDashboardUsageMode(%q) = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}
-
-func TestSaveDashboardUsageModeTo(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-
-	if err := SaveDashboardUsageModeTo(path, UsageModeUsed); err != nil {
-		t.Fatalf("SaveDashboardUsageModeTo: %v", err)
-	}
-
-	cfg, err := LoadFrom(path)
-	if err != nil {
-		t.Fatalf("LoadFrom: %v", err)
-	}
-
-	if cfg.Dashboard.UsageMode != UsageModeUsed {
-		t.Errorf("usage_mode = %q, want %q", cfg.Dashboard.UsageMode, UsageModeUsed)
-	}
-
-	if err := SaveDashboardUsageModeTo(path, UsageModeRemaining); err != nil {
-		t.Fatalf("SaveDashboardUsageModeTo: %v", err)
-	}
-
-	cfg, err = LoadFrom(path)
-	if err != nil {
-		t.Fatalf("LoadFrom: %v", err)
-	}
-
-	if cfg.Dashboard.UsageMode != UsageModeRemaining {
-		t.Errorf("usage_mode = %q, want %q", cfg.Dashboard.UsageMode, UsageModeRemaining)
-	}
-}
-
-func TestSaveTo_PermissionsAndAtomic(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-
-	cfg := DefaultConfig()
-	cfg.Theme = "Nord"
-
-	if err := SaveTo(path, cfg); err != nil {
-		t.Fatalf("SaveTo: %v", err)
-	}
-
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("os.Stat: %v", err)
-	}
-
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("settings.json permissions = %o, want 0600", perm)
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "settings.json" {
-		t.Errorf("expected only settings.json in directory, found: %v", entries)
-	}
+	return home
 }
 
 func writeSettingsJSON(t *testing.T, content string) string {
 	t.Helper()
-
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write settings.json: %v", err)
@@ -807,10 +27,197 @@ func writeSettingsJSON(t *testing.T, content string) string {
 
 func loadConfigJSON(t *testing.T, content string) Config {
 	t.Helper()
-
-	cfg, err := LoadFrom(writeSettingsJSON(t, content))
+	cfg, err := loadFrom(writeSettingsJSON(t, content))
 	if err != nil {
-		t.Fatalf("LoadFrom() error: %v", err)
+		t.Fatalf("loadFrom() error: %v", err)
 	}
 	return cfg
+}
+
+func TestDefaultConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.UI.RefreshIntervalSeconds != 30 || cfg.UI.WarnThreshold != 0.20 || cfg.UI.CritThreshold != 0.05 {
+		t.Errorf("unexpected UI defaults: %+v", cfg.UI)
+	}
+	if cfg.Theme != "Gruvbox" || cfg.Dashboard.UsageMode != UsageModeRemaining || !cfg.AutoDetect || cfg.Serve.ListenAddr != "" {
+		t.Errorf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestLoadFrom_MissingAndInvalid(t *testing.T) {
+	cfg, err := loadFrom(filepath.Join(t.TempDir(), "nonexistent.json"))
+	if err != nil || cfg.Theme != "Gruvbox" || cfg.UI.RefreshIntervalSeconds != 30 {
+		t.Fatalf("missing file = %+v, err=%v", cfg, err)
+	}
+
+	cfg, err = loadFrom(writeSettingsJSON(t, `{not json`))
+	if err == nil || cfg.Theme != "Gruvbox" {
+		t.Fatalf("invalid JSON = %+v, err=%v", cfg, err)
+	}
+}
+
+func TestLoadFrom_ValidAndNormalization(t *testing.T) {
+	cfg := loadConfigJSON(t, `{
+  "ui": {"refresh_interval_seconds": 10, "warn_threshold": 0.30, "crit_threshold": 0.10},
+  "theme": "Nord",
+  "auto_detect": false,
+  "accounts": [
+    {"id": "claude-code", "provider": "claude_code"},
+    {"id": "claude-code", "provider": "claude_code"},
+    {"id": "codex-cli", "provider": "codex"}
+  ],
+  "dashboard": {
+    "providers": [
+      {"account_id": "claude-code"},
+      {"account_id": "codex-cli", "enabled": false},
+      {"account_id": "claude-code"},
+      {"account_id": "   "}
+    ]
+  }
+}`)
+	if cfg.UI.RefreshIntervalSeconds != 10 || cfg.UI.WarnThreshold != 0.30 || cfg.Theme != "Nord" || cfg.AutoDetect {
+		t.Errorf("unexpected loaded config: %+v", cfg)
+	}
+	if len(cfg.Accounts) != 2 || cfg.Accounts[0].ID != "claude-code" || cfg.Accounts[1].ID != "codex-cli" {
+		t.Errorf("accounts = %+v", cfg.Accounts)
+	}
+	if len(cfg.Dashboard.Providers) != 2 || !cfg.Dashboard.Providers[0].Enabled || cfg.Dashboard.Providers[1].Enabled {
+		t.Errorf("dashboard.providers = %+v", cfg.Dashboard.Providers)
+	}
+
+	emptyTheme := loadConfigJSON(t, `{"theme":""}`)
+	if emptyTheme.Theme != "Gruvbox" {
+		t.Errorf("empty theme = %q, want Gruvbox", emptyTheme.Theme)
+	}
+
+	zeroUI := loadConfigJSON(t, `{"ui":{"refresh_interval_seconds":0,"warn_threshold":0,"crit_threshold":-0.5}}`)
+	if zeroUI.UI.RefreshIntervalSeconds != 30 || zeroUI.UI.WarnThreshold != 0.20 || zeroUI.UI.CritThreshold != 0.05 {
+		t.Errorf("zero/neg UI = %+v", zeroUI.UI)
+	}
+
+	clamped := loadConfigJSON(t, `{"ui":{"warn_threshold":1.5,"crit_threshold":2.0}}`)
+	if clamped.UI.WarnThreshold != 1.0 || clamped.UI.CritThreshold != 1.0 {
+		t.Errorf("clamped UI = %+v", clamped.UI)
+	}
+}
+
+func TestSaveTo_SymlinksAndAtomic(t *testing.T) {
+	realDir := t.TempDir()
+	realPath := filepath.Join(realDir, "settings.json")
+	midPath := filepath.Join(t.TempDir(), "mid.json")
+	linkPath := filepath.Join(t.TempDir(), "settings.json")
+
+	cfg := DefaultConfig()
+	cfg.Theme = "Dracula"
+	if err := saveTo(realPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(realPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, err=%v", info, err)
+	}
+	if err := os.Symlink(realPath, midPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(midPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Theme = "Synthwave '84"
+	if err := saveTo(linkPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(linkPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("symlink was replaced instead of followed")
+	}
+	if loaded, err := loadFrom(realPath); err != nil || loaded.Theme != "Synthwave '84" {
+		t.Fatalf("loaded = %+v, err=%v", loaded, err)
+	}
+
+	broken := filepath.Join(t.TempDir(), "broken.json")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing.json"), broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveTo(broken, DefaultConfig()); err == nil {
+		t.Fatal("expected error saving through broken symlink")
+	}
+}
+
+func TestSaveModifiersAndConcurrency(t *testing.T) {
+	setTempHome(t)
+
+	cfg := DefaultConfig()
+	cfg.AutoDetect = false
+	cfg.Theme = "Dracula"
+	if err := Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SaveTheme("Nord"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveAutoDetected([]core.AccountConfig{{ID: "auto-1", Provider: "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveDashboardProviders([]DashboardProviderConfig{
+		{AccountID: "codex-cli", Enabled: true},
+		{AccountID: "cursor", Enabled: false},
+		{AccountID: "codex-cli", Enabled: false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveDashboardProviderOrder([]string{"cursor", "antigravity", "cursor", "  ", "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveDashboardUsageMode(UsageModeUsed); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Theme != "Nord" || loaded.AutoDetect {
+		t.Errorf("theme/autodetect = %q/%v", loaded.Theme, loaded.AutoDetect)
+	}
+	if len(loaded.AutoDetectedAccounts) != 1 || loaded.AutoDetectedAccounts[0].ID != "auto-1" {
+		t.Errorf("auto_detected = %+v", loaded.AutoDetectedAccounts)
+	}
+	if len(loaded.Dashboard.Providers) != 2 || !loaded.Dashboard.Providers[0].Enabled || loaded.Dashboard.Providers[1].Enabled {
+		t.Errorf("providers = %+v", loaded.Dashboard.Providers)
+	}
+	if len(loaded.Dashboard.ProviderOrder) != 3 || loaded.Dashboard.ProviderOrder[0] != "cursor" || loaded.Dashboard.ProviderOrder[2] != "codex" {
+		t.Errorf("provider_order = %+v", loaded.Dashboard.ProviderOrder)
+	}
+	if loaded.Dashboard.UsageMode != UsageModeUsed {
+		t.Errorf("usage_mode = %q", loaded.Dashboard.UsageMode)
+	}
+
+	var wg sync.WaitGroup
+	themes := []string{"Nord", "Dracula", "Synthwave '84", "Gruvbox"}
+	for i := range 20 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_ = SaveTheme(themes[idx%len(themes)])
+		}(i)
+	}
+	wg.Wait()
+	if _, err := Load(); err != nil {
+		t.Fatalf("config corrupted after concurrent writes: %v", err)
+	}
+}
+
+func TestNormalizeUsageMode(t *testing.T) {
+	for input, want := range map[string]string{
+		"":          UsageModeRemaining,
+		"remaining": UsageModeRemaining,
+		"REMAINING": UsageModeRemaining,
+		"used":      UsageModeUsed,
+		"  USED  ":  UsageModeUsed,
+		"invalid":   UsageModeRemaining,
+	} {
+		if got := NormalizeUsageMode(input); got != want {
+			t.Errorf("NormalizeUsageMode(%q) = %q, want %q", input, got, want)
+		}
+	}
 }

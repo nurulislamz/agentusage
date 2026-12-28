@@ -7,54 +7,6 @@ import (
 
 func float64Ptr(v float64) *float64 { return &v }
 
-func TestMetricPercent(t *testing.T) {
-	tests := []struct {
-		name string
-		m    Metric
-		want float64
-	}{
-		{
-			name: "remaining and limit",
-			m:    Metric{Limit: float64Ptr(100), Remaining: float64Ptr(75), Unit: "requests", Window: "1m"},
-			want: 75.0,
-		},
-		{
-			name: "used and limit",
-			m:    Metric{Limit: float64Ptr(1000), Used: float64Ptr(400), Unit: "tokens", Window: "1m"},
-			want: 60.0,
-		},
-		{
-			name: "no data",
-			m:    Metric{Unit: "requests", Window: "1m"},
-			want: -1,
-		},
-		{
-			name: "zero limit",
-			m:    Metric{Limit: float64Ptr(0), Remaining: float64Ptr(0), Unit: "requests", Window: "1m"},
-			want: -1,
-		},
-		{
-			name: "fully consumed",
-			m:    Metric{Limit: float64Ptr(100), Remaining: float64Ptr(0), Unit: "requests", Window: "1m"},
-			want: 0.0,
-		},
-		{
-			name: "fully available",
-			m:    Metric{Limit: float64Ptr(100), Remaining: float64Ptr(100), Unit: "requests", Window: "1m"},
-			want: 100.0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.m.Percent()
-			if got != tt.want {
-				t.Errorf("Percent() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestUsageSnapshotDeepClone(t *testing.T) {
 	original := UsageSnapshot{
 		ProviderID: "test",
@@ -64,20 +16,18 @@ func TestUsageSnapshotDeepClone(t *testing.T) {
 			"rpm": {Limit: float64Ptr(100), Remaining: float64Ptr(80), Used: float64Ptr(20), Unit: "requests", Window: "1m"},
 			"tpm": {Limit: float64Ptr(10000), Used: float64Ptr(500), Unit: "tokens", Window: "1m"},
 		},
-		Resets:      map[string]time.Time{"rpm_reset": time.Now()},
+		Resets:      map[string]time.Time{"rpm": time.Now()},
 		Attributes:  map[string]string{"plan": "pro"},
 		Diagnostics: map[string]string{"note": "ok"},
 	}
 
 	clone := original.DeepClone()
 
-	// Mutate clone maps
 	clone.Metrics["new_key"] = Metric{Unit: "test"}
 	*clone.Metrics["rpm"].Used = 999
 	clone.Attributes["plan"] = "free"
 	clone.Diagnostics["note"] = "changed"
 
-	// Verify original is unchanged
 	if len(original.Metrics) != 2 {
 		t.Fatalf("original metrics count = %d, want 2", len(original.Metrics))
 	}
@@ -104,12 +54,9 @@ func TestDeepCloneSnapshots(t *testing.T) {
 	}
 
 	cloned := DeepCloneSnapshots(snaps)
-
-	// Mutate clone
 	cloned["b"] = UsageSnapshot{ProviderID: "new"}
 	*cloned["a"].Metrics["rpm"].Used = 999
 
-	// Original unchanged
 	if len(snaps) != 1 {
 		t.Fatalf("original map len = %d, want 1", len(snaps))
 	}
@@ -125,9 +72,7 @@ func TestDeepCloneSnapshotsNil(t *testing.T) {
 }
 
 func TestMetricUsedPercent(t *testing.T) {
-	limit := 100.0
-	remaining := 60.0
-	used := 40.0
+	limit, remaining, used := 100.0, 60.0, 40.0
 
 	if got := (Metric{Limit: &limit, Remaining: &remaining}).UsedPercent(); got != 40 {
 		t.Fatalf("remaining form = %v, want 40", got)
@@ -138,7 +83,10 @@ func TestMetricUsedPercent(t *testing.T) {
 	if got := (Metric{Unit: "%", Remaining: &remaining}).UsedPercent(); got != 40 {
 		t.Fatalf("unit %% remaining = %v, want 40", got)
 	}
-	if got := (Metric{Limit: &limit, Used: &used}).UsedPercent(); got != 40 {
-		t.Fatalf("context_window with limit = %v, want 40", got)
+	if got := (Metric{Unit: "%", Used: &used}).UsedPercent(); got != 40 {
+		t.Fatalf("unit %% used = %v, want 40", got)
+	}
+	if got := (Metric{}).UsedPercent(); got != -1 {
+		t.Fatalf("empty = %v, want -1", got)
 	}
 }

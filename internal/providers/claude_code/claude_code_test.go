@@ -150,13 +150,13 @@ func TestMain(m *testing.M) {
 		return errors.New("cli refresh disabled in tests")
 	}
 	// Never read (or renew) the developer's real agentusage Claude sign-in.
-	credsDir, err := os.MkdirTemp("", "claude-code-agent-oauth-")
+	homeDir, err := os.MkdirTemp("", "claude-code-agent-oauth-")
 	if err != nil {
 		panic(err)
 	}
-	agentOAuthCredsPath = func() string { return filepath.Join(credsDir, "credentials.json") }
+	_ = os.Setenv("HOME", homeDir)
 	code := m.Run()
-	_ = os.RemoveAll(credsDir)
+	_ = os.RemoveAll(homeDir)
 	os.Exit(code)
 }
 

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,26 +16,23 @@ import (
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
-// useAgentOAuthFixture points the sign-in store at a fresh temp file and the
-// token endpoint at handler.
-func useAgentOAuthFixture(t *testing.T, handler http.HandlerFunc) string {
+// useAgentOAuthFixture points HOME at a fresh temp dir and the token endpoint at handler.
+func useAgentOAuthFixture(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "credentials.json")
-	oldPath, oldURL := agentOAuthCredsPath, claudeOAuthTokenURL
-	agentOAuthCredsPath = func() string { return path }
-	t.Cleanup(func() { agentOAuthCredsPath, claudeOAuthTokenURL = oldPath, oldURL })
+	t.Setenv("HOME", t.TempDir())
+	oldURL := claudeOAuthTokenURL
+	t.Cleanup(func() { claudeOAuthTokenURL = oldURL })
 	if handler != nil {
 		srv := httptest.NewServer(handler)
 		t.Cleanup(srv.Close)
 		claudeOAuthTokenURL = srv.URL
 	}
-	return path
 }
 
-func saveAgentToken(t *testing.T, path string, tok config.OAuthToken) {
+func saveAgentToken(t *testing.T, tok config.OAuthToken) {
 	t.Helper()
-	if err := config.SaveOAuthTokenTo(path, AgentOAuthAccountID, tok); err != nil {
-		t.Fatalf("SaveOAuthTokenTo: %v", err)
+	if err := config.SaveOAuthToken(AgentOAuthAccountID, tok); err != nil {
+		t.Fatalf("SaveOAuthToken: %v", err)
 	}
 }
 
@@ -80,7 +76,7 @@ func TestClaudeLogin_AuthorizeURL(t *testing.T) {
 
 func TestClaudeLogin_CompleteStoresToken(t *testing.T) {
 	var got map[string]string
-	path := useAgentOAuthFixture(t, func(w http.ResponseWriter, r *http.Request) {
+	useAgentOAuthFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&got)
 		_, _ = w.Write([]byte(`{"access_token":"acc-1","refresh_token":"ref-1","expires_in":3600,"scope":"user:profile"}`))
 	})
@@ -97,7 +93,7 @@ func TestClaudeLogin_CompleteStoresToken(t *testing.T) {
 	if got["grant_type"] != "authorization_code" || got["code"] != "code-1" || got["code_verifier"] != l.verifier {
 		t.Errorf("token request = %v", got)
 	}
-	stored, ok, _ := config.LoadOAuthTokenFrom(path, AgentOAuthAccountID)
+	stored, ok, _ := config.LoadOAuthToken(AgentOAuthAccountID)
 	if !ok || stored.AccessToken != "acc-1" || stored.RefreshToken != "ref-1" || stored != tok {
 		t.Errorf("stored = %+v, ok=%v", stored, ok)
 	}
@@ -112,10 +108,10 @@ func TestAgentOAuthAccessToken_NotSignedIn(t *testing.T) {
 
 func TestAgentOAuthAccessToken_FreshTokenNotRenewed(t *testing.T) {
 	var calls int32
-	path := useAgentOAuthFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+	useAgentOAuthFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt32(&calls, 1)
 	})
-	saveAgentToken(t, path, config.OAuthToken{
+	saveAgentToken(t, config.OAuthToken{
 		AccessToken: "acc", RefreshToken: "ref",
 		ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	})
@@ -130,11 +126,11 @@ func TestAgentOAuthAccessToken_FreshTokenNotRenewed(t *testing.T) {
 
 func TestAgentOAuthAccessToken_RenewsExpiredAndPersists(t *testing.T) {
 	var got map[string]string
-	path := useAgentOAuthFixture(t, func(w http.ResponseWriter, r *http.Request) {
+	useAgentOAuthFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&got)
 		_, _ = w.Write([]byte(`{"access_token":"acc-2","refresh_token":"ref-2","expires_in":28800}`))
 	})
-	saveAgentToken(t, path, config.OAuthToken{
+	saveAgentToken(t, config.OAuthToken{
 		AccessToken: "acc-1", RefreshToken: "ref-1", Scope: "user:profile",
 		ExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
 	})
@@ -146,7 +142,7 @@ func TestAgentOAuthAccessToken_RenewsExpiredAndPersists(t *testing.T) {
 	if got["grant_type"] != "refresh_token" || got["refresh_token"] != "ref-1" || got["client_id"] != claudeOAuthClientID {
 		t.Errorf("refresh request = %v", got)
 	}
-	stored, _, _ := config.LoadOAuthTokenFrom(path, AgentOAuthAccountID)
+	stored, _, _ := config.LoadOAuthToken(AgentOAuthAccountID)
 	if stored.AccessToken != "acc-2" || stored.RefreshToken != "ref-2" || stored.Scope != "user:profile" {
 		t.Errorf("stored = %+v", stored)
 	}
@@ -156,11 +152,11 @@ func TestAgentOAuthAccessToken_RenewsExpiredAndPersists(t *testing.T) {
 }
 
 func TestAgentOAuthAccessToken_InvalidGrantIsSignInExpired(t *testing.T) {
-	path := useAgentOAuthFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+	useAgentOAuthFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Refresh token not found or invalid"}`))
 	})
-	saveAgentToken(t, path, config.OAuthToken{
+	saveAgentToken(t, config.OAuthToken{
 		AccessToken: "acc", RefreshToken: "ref",
 		ExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
 	})
@@ -170,10 +166,10 @@ func TestAgentOAuthAccessToken_InvalidGrantIsSignInExpired(t *testing.T) {
 }
 
 func TestAgentOAuthAccessToken_OutageIsNotSignInExpired(t *testing.T) {
-	path := useAgentOAuthFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+	useAgentOAuthFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
-	saveAgentToken(t, path, config.OAuthToken{
+	saveAgentToken(t, config.OAuthToken{
 		AccessToken: "acc", RefreshToken: "ref",
 		ExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
 	})
@@ -186,10 +182,10 @@ func TestAgentOAuthAccessToken_OutageIsNotSignInExpired(t *testing.T) {
 // TestReadUsageAPI_AgentOAuthRenewsOn401 covers a token the API refuses
 // before its recorded expiry: the source renews once and retries.
 func TestReadUsageAPI_AgentOAuthRenewsOn401(t *testing.T) {
-	path := useAgentOAuthFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+	useAgentOAuthFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"access_token":"acc-new","refresh_token":"ref-new","expires_in":28800}`))
 	})
-	saveAgentToken(t, path, config.OAuthToken{
+	saveAgentToken(t, config.OAuthToken{
 		AccessToken: "acc-old", RefreshToken: "ref-old",
 		ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	})
@@ -208,7 +204,6 @@ func TestReadUsageAPI_AgentOAuthRenewsOn401(t *testing.T) {
 	old := oauthUsageURL
 	oauthUsageURL = srv.URL
 	defer func() { oauthUsageURL = old }()
-	setTempHome(t) // no Claude Code credentials to fall back to
 
 	p := &Provider{}
 	snap := core.NewUsageSnapshot("claude_code", "acct")

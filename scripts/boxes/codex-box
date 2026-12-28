@@ -21,7 +21,7 @@ box_status() {
 
 box_init() {
   local dir="$1" flag="$2"
-  mkdir -p "$dir/.codex" "$HOME/.local/state/openusage"
+  mkdir -p "$dir/.codex"
   box_sync_entries "$flag" "$HOME/.codex" "$dir/.codex" skills rules
   if [ -f "$HOME/.codex/AGENTS.md" ]; then
     cp "-${flag}" "$HOME/.codex/AGENTS.md" "$dir/.codex/AGENTS.md" 2>/dev/null || true
@@ -70,7 +70,6 @@ exec "$BWRAP_BIN" \
   "${RUNTIME_BIND[@]}" \
   --bind "$PROFILE_DIR/.codex" "$HOME/.codex" \
   "${CODEX_EXTRA_BINDS[@]}" \
-  --bind "$HOME/.local/state/openusage" "$HOME/.local/state/openusage" \
   --setenv HOME "$HOME" \
   --setenv CODEX_ACCOUNT "$ACCOUNT" \
   --chdir "$PWD" \
