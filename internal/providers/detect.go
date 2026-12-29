@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
@@ -37,7 +38,12 @@ func Accounts(cfg config.Config) []core.AccountConfig {
 		paths := acct.ProviderPaths
 		acct.Box = found.Box
 		acct.Binary = cmp.Or(acct.Binary, found.Binary)
-		acct.ConfigDir = cmp.Or(paths["config_dir"], found.ConfigDir, defaultConfigDir(acct.Provider))
+		// Never invent the host profile for a box ID Detect missed: Fetch and
+		// Re-Auth would read and rewrite the host sign-in under the box's name.
+		acct.ConfigDir = cmp.Or(paths["config_dir"], found.ConfigDir)
+		if acct.ConfigDir == "" && !boxAccountWithoutPaths(acct) {
+			acct.ConfigDir = defaultConfigDir(acct.Provider)
+		}
 		acct.AuthFile = cmp.Or(paths["auth_file"], paths["oauth_token_file"])
 		if acct.AuthFile == "" && acct.ConfigDir == found.ConfigDir {
 			acct.AuthFile = found.AuthFile
@@ -45,6 +51,34 @@ func Accounts(cfg config.Config) []core.AccountConfig {
 		out = append(out, acct)
 	}
 	return out
+}
+
+// hostAccountID is the ID Detect gives the tool's own (non-box) profile.
+func hostAccountID(provider string) string {
+	switch provider {
+	case "cursor":
+		return "cursor"
+	case "codex":
+		return "codex-cli"
+	case "antigravity":
+		return "antigravity"
+	case "claude_code":
+		return "claude-code"
+	}
+	return ""
+}
+
+// boxAccountWithoutPaths is a listed box whose folder Detect did not find.
+// Auto-detected boxes are saved without ConfigDir (it is json:"-"), so after
+// the folder is gone — or Detect skips it — only the ID remains.
+func boxAccountWithoutPaths(acct core.AccountConfig) bool {
+	if acct.Box != "" {
+		return true
+	}
+	if acct.ID == hostAccountID(acct.Provider) {
+		return false
+	}
+	return acct.Provider != "" && strings.HasPrefix(acct.ID, acct.Provider+"-")
 }
 
 // defaultConfigDir is where a tool keeps its settings when it isn't in a box.

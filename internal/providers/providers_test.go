@@ -612,7 +612,8 @@ func TestAccounts(t *testing.T) {
 		t.Errorf("accounts:\n%s", strings.Join(got, "\n"))
 	}
 
-	// Settings come first and win. What isn't found gets the default folder.
+	// Settings come first and win. A custom host ID without paths still gets
+	// the default folder; a box ID Detect finds keeps the box folder.
 	write(t, `{"claudeAiOauth":{"accessToken":"x"}}`, home, ".claude", ".credentials.json")
 	cfg := config.Config{
 		Accounts: []core.AccountConfig{
@@ -629,6 +630,36 @@ func TestAccounts(t *testing.T) {
 	}
 	if got := list(cfg); !slices.Equal(got, want) {
 		t.Errorf("accounts:\n%s", strings.Join(got, "\n"))
+	}
+
+	// A saved box ID whose folder is gone must not fall through to the host
+	// profile — Fetch/Re-Auth would read and rewrite the host sign-in.
+	cfg = config.Config{
+		AutoDetect: false,
+		AutoDetectedAccounts: []core.AccountConfig{
+			{ID: "codex-work", Provider: "codex"},
+			{ID: "cursor-work", Provider: "cursor"},
+			{ID: "antigravity-work", Provider: "antigravity"},
+			{ID: "codex-cli", Provider: "codex"},
+		},
+	}
+	_ = os.RemoveAll(filepath.Join(home, ".codex-containers"))
+	_ = os.RemoveAll(filepath.Join(home, ".agent-containers"))
+	_ = os.RemoveAll(filepath.Join(home, ".cursor-containers"))
+	_ = os.RemoveAll(filepath.Join(home, ".agy-containers"))
+	for _, a := range Accounts(cfg) {
+		switch a.ID {
+		case "codex-work", "cursor-work", "antigravity-work":
+			if a.ConfigDir != "" || a.AuthFile != "" || a.Box != "" {
+				t.Errorf("%s: want empty paths after missing box, got dir=%q auth=%q box=%q", a.ID, a.ConfigDir, a.AuthFile, a.Box)
+			}
+		case "codex-cli":
+			if a.ConfigDir != filepath.Join(home, ".codex") {
+				t.Errorf("host codex-cli: ConfigDir=%q", a.ConfigDir)
+			}
+		default:
+			t.Errorf("unexpected account %s", a.ID)
+		}
 	}
 
 	// The folders can be moved, and a tool without a box has a default account.
