@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.25-alpine3.21 AS builder
+FROM docker.io/library/golang:1.25-alpine3.21 AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -10,7 +10,7 @@ RUN CGO_ENABLED=0 go build -o /agentusage -ldflags "-s -w \
     -X github.com/nurulislamz/agentusage/cmd.CommitHash=${COMMIT_HASH} \
     -X github.com/nurulislamz/agentusage/cmd.BuildDate=${BUILD_DATE}" .
 
-FROM alpine:3.21
+FROM docker.io/library/alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 1000 agentusage
 COPY --from=builder /agentusage /usr/local/bin/agentusage
 ARG VERSION=dev COMMIT_HASH=unknown BUILD_DATE=unknown
