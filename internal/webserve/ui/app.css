@@ -101,6 +101,14 @@ section + section { margin-top: 18px; }
 /* Providers panel */
 .panel-head, .group-title, .panel-row, .panel-actions, .signin { display: flex; align-items: center; gap: 8px; }
 .panel-head h2 { flex: 1; }
+#box-add { font-size: 16px; line-height: 1.2; color: var(--accent); }
+#box-setup { display: grid; gap: 10px; padding: 12px; margin: 10px 0; background: var(--tint); border: 1px solid var(--border); border-radius: 8px; }
+#box-setup form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+#box-setup label { display: grid; min-width: 110px; flex: 1; gap: 4px; font-size: 12px; }
+#box-setup input, #box-setup select { background: var(--bg); border: 1px solid var(--border-2); border-radius: 6px; padding: 6px; }
+#box-setup button[type=submit] { background: var(--accent); color: var(--bg); font-weight: 600; }
+#box-status { color: var(--fg-2); overflow-wrap: anywhere; }
+#box-status.crit { color: var(--crit); }
 .group { margin: 8px 0 0 !important; padding: 8px 0; border-top: 1px solid var(--border); }
 .group.dragging { opacity: .6; }
 .group-title { font-weight: 600; }

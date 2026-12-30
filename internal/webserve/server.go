@@ -177,7 +177,10 @@ func (s *Server) Handler() http.Handler {
 		return writeJSON(w, map[string]string{"status": "ok", "source": s.Source})
 	}))
 	mux.Handle("GET /{$}", handler(func(w http.ResponseWriter, _ *http.Request) error {
-		return render(w, "shell", theme.Get(s.settings().Theme))
+		return render(w, "shell", struct {
+			theme.Theme
+			CanAddBox bool
+		}{theme.Get(s.settings().Theme), s.canAddBox()})
 	}))
 	ui, _ := fs.Sub(files, "ui")
 	mux.Handle("GET /", handler(func(w http.ResponseWriter, r *http.Request) error {
@@ -194,6 +197,7 @@ func (s *Server) Handler() http.Handler {
 		"POST /actions/provider-order": s.handleProviderOrder,
 		"POST /actions/auth/start":     s.handleAuthStart,
 		"POST /actions/auth/finish":    s.handleAuthFinish,
+		"POST /actions/boxes/add":      s.handleBoxAdd,
 	} {
 		mux.Handle(pattern, s.private(h))
 	}
@@ -352,7 +356,8 @@ func (s *Server) writeApp(w http.ResponseWriter, r *http.Request, toast string, 
 		Groups           [][]view.Account // by provider
 		Total, Attention int
 		Panel            []*panelGroup
-	}{Envelope: s.envelope(cfg, snaps), Filter: param(r, "q"), Toast: toast}
+		CanAddBox        bool
+	}{Envelope: s.envelope(cfg, snaps), Filter: param(r, "q"), Toast: toast, CanAddBox: s.canAddBox()}
 	accounts := view.Filter(page.Views, page.Filter)
 	page.Groups, page.Total = split(accounts, func(a view.Account) string { return a.ProviderID }), len(accounts)
 	for _, a := range accounts {

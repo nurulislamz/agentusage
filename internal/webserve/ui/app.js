@@ -112,6 +112,45 @@
     };
   });
 
+  // Add a box: the server creates the profile, and the new row's Re-Auth
+  // below then signs it in.
+  const setup = $("#box-setup");
+  if (setup) {
+    const form = $("#box-form"), status = $("#box-status"), submit = form.querySelector("button[type=submit]");
+    const say = (text, bad) => { status.textContent = text; status.classList.toggle("crit", bad); };
+    const toggle = () => {
+      setup.hidden = !setup.hidden;
+      $("#box-add").setAttribute("aria-expanded", String(!setup.hidden));
+      if (setup.hidden) { form.reset(); $("#box-add").focus(); }
+      else { say("Creates a separate profile on the dashboard server."); form.elements.provider.focus(); }
+    };
+    $("#box-add").addEventListener("click", toggle);
+    $("#box-close").addEventListener("click", toggle);
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      submit.disabled = true;
+      say("Creating box…");
+      try {
+        const res = await fetch("actions/boxes/add", { method: "POST", headers: auth(), body: new URLSearchParams(new FormData(form)) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "request failed (" + res.status + ")");
+        say("Created " + data.id + ". Starting sign-in…");
+        htmx.ajax("GET", "partial/providers", { swap: "none" });
+        // The new row arrives with the providers refresh; start its sign-in then.
+        for (let i = 0; i < 40; i++) {
+          const btn = document.querySelector(`[data-account="${CSS.escape(data.id)}"] [data-reauth]`);
+          if (btn) { toggle(); btn.scrollIntoView({ block: "nearest" }); btn.click(); return; }
+          await new Promise((done) => setTimeout(done, 250));
+        }
+        say("Created " + data.id + ". Use Re-Auth on its row to sign in.");
+      } catch (err) {
+        say(err.message, true);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  }
+
   // Re-Auth: the server starts the sign-in and returns a link. Depending on the
   // provider, the user pastes a code back, enters one there, or just approves.
   const post = async (step, fields) => {

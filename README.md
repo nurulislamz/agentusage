@@ -76,6 +76,8 @@ agentusage daemon run --verbose  # run in the foreground
 
 A box is a separate profile of a CLI, so you can stay signed in to several accounts. Needs `bubblewrap`.
 
+In the web dashboard, open **Providers → +**, choose Codex, Cursor or Antigravity, and name the box. The server creates the profile and installs the box launcher in `~/.local/bin` if missing, then starts sign-in. Usage appears after the next poll.
+
 ```bash
 make box agent-box NAME=work     # Cursor; also: agy-box (Antigravity), codex-box
 make box-list

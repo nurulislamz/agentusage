@@ -41,7 +41,26 @@
     </form>
   </dialog>
   <div id="providers-panel" class="card" popover aria-label="Providers and boxes">
-    <div class="panel-head"><h2>Providers &amp; boxes</h2><span class="dim small">Drag to reorder</span><button type="button" class="icon-btn" popovertarget="providers-panel" autofocus aria-label="Close providers panel">✕</button></div>
+    <div class="panel-head"><h2>Providers &amp; boxes</h2><span class="dim small">Drag to reorder</span>{{if .CanAddBox}}<button type="button" class="btn" id="box-add" aria-label="Add account" title="Add account" aria-expanded="false" aria-controls="box-setup">+</button>{{end}}<button type="button" class="icon-btn" popovertarget="providers-panel" autofocus aria-label="Close providers panel">✕</button></div>
+    {{if .CanAddBox}}<section id="box-setup" aria-label="Add account" hidden>
+      <form id="box-form" method="post">
+        <label>Provider
+          <select name="provider" required>
+            <option value="codex">Codex</option>
+            <option value="cursor">Cursor</option>
+            <option value="antigravity">Antigravity</option>
+          </select>
+        </label>
+        <label>Box name
+          <input name="name" placeholder="work" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" title="Start with a letter or number. You can also use dots, underscores and hyphens." autocomplete="off" spellcheck="false">
+        </label>
+        <button type="submit" class="btn">Create box</button>
+      </form>
+      <span id="box-status" role="status"></span>
+      <div>
+        <button type="button" class="btn" id="box-close">Cancel</button>
+      </div>
+    </section>{{end}}
     <div id="providers-content"></div>
   </div>
   <div id="keys" class="card" popover>j/k move · / filter · u used/remaining · r refresh · R refresh all · t/T theme · p providers</div>
@@ -71,7 +90,7 @@
       </table>
     </section>
     {{else}}{{if .Filter}}<p class="dim">No accounts match “{{.Filter}}”.</p>
-    {{else}}<div class="empty"><h2>No usage data yet</h2><p class="crit">{{.Error}}</p><p class="dim">Sign in to Claude Code, Codex, Cursor or Antigravity on this machine, or show a hidden account under providers.</p></div>{{end}}{{end}}
+    {{else}}<div class="empty"><h2>No usage data yet</h2><p class="crit">{{.Error}}</p><p class="dim">Sign in to Claude Code, Codex, Cursor or Antigravity on this machine, or show a hidden account under providers.</p>{{if .CanAddBox}}<button type="button" class="btn" popovertarget="providers-panel" hx-get="partial/providers" hx-swap="none">Providers &amp; boxes</button>{{end}}</div>{{end}}{{end}}
   </main>
   <footer class="bottom">
     <span class="live-dot"></span>
