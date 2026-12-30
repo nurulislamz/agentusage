@@ -346,6 +346,76 @@ func TestReadingsFile(t *testing.T) {
 	}
 }
 
+// A successful fetch that returns no quotas (Cursor token out of reach, empty
+// HTTP 200 body, …) must keep the last good numbers and mark them stale.
+func TestEmptySuccessKeepsPreviousQuotas(t *testing.T) {
+	path := setup(t)
+	left := 90.0
+	e, _ := start(t, path, func(ctx context.Context, acct core.AccountConfig, last core.UsageSnapshot) (core.UsageSnapshot, error) {
+		snap := core.NewUsageSnapshot(acct.Provider, acct.ID)
+		snap.Status = core.StatusOK
+		if left > 0 {
+			snap.SetQuota("quota", "5h", left, time.Time{})
+		}
+		return snap, nil
+	})
+	e.Poll(t.Context(), "a", true)
+	if got := get(t, e, "a"); got.Metrics["quota"].Left() != 90 || got.Stale {
+		t.Fatalf("seed: %+v", got)
+	}
+	left = 0
+	e.Poll(t.Context(), "a", true)
+	got := get(t, e, "a")
+	if got.Metrics["quota"].Left() != 90 || !got.Stale || got.Status != core.StatusOK {
+		t.Fatalf("empty success wiped quotas: %+v", got)
+	}
+	// AUTH_REQUIRED with no metrics still clears them: the account must sign in.
+	e.provider = func(id string) (core.Provider, bool) {
+		return core.Provider{ID: id, Fetch: func(ctx context.Context, acct core.AccountConfig, last core.UsageSnapshot) (core.UsageSnapshot, error) {
+			snap := core.NewUsageSnapshot(acct.Provider, acct.ID)
+			snap.Status, snap.Message = core.StatusAuth, "sign in"
+			return snap, nil
+		}}, id == "fake"
+	}
+	e.Poll(t.Context(), "a", true)
+	if got := get(t, e, "a"); len(got.Metrics) != 0 || got.Status != core.StatusAuth {
+		t.Fatalf("AUTH should clear quotas: %+v", got)
+	}
+}
+
+// After a failed save, the next poll must merge a peer's newer readings instead
+// of rewriting the whole file from stale in-memory state.
+func TestFailedSaveDoesNotClobberPeer(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("chmod trick needs non-root")
+	}
+	path := setup(t)
+	dir := filepath.Dir(path)
+
+	seed, _ := start(t, path, reading(50, time.Time{}))
+	seed.Poll(t.Context(), "", true)
+
+	a, _ := start(t, path, reading(10, time.Time{}))
+	_ = os.Chmod(dir, 0o500)
+	a.Poll(t.Context(), "a", true) // a=10 in memory; save fails; dirty stays true
+	_ = os.Chmod(dir, 0o700)
+	if got := get(t, a, "a"); got.Metrics["quota"].Left() != 10 {
+		t.Fatalf("A memory after failed save: %+v", got)
+	}
+
+	b, _ := start(t, path, reading(40, time.Time{}))
+	b.Poll(t.Context(), "b", true)
+
+	a.Poll(t.Context(), "", false) // nothing due; leftover dirty must not drop b=40
+	after, _ := start(t, path, nil)
+	if got := get(t, after, "b"); got.Metrics["quota"].Left() != 40 {
+		t.Fatalf("A idle poll clobbered peer b: %+v", got)
+	}
+	if got := get(t, after, "a"); got.Metrics["quota"].Left() != 10 {
+		t.Fatalf("A's unsaved reading was dropped: %+v", got)
+	}
+}
+
 func TestDetectedAccountsAreSaved(t *testing.T) {
 	e, _ := start(t, setup(t), reading(50, time.Time{}))
 	write(t, config.Path(), `{"accounts":[{"id":"codex-manual","provider":"codex"}]}`)

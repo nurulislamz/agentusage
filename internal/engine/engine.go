@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"maps"
 	"os"
@@ -197,6 +198,13 @@ func (e *Engine) fetch(acct core.AccountConfig, last poll, previous core.UsageSn
 		if e.ctx.Err() != nil {
 			return // cut short by Close, so parts may be missing even without an error
 		}
+		// A successful read that produced no quotas is treated like a failed
+		// refresh so last-good numbers stay on show (Cursor token temporarily
+		// out of reach, HTTP 200 with an empty body, and similar). AUTH means
+		// the account really has nothing to show until it signs in again.
+		if err == nil && len(snap.Metrics) == 0 && len(previous.Metrics) > 0 && snap.Status != core.StatusAuth {
+			err = errors.New("no quota metrics in the answer")
+		}
 		if err != nil {
 			failed(&snap, err, previous)
 		}
@@ -231,11 +239,10 @@ func failed(snap *core.UsageSnapshot, err error, previous core.UsageSnapshot) {
 	}
 }
 
-// load reads the file, unless what is in memory is newer.
+// load reads the file, unless what is in memory is newer. When memory still
+// has an unsaved poll (dirty after a failed write), each account keeps the
+// reading whose poll finished later so a peer's update is not overwritten.
 func (e *Engine) load() {
-	if e.dirty {
-		return
-	}
 	fresh := emptyState()
 	if e.path != "" {
 		data, err := os.ReadFile(e.path)
@@ -247,7 +254,23 @@ func (e *Engine) load() {
 			return
 		}
 	}
-	e.saved = fresh
+	if !e.dirty {
+		e.saved = fresh
+		return
+	}
+	if e.saved.Snapshots == nil {
+		e.saved.Snapshots = map[string]core.UsageSnapshot{}
+	}
+	if e.saved.Polls == nil {
+		e.saved.Polls = map[string]poll{}
+	}
+	for id, snap := range fresh.Snapshots {
+		if mine, ok := e.saved.Polls[id]; ok && !mine.At.Before(fresh.Polls[id].At) {
+			continue
+		}
+		e.saved.Snapshots[id] = snap
+		e.saved.Polls[id] = fresh.Polls[id]
+	}
 }
 
 // Snapshots returns the latest reading of every account, hidden ones too, in
