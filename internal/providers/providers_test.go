@@ -131,10 +131,13 @@ func TestAntigravityQuota(t *testing.T) {
 		"forbidden summary, models at the weekly limit": {403, models(0.3, 48*time.Hour), core.StatusOK, map[string]float64{"quota": 30, "quota_gemini_weekly": 30, "quota_gemini_5h": 100}},
 		"the summary wins over the models":              {summary(bucket("gemini-5h", 0.6, time.Hour)), models(0.3, time.Hour), core.StatusOK, map[string]float64{"quota": 60, "quota_gemini_5h": 60}},
 		"forbidden everything":                          {403, 403, core.StatusAuth, nil},
-		"unauthorized":                                  {401, "", core.StatusAuth, nil},
-		"rate limited":                                  {429, "", core.StatusLimited, nil},
-		"outage":                                        {500, "", "", nil},
-		"no buckets":                                    {"", "", "", nil},
+		// Summary 403 is normal for Gemini-only accounts; a models outage must
+		// not look like a signed-out account (engine would wipe last-good quotas).
+		"forbidden summary, models outage": {403, 500, "", nil},
+		"unauthorized":                     {401, "", core.StatusAuth, nil},
+		"rate limited":                     {429, "", core.StatusLimited, nil},
+		"outage":                           {500, "", "", nil},
+		"no buckets":                       {"", "", "", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -264,6 +267,49 @@ func TestAntigravityTokenRenewal(t *testing.T) {
 	}
 	if core.FileExists(marker) {
 		t.Error("agy was run")
+	}
+
+	// A cancelled poll must still save a rotated refresh token.
+	var served atomic.Bool
+	set(t, &googleTokenURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.Form.Get("refresh_token") != "once" {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":"invalid_grant"}`)
+			return
+		}
+		served.Store(true)
+		answer(w, `{"access_token":"kept","refresh_token":"next","expires_in":3600}`)
+	}))
+	file := signIn(-time.Hour, "once")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	snap = core.NewUsageSnapshot("antigravity", "a")
+	if _, err := antigravityToken(ctx, acct, &snap, false); err != nil {
+		t.Fatalf("renew under cancelled ctx: %v", err)
+	}
+	saved, err := readGoogleToken(file)
+	if err != nil || !served.Load() || saved.AccessToken != "kept" || saved.RefreshToken != "next" {
+		t.Fatalf("saved %+v after cancel (served=%v): %v", saved, served.Load(), err)
+	}
+
+	// Without expires_in, a past expiry must still be replaced so we don't
+	// refresh on every poll.
+	renewals.Store(0)
+	set(t, &googleTokenURL, handle(t, func(w http.ResponseWriter, _ *http.Request) {
+		renewals.Add(1)
+		answer(w, `{"access_token":"fresh"}`)
+	}))
+	file = signIn(-time.Hour, "refresh")
+	for range 3 {
+		snap = core.NewUsageSnapshot("antigravity", "a")
+		if _, err := antigravityToken(context.Background(), acct, &snap, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, err = readGoogleToken(file)
+	if err != nil || renewals.Load() != 1 || saved.AccessToken != "fresh" || saved.Expiry < time.Now().Format(time.RFC3339) {
+		t.Fatalf("after bare access_token: renewals=%d saved=%+v err=%v", renewals.Load(), saved, err)
 	}
 }
 

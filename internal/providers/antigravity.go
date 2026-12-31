@@ -107,8 +107,9 @@ func fetchAntigravity(ctx context.Context, acct core.AccountConfig, last core.Us
 		reset time.Time
 	}
 	now, buckets := time.Now(), map[string]bucket{}
-	if err := call("fetchAvailableModels", &models); err != nil {
-		snap.Diagnostics["models_api_error"] = err.Error()
+	modelsErr := call("fetchAvailableModels", &models)
+	if modelsErr != nil {
+		snap.Diagnostics["models_api_error"] = modelsErr.Error()
 	}
 	for id, m := range models.Models {
 		reset, err := time.Parse(time.RFC3339, m.QuotaInfo.ResetTime)
@@ -140,6 +141,16 @@ func fetchAntigravity(ctx context.Context, acct core.AccountConfig, last core.Us
 		}
 	}
 	if len(buckets) == 0 {
+		// A 403 on the summary alone is normal for Gemini-only accounts. Only
+		// treat credentials as dead when the models call also rejects them —
+		// otherwise a models outage would clear last-good quotas via AUTH.
+		if modelsErr != nil {
+			switch httpStatus(modelsErr) {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				snap.Status, snap.Message = core.StatusAuth, rejected
+			}
+			return snap, modelsErr
+		}
 		if forbidden {
 			snap.Status, snap.Message = core.StatusAuth, rejected
 			return snap, err
@@ -307,7 +318,12 @@ func antigravityToken(ctx context.Context, acct core.AccountConfig, snap *core.U
 	if current.RefreshToken == "" {
 		return "", signInError("token expired and no refresh token available")
 	}
-	renewed, err := renewGoogleToken(ctx, current.RefreshToken, snap)
+	// Not cut short with the poll ctx: Google may rotate the refresh token as
+	// soon as it answers, so the new tokens have to be saved even if the
+	// engine's 8s budget already ended (same pattern as Claude/Codex renewals).
+	renewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	renewed, err := renewGoogleToken(renewCtx, current.RefreshToken, snap)
 	if err != nil {
 		return "", err
 	}
@@ -354,10 +370,14 @@ func renewGoogleToken(ctx context.Context, refreshToken string, snap *core.Usage
 			break
 		}
 		token := reply.googleToken
-		token.Expiry = ""
+		// Always set Expiry so mergeJSON replaces a stale past date. Without
+		// expires_in, assume one hour — omitempty would otherwise leave the
+		// old expiry and force a refresh on every poll.
+		life := time.Hour
 		if reply.ExpiresIn > 0 {
-			token.Expiry = time.Now().UTC().Add(time.Duration(reply.ExpiresIn) * time.Second).Format(time.RFC3339Nano)
+			life = time.Duration(reply.ExpiresIn) * time.Second
 		}
+		token.Expiry = time.Now().UTC().Add(life).Format(time.RFC3339Nano)
 		snap.Attributes[oauthClientAttr] = strconv.Itoa(i)
 		return token, nil
 	}
