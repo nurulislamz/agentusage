@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -146,6 +147,25 @@ func (c Config) Hidden(accountID string) bool {
 		}
 	}
 	return false
+}
+
+// SetAccountVisibility sets whether accountID is shown on the dashboards.
+func (c *Config) SetAccountVisibility(accountID string, enabled bool) {
+	entry := DashboardProviderConfig{AccountID: accountID, Enabled: enabled}
+	if i := slices.IndexFunc(c.Dashboard.Providers, func(p DashboardProviderConfig) bool { return p.AccountID == accountID }); i >= 0 {
+		c.Dashboard.Providers[i] = entry
+	} else {
+		c.Dashboard.Providers = append(c.Dashboard.Providers, entry)
+	}
+}
+
+// RemoveAccount drops accountID from the configured and detected lists and
+// hides it so auto-detection does not bring it back.
+func (c *Config) RemoveAccount(accountID string) {
+	drop := func(a core.AccountConfig) bool { return a.ID == accountID }
+	c.Accounts = slices.DeleteFunc(c.Accounts, drop)
+	c.AutoDetectedAccounts = slices.DeleteFunc(c.AutoDetectedAccounts, drop)
+	c.SetAccountVisibility(accountID, false)
 }
 
 // Modify changes the saved settings.

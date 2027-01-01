@@ -12,7 +12,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 1Gi
+      storage: 2Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -32,6 +32,7 @@ spec:
       labels:
         app: agentusage
     spec:
+      automountServiceAccountToken: false
       initContainers:
         # New volumes are root-owned; the app runs as uid 1000.
         - name: fix-permissions
@@ -39,7 +40,7 @@ spec:
           imagePullPolicy: IfNotPresent
           securityContext:
             runAsUser: 0
-          command: ["sh", "-c", "mkdir -p /data/config /data/state && chown -R 1000:1000 /data"]
+          command: ["sh", "-c", "mkdir -p /data/.config/agentusage /data/.local/state/agentusage /data/.local/bin && chown -R 1000:1000 /data"]
           volumeMounts:
             - name: data
               mountPath: /data
@@ -47,23 +48,31 @@ spec:
         - name: agentusage
           image: agentusage:latest
           imagePullPolicy: IfNotPresent
-          # Listening on all interfaces needs the token (see serve.go).
-          args: ["serve", "--listen", ":8080", "--no-open"]
-          env:
-            - name: AGENTUSAGE_SERVE_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: agentusage-token
-                  key: token
+          args: ["serve", "--listen", ":8080", "--base-path", "/agentusage", "--no-open", "--allow-public"]
           ports:
             - containerPort: 8080
+          resources:
+            requests:
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /agentusage/healthz
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          readinessProbe:
+            httpGet:
+              path: /agentusage/healthz
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
           volumeMounts:
             - name: data
-              mountPath: /home/agentusage/.config/agentusage
-              subPath: config
-            - name: data
-              mountPath: /home/agentusage/.local/state/agentusage
-              subPath: state
+              mountPath: /home/agentusage
       volumes:
         - name: data
           persistentVolumeClaim:

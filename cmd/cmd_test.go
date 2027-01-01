@@ -107,7 +107,7 @@ func TestCommands(t *testing.T) {
 	want(t, "daemon --help", "install", "uninstall", "status", "run ", "--interval", "--snapshots-path", "--verbose")
 	wantError(t, "nonsense", "unknown command")
 	wantError(t, "get", "accepts 1 arg")
-	wantError(t, "login codex", "invalid argument")
+	wantError(t, "login nope", "unknown account")
 	wantError(t, "logout", "accepts 1 arg")
 	wantError(t, "serve --detach --stop", "none of the others can be")
 
@@ -445,7 +445,8 @@ func TestLoginAsksForACode(t *testing.T) {
 	if err := config.SaveOAuthToken("claude-code", config.OAuthToken{AccessToken: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	want(t, "logout claude", "Removed agentusage's Claude sign-in")
+	want(t, "logout claude", "Removed agentusage's sign-in to claude-code")
+	wantError(t, "logout claude", "no sign-in of its own")
 	if creds, err := config.LoadCredentials(); err != nil || len(creds.OAuth) != 0 {
 		t.Errorf("after logout: %v, %v", creds, err)
 	}

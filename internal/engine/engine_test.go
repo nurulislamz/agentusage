@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -163,13 +164,40 @@ func TestDue(t *testing.T) {
 		{"", 10 * time.Second, 0, -15 * time.Second, false}, // already reset then
 	} {
 		snap := core.UsageSnapshot{Resets: map[string]time.Time{"quota": now.Add(tc.reset)}}
-		if got := e.due(core.AccountConfig{Provider: tc.provider}, poll{now.Add(-tc.ago), tc.unchanged}, snap); got != tc.want {
+		if got := e.due(core.AccountConfig{Provider: tc.provider}, poll{At: now.Add(-tc.ago), Unchanged: tc.unchanged}, snap); got != tc.want {
 			t.Errorf("%+v: due = %v", tc, got)
 		}
 	}
 	e.interval = time.Hour
-	if e.due(core.AccountConfig{}, poll{now.Add(-30 * time.Minute), 1000}, core.UsageSnapshot{}) {
+	if e.due(core.AccountConfig{}, poll{At: now.Add(-30 * time.Minute), Unchanged: 1000}, core.UsageSnapshot{}) {
 		t.Error("polls more often than the interval")
+	}
+}
+
+func TestRateLimitsBackOff(t *testing.T) {
+	var err error
+	e, _ := start(t, setup(t), func(ctx context.Context, acct core.AccountConfig, last core.UsageSnapshot) (core.UsageSnapshot, error) {
+		return core.NewUsageSnapshot(acct.Provider, acct.ID), err
+	})
+	acct := core.AccountConfig{ID: "a"}
+	for i, tc := range []struct{ asked, want time.Duration }{
+		{0, 2 * time.Minute}, {0, 4 * time.Minute}, {30 * time.Minute, 30 * time.Minute}, {5 * time.Hour, time.Hour}, {0, 32 * time.Minute}, {0, time.Hour},
+	} {
+		err = fmt.Errorf("usage: %w", &core.RateLimited{Wait: tc.asked})
+		e.Poll(t.Context(), "a", true)
+		last := e.saved.Polls["a"]
+		if wait := time.Until(last.NotBefore); wait > tc.want || wait < tc.want-5*time.Second {
+			t.Errorf("rate limit %d: waits %s, want %s", i+1, wait, tc.want)
+		}
+		last.At = time.Time{}
+		if e.due(acct, last, core.UsageSnapshot{}) {
+			t.Errorf("rate limit %d: due", i+1)
+		}
+	}
+	err = nil
+	e.Poll(t.Context(), "a", true)
+	if last := e.saved.Polls["a"]; last.Limited != 0 || !last.NotBefore.IsZero() {
+		t.Errorf("after a success: %+v", last)
 	}
 }
 

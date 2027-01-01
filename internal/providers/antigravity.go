@@ -1,23 +1,21 @@
 package providers
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 )
 
@@ -29,76 +27,79 @@ var antigravity = core.Provider{
 		{"quota_claude_5h", "Claude/Opus"},
 		{"quota_claude_weekly", "Claude/Opus"},
 	},
-	Fetch: fetchAntigravity,
+	MinInterval: 2 * time.Minute, // each poll starts agy
+	Timeout:     time.Minute,
+	Fetch:       fetchAntigravity,
 }
 
-const (
-	antigravityURL = "https://daily-cloudcode-pa.googleapis.com/v1internal"
-	// Google leaves quota groups out of its answers to clients it considers too
-	// old, so identify as a current agy release.
-	antigravityUserAgent = "antigravity/cli/1.6.4"
-)
+// agyTurn lets one agy run at a time: each takes some 280 MB.
+var agyTurn = make(chan struct{}, 1)
 
-// Variable so tests can point it at their own server.
-var googleTokenURL = "https://oauth2.googleapis.com/token"
+// agyUsage asks agy for its quotas. Google's terms allow its OAuth tokens only
+// in its own tools, so agentusage doesn't read them or call the API itself.
+func agyUsage(ctx context.Context, acct core.AccountConfig) (data []byte, err error) {
+	env, err := agyEnv(acct)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case agyTurn <- struct{}{}:
+		defer func() { <-agyTurn }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	bin := FindBinary("agy")
+	if bin == "" {
+		return nil, errors.New("the Antigravity CLI (agy) isn't installed")
+	}
+	cmd := exec.CommandContext(ctx, bin, "usage", "--json")
+	cmd.Env = append(append(os.Environ(), "BROWSER=true"), env...) // never open a browser
+	cmd.Dir = os.TempDir()
+	cmd.WaitDelay = time.Second
+	data, err = cmd.Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && ctx.Err() == nil {
+		switch reason := string(exit.Stderr); {
+		case strings.Contains(reason, "Please sign in"):
+			return nil, signInError("not signed in")
+		case strings.Contains(reason, `unexpected argument "usage"`):
+			return nil, errors.New("agy is too old: update it to 1.5.22 or later")
+		default:
+			// Only the first line: links further down can hold tokens.
+			reason, _, _ = strings.Cut(strings.TrimSpace(reason), "\n")
+			return nil, fmt.Errorf("agy usage: %s", cmp.Or(strings.TrimPrefix(linkRe.ReplaceAllString(reason, "(link)"), "Error: "), err.Error()))
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("agy usage: %w", cmp.Or(ctx.Err(), err))
+	}
+	return data, nil
+}
 
 func fetchAntigravity(ctx context.Context, acct core.AccountConfig, last core.UsageSnapshot) (core.UsageSnapshot, error) {
 	snap := core.NewUsageSnapshot(acct.Provider, acct.ID)
-	snap.SetAttribute(oauthClientAttr, last.Attributes[oauthClientAttr])
-
-	var summary struct {
-		Groups []struct {
-			Buckets []struct {
-				BucketID, ResetTime string
-				RemainingFraction   *float64
-				Disabled            bool
+	data, err := agyUsage(ctx, acct)
+	if needsSignIn(err) {
+		snap.Status, snap.Message = core.StatusAuth, signInMessage("Antigravity", acct.ID)
+	}
+	if err != nil {
+		return snap, err
+	}
+	var report struct {
+		Command struct {
+			Data struct {
+				Groups []struct {
+					Buckets []struct {
+						ID                string
+						RemainingFraction *float64  `json:"remaining_fraction"`
+						ResetTime         time.Time `json:"reset_time"`
+						Disabled          bool
+					}
+				}
 			}
 		}
 	}
-	var models struct {
-		Models map[string]struct {
-			QuotaInfo struct {
-				RemainingFraction *float64
-				ResetTime         string
-			}
-		}
-	}
-	token, err := antigravityToken(ctx, acct, &snap, false)
-	call := func(method string, out any) error {
-		headers := map[string]string{
-			"User-Agent": antigravityUserAgent,
-			// Without this, a unified sign-in is told every model is at 100%.
-			"X-Aicode-Account-Track": "consumer",
-		}
-		err := request(ctx, strings.TrimRight(cmp.Or(acct.BaseURL, antigravityURL), "/")+":"+method, token, headers, struct{}{}, out)
-		if err != nil {
-			return fmt.Errorf("%s: %w", method, err)
-		}
-		return nil
-	}
-	if err == nil {
-		if err = call("retrieveUserQuotaSummary", &summary); httpStatus(err) == http.StatusUnauthorized {
-			// The stored expiry can lie: renew the token and try once more.
-			if token, err = antigravityToken(ctx, acct, &snap, true); err == nil {
-				err = call("retrieveUserQuotaSummary", &summary)
-			}
-		}
-	}
-	const rejected = "Antigravity quota API rejected credentials"
-	forbidden := httpStatus(err) == http.StatusForbidden
-	switch signIn := signInError(""); {
-	case err == nil, forbidden:
-	case errors.As(err, &signIn):
-		snap.Status, snap.Message = core.StatusAuth, "Antigravity OAuth token unavailable"
-		return snap, err
-	case httpStatus(err) == http.StatusUnauthorized:
-		snap.Status, snap.Message = core.StatusAuth, rejected
-		return snap, err
-	case httpStatus(err) == http.StatusTooManyRequests:
-		snap.Status, snap.Message = core.StatusLimited, "Antigravity quota API rate limited"
-		return snap, err
-	default:
-		return snap, err
+	if err := json.Unmarshal(data, &report); err != nil {
+		return snap, fmt.Errorf("agy usage: %w", err)
 	}
 
 	// left is the unused share (0-1) of one quota window.
@@ -107,44 +108,20 @@ func fetchAntigravity(ctx context.Context, acct core.AccountConfig, last core.Us
 		reset time.Time
 	}
 	now, buckets := time.Now(), map[string]bucket{}
-	if err := call("fetchAvailableModels", &models); err != nil {
-		snap.Diagnostics["models_api_error"] = err.Error()
-	}
-	for id, m := range models.Models {
-		reset, err := time.Parse(time.RFC3339, m.QuotaInfo.ResetTime)
-		left := m.QuotaInfo.RemainingFraction
-		if err != nil || left == nil || !strings.HasPrefix(strings.ToLower(id), "gemini") {
-			continue
-		}
-		// Only the limit that binds a model is reported, and how far away its
-		// reset is tells which one that is.
-		name := "gemini-5h"
-		if until := reset.Sub(now); until > 24*time.Hour {
-			name = "gemini-weekly"
-		} else if until > 6*time.Hour {
-			continue
-		}
-		if b, ok := buckets[name]; !ok || *left < b.left {
-			buckets[name] = bucket{*left, reset}
-		}
-	}
-	// The summary wins, but is forbidden to accounts without the Claude/GPT
-	// group, who still have Gemini quotas.
-	for _, group := range summary.Groups {
+	for _, group := range report.Command.Data.Groups {
 		for _, b := range group.Buckets {
 			// A used-up weekly limit disables the 5h one, which still reports 100%.
-			if b.BucketID != "" && b.RemainingFraction != nil && !b.Disabled {
-				reset, _ := time.Parse(time.RFC3339, b.ResetTime)
-				buckets[b.BucketID] = bucket{*b.RemainingFraction, reset}
+			if b.ID == "" || b.RemainingFraction == nil || b.Disabled {
+				continue
 			}
+			if b.ResetTime.Unix() <= 0 { // 1970 stands for no reset
+				b.ResetTime = time.Time{}
+			}
+			buckets[b.ID] = bucket{*b.RemainingFraction, b.ResetTime}
 		}
 	}
 	if len(buckets) == 0 {
-		if forbidden {
-			snap.Status, snap.Message = core.StatusAuth, rejected
-			return snap, err
-		}
-		return snap, errors.New("quota API returned no buckets")
+		return snap, errors.New("agy usage reported no quotas")
 	}
 
 	// Gemini and Claude/GPT models draw on separate pools, and while both exist
@@ -211,224 +188,30 @@ func fetchAntigravity(ctx context.Context, acct core.AccountConfig, last core.Us
 	return snap, nil
 }
 
-var nonAlphanumeric = regexp.MustCompile(`[^a-z0-9]+`)
-
-// googleToken is the sign-in agy keeps in its settings folder.
-type googleToken struct {
-	AccessToken  string `json:"access_token,omitempty"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	TokenType    string `json:"token_type,omitempty"`
-	Expiry       string `json:"expiry,omitempty"`
-}
-
-func (t googleToken) expired() bool {
-	expiry, err := time.Parse(time.RFC3339, strings.TrimSpace(t.Expiry))
-	return t.AccessToken == "" || err == nil && time.Until(expiry) <= time.Minute
-}
-
-// antigravityTokenFile is the sign-in agy uses. Since 1.6 it writes the unified
-// one and prefers it when both exist.
-func antigravityTokenFile(acct core.AccountConfig) string {
-	file := filepath.Join(acct.ConfigDir, "antigravity-oauth-token")
-	if core.FileExists(file + "-unified") {
-		file += "-unified"
-	}
-	return cmp.Or(acct.AuthFile, file)
-}
-
-func readGoogleToken(path string) (googleToken, error) {
-	var file struct {
-		googleToken              // older files have no "token" object
-		Token       *googleToken `json:"token"`
-	}
-	if err := readJSON(path, &file); err != nil {
-		return googleToken{}, err
-	}
-	return *cmp.Or(file.Token, &file.googleToken), nil
-}
-
-// saveGoogleToken updates the token file, keeping the fields agentusage
-// doesn't know.
-func saveGoogleToken(path string, token googleToken) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var file map[string]json.RawMessage
-	if err := json.Unmarshal(data, &file); err != nil {
-		return err
-	}
-	patch, _ := json.Marshal(token)
-	for key, old := range file {
-		if strings.EqualFold(key, "token") {
-			inner, err := mergeJSON(old, patch)
-			if err != nil {
-				return err
-			}
-			patch, _ = json.Marshal(map[string]json.RawMessage{key: inner})
-		}
-	}
-	if data, err = mergeJSON(data, patch); err != nil {
-		return err
-	}
-	return core.WriteFileAtomic(path, append(data, '\n'))
-}
-
-// mergeJSON sets the fields of patch in the object base.
-func mergeJSON(base, patch []byte) ([]byte, error) {
-	var out map[string]json.RawMessage
-	if err := errors.Join(json.Unmarshal(base, &out), json.Unmarshal(patch, &out)); err != nil {
-		return nil, err
-	}
-	return json.MarshalIndent(out, "", "  ")
-}
-
-// antigravityToken returns a usable access token, renewing it when it has
-// expired or, with force, was refused by the API.
-func antigravityToken(ctx context.Context, acct core.AccountConfig, snap *core.UsageSnapshot, force bool) (string, error) {
-	path := antigravityTokenFile(acct)
-	old, err := readGoogleToken(path)
-	if err != nil {
-		return "", signInError(fmt.Sprintf("reading %s: %v", path, err))
-	}
-	usable := func(t googleToken) bool { return !t.expired() && (!force || t.AccessToken != old.AccessToken) }
-	if usable(old) {
-		return old.AccessToken, nil
-	}
-	lock, err := core.Lock(ctx, path+".lock")
-	if err != nil {
-		return "", err
-	}
-	defer lock.Close()
-	current, err := readGoogleToken(path)
-	if err == nil && usable(current) { // renewed by another process meanwhile
-		return current.AccessToken, nil
-	}
-	if current.RefreshToken == "" {
-		return "", signInError("token expired and no refresh token available")
-	}
-	renewed, err := renewGoogleToken(ctx, current.RefreshToken, snap)
-	if err != nil {
-		return "", err
-	}
-	// agy doesn't take the lock; keep a sign-in it made while we renewed.
-	if now, err := readGoogleToken(path); err == nil && now.AccessToken != current.AccessToken && !now.expired() {
-		return now.AccessToken, nil
-	}
-	return renewed.AccessToken, saveGoogleToken(path, renewed)
-}
-
-type oauthClient struct{ id, secret string }
-
-// oauthClientAttr remembers which OAuth client an account's sign-in belongs
-// to, as an index into oauthClients: agy's old and unified sign-ins differ.
-const oauthClientAttr = "oauth_client"
-
-func renewGoogleToken(ctx context.Context, refreshToken string, snap *core.UsageSnapshot) (googleToken, error) {
-	clients := oauthClients()
-	known, _ := strconv.Atoi(snap.Attributes[oauthClientAttr])
-	var err error = signInError("no OAuth client found: agy isn't installed, and ANTIGRAVITY_CLIENT_ID and ANTIGRAVITY_CLIENT_SECRET aren't set")
-	for i := range clients {
-		i = (max(known, 0) + i) % len(clients)
-		var reply struct {
-			googleToken
-			ExpiresIn int64 `json:"expires_in"`
-		}
-		err = request(ctx, googleTokenURL, "", nil, url.Values{
-			"client_id":     {clients[i].id},
-			"client_secret": {clients[i].secret},
-			"refresh_token": {refreshToken},
-			"grant_type":    {"refresh_token"},
-		}, &reply)
-		if he := (*httpError)(nil); errors.As(err, &he) && (he.status == http.StatusBadRequest || he.status == http.StatusUnauthorized) {
-			var refusal struct{ Error string }
-			_ = json.Unmarshal([]byte(he.body), &refusal)
-			err = signInError(cmp.Or(refusal.Error, "invalid_grant"))
-			if refusal.Error == "invalid_client" || refusal.Error == "unauthorized_client" {
-				continue // it belongs to another client
-			}
-		} else if err == nil && reply.AccessToken == "" {
-			err = errors.New("no access token in the answer")
-		}
-		if err != nil {
-			break
-		}
-		token := reply.googleToken
-		token.Expiry = ""
-		if reply.ExpiresIn > 0 {
-			token.Expiry = time.Now().UTC().Add(time.Duration(reply.ExpiresIn) * time.Second).Format(time.RFC3339Nano)
-		}
-		snap.Attributes[oauthClientAttr] = strconv.Itoa(i)
-		return token, nil
-	}
-	return googleToken{}, fmt.Errorf("token renewal: %w", err)
-}
-
-const clientIDSuffix = ".apps.googleusercontent.com"
-
 var (
-	clientIDRe = regexp.MustCompile(`\D\d{10,14}-[a-z0-9]+$`)
-	// Nothing separates a secret from the text after it, so match its exact length.
-	clientSecretRe = regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{28}`)
+	nonAlphanumeric = regexp.MustCompile(`[^a-z0-9]+`)
+	linkRe          = regexp.MustCompile(`https?://\S+`)
 )
-
-// oauthClients returns the OAuth client from the environment, or every ID and
-// secret pairing in the agy binary. That is hundreds of MB, so it is searched
-// in blocks, which overlap by more than the longest match.
-func oauthClients() (clients []oauthClient) {
-	id, secret := os.Getenv("ANTIGRAVITY_CLIENT_ID"), os.Getenv("ANTIGRAVITY_CLIENT_SECRET")
-	if id != "" && secret != "" {
-		return []oauthClient{{id, secret}}
-	}
-	file, err := os.Open(FindBinary("agy"))
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
-	ids, secrets := map[string]bool{}, map[string]bool{}
-	block := make([]byte, 1<<20)
-	for offset := int64(0); err == nil; offset += int64(len(block)) - 128 {
-		var n int
-		n, err = file.ReadAt(block, offset)
-		for rest := block[:n]; ; {
-			before, after, found := bytes.Cut(rest, []byte(clientIDSuffix))
-			if !found {
-				break
-			}
-			if id := clientIDRe.Find(before[max(0, len(before)-64):]); id != nil {
-				ids[string(id[1:])+clientIDSuffix] = true
-			}
-			rest = after
-		}
-		for _, secret := range clientSecretRe.FindAll(block[:n], -1) {
-			secrets[string(secret)] = true
-		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(ids)) {
-		for _, secret := range slices.Sorted(maps.Keys(secrets)) {
-			clients = append(clients, oauthClient{id, secret})
-		}
-	}
-	return clients
-}
 
 // AccountStatus says for `agentusage list` how far an account is set up.
 func AccountStatus(acct core.AccountConfig) string {
 	if acct.Provider == "antigravity" {
-		tokenFile, profile := antigravityTokenFile(acct), filepath.Dir(acct.ConfigDir)
-		if token, err := readGoogleToken(tokenFile); err == nil && token.AccessToken != "" {
+		profile := filepath.Dir(acct.ConfigDir)
+		token := filepath.Join(acct.ConfigDir, "antigravity-oauth-token")
+		if acct.AuthFile != "" || core.FileExists(token) || core.FileExists(token+"-unified") {
 			return "Ready"
 		}
 		if acct.Box != "" {
-			for _, file := range []string{tokenFile, filepath.Join(profile, "oauth_creds.json"), filepath.Join(profile, "gemini-credentials.json")} {
-				if core.FileExists(file) {
+			for _, file := range []string{"oauth_creds.json", "gemini-credentials.json"} {
+				if core.FileExists(filepath.Join(profile, file)) {
 					return "Authenticated"
 				}
 			}
 			return "Initialized"
 		}
 	}
-	if acct.AuthFile != "" || acct.Binary != "" {
+	creds, _ := config.LoadCredentials()
+	if acct.AuthFile != "" || acct.Binary != "" || creds.OAuth[acct.ID].AccessToken != "" {
 		return "Ready"
 	}
 	return "Configured"

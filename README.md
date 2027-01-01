@@ -32,19 +32,26 @@ agentusage doctor                # health checks
 agentusage doctor --detect       # what was detected, and from where
 ```
 
-Terminal keys: `j`/`k` move, `r`/`R` refresh one/all, `u` used/left, `t` theme, `/` filter, `q` quit.
+Terminal keys: `h`/`j`/`k`/`l` move (rows and buttons), `tab`/`←`/`→` button, `enter` run, `r`/`R` refresh one/all, `a` re-auth, `s` hide/show, `d` delete, `H` show hidden, `u` used/left, `/` filter, `q` quit.
 
 Web keys: `j`/`k` move, `r`/`R` refresh one/all, `t` theme, `u` used/left, `/` filter, `p` providers, `?` all shortcuts.
 
-### Sign in to Claude
+### Sign in
 
 ```bash
 agentusage login claude
+agentusage login codex-work      # or any other ID from `agentusage list`
+agentusage logout codex-work
 ```
 
-Or press `p` in the web dashboard and click **Re-Auth** next to the account. That also works for Codex, Cursor and Antigravity accounts, including boxes.
+Or press `p` in the web dashboard and click **Re-Auth** next to the account.
 
-Without this, agentusage borrows Claude Code's login, which expires when Claude Code isn't used for a few hours. Quotas that can't be refreshed are marked `STALE` with their age. `agentusage logout` removes the sign-in.
+| Tool | Where the numbers come from | Sign-in |
+| --- | --- | --- |
+| Claude, Codex, Cursor | The provider's own usage API | agentusage's own, renewed automatically |
+| Antigravity | `agy usage --json`, as [Google's terms](https://antigravity.google/terms) allow its tokens only in its own tools | agy's |
+
+Until you sign in, agentusage borrows the login of the Claude, Codex or Cursor CLI. It never renews that one, so it stops working when the CLI isn't used for a while. Signing agentusage in doesn't sign in the CLI, or the other way round. Quotas that can't be refreshed are marked `STALE` with their age.
 
 ### Run the web dashboard in the background
 
@@ -76,7 +83,7 @@ agentusage daemon run --verbose  # run in the foreground
 
 A box is a separate profile of a CLI, so you can stay signed in to several accounts. Needs `bubblewrap`.
 
-In the web dashboard, open **Providers → +**, choose Codex, Cursor or Antigravity, and name the box. The server creates the profile and installs the box launcher in `~/.local/bin` if missing, then starts sign-in. Usage appears after the next poll.
+In the web dashboard, open **Providers → +**, choose Codex, Cursor or Antigravity, and name the box. The server creates the profile and installs the box launcher in `~/.local/bin` if missing, then starts agentusage's sign-in. The CLI in the box asks for its own when you first launch it, except for Antigravity, which shares it. Usage appears after the next poll.
 
 ```bash
 make box agent-box NAME=work     # Cursor; also: agy-box (Antigravity), codex-box

@@ -43,6 +43,26 @@ func (e signInError) Error() string { return "sign-in needed: " + string(e) }
 type httpError struct {
 	status int
 	body   string
+	wait   time.Duration // what Retry-After asked for
+}
+
+// Unwrap lets the engine recognise a rate limit.
+func (e *httpError) Unwrap() error {
+	if e.status == http.StatusTooManyRequests {
+		return &core.RateLimited{Wait: e.wait}
+	}
+	return nil
+}
+
+// retryAfter reads the Retry-After header: seconds or a date.
+func retryAfter(header string) time.Duration {
+	if seconds, err := strconv.Atoi(header); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if date, err := http.ParseTime(header); err == nil {
+		return time.Until(date)
+	}
+	return 0
 }
 
 func (e *httpError) Error() string { return fmt.Sprintf("HTTP %d", e.status) }
@@ -98,7 +118,7 @@ func request(ctx context.Context, address, token string, headers map[string]stri
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != http.StatusOK {
-		return &httpError{resp.StatusCode, string(data)}
+		return &httpError{resp.StatusCode, string(data), retryAfter(resp.Header.Get("Retry-After"))}
 	}
 	if err == nil {
 		err = json.Unmarshal(data, out)

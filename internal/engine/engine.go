@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"maps"
 	"os"
@@ -52,6 +53,9 @@ type state struct {
 type poll struct {
 	At        time.Time `json:"at"`        // when the last one ended
 	Unchanged int       `json:"unchanged"` // how many in a row brought nothing new
+
+	Limited   int       `json:"limited,omitempty"`   // rate limits since the last success
+	NotBefore time.Time `json:"not_before,omitzero"` // when the last one is over
 }
 
 func emptyState() state {
@@ -176,6 +180,9 @@ func (e *Engine) due(acct core.AccountConfig, last poll, snap core.UsageSnapshot
 	interval := max(e.interval, provider.MinInterval)
 	interval = max(interval, min(interval<<min(last.Unchanged/4, 10), 8*time.Minute))
 	now := time.Now()
+	if now.Before(last.NotBefore) {
+		return false
+	}
 	for _, reset := range snap.Resets {
 		if reset.After(last.At) && !reset.After(now) {
 			return true
@@ -187,15 +194,22 @@ func (e *Engine) due(acct core.AccountConfig, last poll, snap core.UsageSnapshot
 // fetch reads one account and stores the result.
 func (e *Engine) fetch(acct core.AccountConfig, last poll, previous core.UsageSnapshot) {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(e.ctx, 8*time.Second)
-	defer cancel()
 	snap := core.NewUsageSnapshot(acct.Provider, acct.ID)
 	provider, ok := e.provider(acct.Provider)
+	ctx, cancel := context.WithTimeout(e.ctx, max(8*time.Second, provider.Timeout))
+	defer cancel()
 	if ok {
 		var err error
 		snap, err = provider.Fetch(ctx, acct, previous)
 		if e.ctx.Err() != nil {
 			return // cut short by Close, so parts may be missing even without an error
+		}
+		if limited := (*core.RateLimited)(nil); errors.As(err, &limited) {
+			// 2 minutes, doubling, or what was asked for, but an hour at most.
+			wait := max(limited.Wait, 2*time.Minute<<min(last.Limited, 5))
+			last.Limited, last.NotBefore = last.Limited+1, time.Now().UTC().Add(min(wait, time.Hour))
+		} else if err == nil {
+			last.Limited, last.NotBefore = 0, time.Time{}
 		}
 		if err != nil {
 			failed(&snap, err, previous)

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,16 +23,22 @@ import (
 // loginTTL is how long a started sign-in can be completed.
 const loginTTL = 15 * time.Minute
 
-// login is a started sign-in: a Claude one, or a tool's own command.
+// Variables so tests can do without the providers' servers.
+var (
+	startWebLogin = providers.StartWebLogin
+	waitWebLogin  = func(ctx context.Context, l providers.WebLogin) error { return l.Wait(ctx) }
+)
+
+// login is a started sign-in: a Claude one, a web one, or agy's own command.
 type login struct {
 	started time.Time
 	prompt  loginPrompt
 	claude  *providers.ClaudeLogin
 
-	stdin  io.Writer          // nil unless the command takes a pasted code
-	cancel context.CancelFunc // ends the command
+	stdin  io.Writer          // nil unless it takes a pasted code
+	cancel context.CancelFunc // ends the command or the wait
 	plans  chan []string      // the plans to choose from, when there are several
-	done   chan struct{}      // closed when the command has finished
+	done   chan struct{}      // closed when it has finished
 	err    error              // set before done closes
 }
 
@@ -51,82 +56,39 @@ type loginPrompt struct {
 	Paste bool   `json:"paste"`          // the page shows a code to paste back
 }
 
-// loginCommand is how one account signs in.
-type loginCommand struct {
-	name  string
-	args  []string
-	env   []string
-	link  string       // what the sign-in link starts with
-	paste bool         // it reads a pasted code from stdin
-	code  bool         // it prints a one-time code to enter on the page
-	save  func() error // runs after it succeeds
-	clean func()       // runs at the end
-}
-
-// loginCommandFor points the tool at the account's own profile, so a box signs
-// in without touching the others. The old login must stay until the new one
-// succeeds.
-func loginCommandFor(acct core.AccountConfig) (loginCommand, error) {
-	unclear := badRequest("can't tell which profile folder " + acct.ID + " uses")
-	home, inHome := strings.CutSuffix(filepath.Clean(acct.ConfigDir), map[string]string{"antigravity": "/.gemini/antigravity-cli", "cursor": "/.cursor"}[acct.Provider])
-	if !filepath.IsAbs(acct.ConfigDir) || !inHome {
-		return loginCommand{}, unclear
-	}
-	switch acct.Provider {
-	case "antigravity":
-		return loginCommand{name: "agy", args: []string{"login", "--no-browser"}, env: []string{"HOME=" + home},
-			link: "https://accounts.google.com/", paste: true}, nil
-	case "cursor":
-		// Prefer Cursor's own install folder: other tools (Grok) also install
-		// themselves as "agent" and "cursor-agent".
-		name, userHome := "cursor-agent", os.Getenv("HOME")
-		if found, _ := filepath.Glob(filepath.Join(userHome, ".local/share/cursor-agent/versions/*/cursor-agent")); len(found) > 0 {
-			name = slices.Max(found) // versions start with their date
-		}
-		return loginCommand{name: name, args: []string{"login"}, link: "https://cursor.com/",
-			env: []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home + "/.config", "AGENT_CLI_CREDENTIAL_STORE=file", "NO_OPEN_BROWSER=1"}}, nil
-	}
-	// Codex deletes auth.json as soon as a login starts, so it signs in to a
-	// scratch folder, and the result is copied over once that worked.
-	tmp, err := os.MkdirTemp(acct.ConfigDir, ".reauth-")
-	return loginCommand{
-		name: "codex", args: []string{"login", "--device-auth", "-c", `cli_auth_credentials_store="file"`},
-		env: []string{"CODEX_HOME=" + tmp}, link: "https://auth.openai.com/", code: true,
-		save: func() error {
-			data, err := os.ReadFile(filepath.Join(tmp, "auth.json"))
-			if err != nil {
-				return err
-			}
-			return core.WriteFileAtomic(filepath.Join(acct.ConfigDir, "auth.json"), data)
-		},
-		clean: func() { _ = os.RemoveAll(tmp) },
-	}, err
-}
-
 var (
-	ansiRe      = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	loginURLRe  = regexp.MustCompile(`https://[^\s"'<>]+`)
-	loginCodeRe = regexp.MustCompile(`^[A-Z0-9]{4}-[A-Z0-9]{4,6}$`)
-	planRe      = regexp.MustCompile(`^\d+\. (.+)$`)
+	ansiRe     = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	loginURLRe = regexp.MustCompile(`https://[^\s"'<>]+`)
+	planRe     = regexp.MustCompile(`^\d+\. (.+)$`)
 	// agy's plan question, which ends without a newline.
 	planPromptRe = regexp.MustCompile(`\(1-\d+, or q to cancel\): ?$`)
 )
 
+// waitForLogin waits in the background until the user approves l, it fails, or
+// loginTTL passes.
+func waitForLogin(l providers.WebLogin) *login {
+	ctx, cancel := context.WithTimeout(context.Background(), loginTTL)
+	started := &login{started: time.Now(), cancel: cancel, prompt: loginPrompt{URL: l.URL, Code: l.Code}, done: make(chan struct{})}
+	go func() {
+		defer close(started.done)
+		defer cancel()
+		if started.err = waitWebLogin(ctx, l); ctx.Err() != nil {
+			started.err = errors.New("sign-in expired or was replaced")
+		}
+	}()
+	return started
+}
+
 // startLogin runs the command and returns once it has printed its link. It
 // keeps running until the user approves, it fails, or loginTTL passes.
-func startLogin(spec loginCommand) (*login, error) {
+func startLogin(spec providers.LoginCommand) (*login, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), loginTTL)
 	l := &login{started: time.Now(), cancel: cancel, plans: make(chan []string, 1), done: make(chan struct{})}
 	ready := make(chan error, 1) // nil when the prompt is complete, or why it won't be
 	go func() {
 		defer close(l.done)
 		defer cancel()
-		if spec.clean != nil {
-			defer spec.clean()
-		}
-		if l.err = l.run(ctx, spec, ready); l.err == nil && spec.save != nil {
-			l.err = spec.save()
-		} else if ctx.Err() != nil {
+		if l.err = l.run(ctx, spec, ready); ctx.Err() != nil {
 			l.err = errors.New("sign-in expired or was replaced")
 		}
 		select {
@@ -147,21 +109,19 @@ func startLogin(spec loginCommand) (*login, error) {
 }
 
 // run reads the command's output until it ends. Its error is the last line.
-func (l *login) run(ctx context.Context, spec loginCommand, ready chan<- error) error {
-	cmd := exec.CommandContext(ctx, cmp.Or(providers.FindBinary(spec.name), spec.name), spec.args...)
-	cmd.Env = append(append(os.Environ(), "NO_COLOR=1"), spec.env...)
+func (l *login) run(ctx context.Context, spec providers.LoginCommand, ready chan<- error) error {
+	cmd := exec.CommandContext(ctx, cmp.Or(providers.FindBinary(spec.Name), spec.Name), spec.Args...)
+	cmd.Env = append(append(os.Environ(), "NO_COLOR=1"), spec.Env...)
 	// Its own process group, killed as a whole.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	out, _ := cmd.StdoutPipe()
 	cmd.Stderr = cmd.Stdout
-	if spec.paste {
-		l.stdin, _ = cmd.StdinPipe()
-	}
+	l.stdin, _ = cmd.StdinPipe()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	prompt, sent, last := loginPrompt{Paste: spec.paste}, false, ""
+	prompt, sent, last := loginPrompt{Paste: true}, false, ""
 	var plans []string
 	lines := bufio.NewScanner(out)
 	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
@@ -172,7 +132,7 @@ func (l *login) run(ctx context.Context, spec loginCommand, ready chan<- error) 
 	})
 	for lines.Scan() { // to the end, so that it never blocks on a full pipe
 		line := strings.TrimSpace(ansiRe.ReplaceAllString(lines.Text(), ""))
-		if spec.paste && planPromptRe.MatchString(line) {
+		if planPromptRe.MatchString(line) {
 			if len(plans) == 1 {
 				fmt.Fprintln(l.stdin, 1)
 			} else {
@@ -183,13 +143,10 @@ func (l *login) run(ctx context.Context, spec loginCommand, ready chan<- error) 
 		if m := planRe.FindStringSubmatch(line); m != nil {
 			plans = append(plans, m[1])
 		}
-		if link := loginURLRe.FindString(line); prompt.URL == "" && strings.HasPrefix(link, spec.link) {
+		if link := loginURLRe.FindString(line); prompt.URL == "" && strings.HasPrefix(link, spec.Link) {
 			prompt.URL = link
 		}
-		if spec.code && loginCodeRe.MatchString(line) {
-			prompt.Code = line
-		}
-		if !sent && prompt.URL != "" && (prompt.Code != "" || !spec.code) {
+		if !sent && prompt.URL != "" {
 			l.prompt, sent = prompt, true
 			ready <- nil
 		}
@@ -225,17 +182,24 @@ func (s *Server) handleAuthStart(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	var l *login
-	if accounts[i].Provider == "claude_code" {
+	switch accounts[i].Provider {
+	case "claude_code":
 		l = &login{started: time.Now(), claude: providers.NewClaudeLogin()}
 		l.prompt = loginPrompt{URL: l.claude.URL, Paste: true}
-	} else {
-		spec, err := loginCommandFor(accounts[i])
+	case "antigravity":
+		spec, err := providers.AntigravityLogin(accounts[i])
 		if err != nil {
-			return err
+			return badRequest(err.Error())
 		}
 		if l, err = startLogin(spec); err != nil {
 			return err
 		}
+	default:
+		web, err := startWebLogin(r.Context(), accounts[i])
+		if err != nil {
+			return statusError{http.StatusBadGateway, err.Error()}
+		}
+		l = waitForLogin(web)
 	}
 	s.mu.Lock()
 	s.logins[id] = l

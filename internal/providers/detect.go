@@ -105,10 +105,10 @@ func Detect() (tools []Tool, accounts []core.AccountConfig) {
 
 	bin = tool("Claude Code CLI", "claude")
 	authFile := filepath.Join(home, ".claude", ".credentials.json")
-	if token, _, err := readClaudeCLIToken(); err != nil || token == "" {
+	if _, err := claudeCLIToken(); err != nil {
 		authFile = ""
 	}
-	if authFile != "" || bin != "" && core.FileExists(filepath.Join(home, ".claude.json")) {
+	if authFile != "" || ClaudeSignedIn() || bin != "" && core.FileExists(filepath.Join(home, ".claude.json")) {
 		add(core.AccountConfig{ID: "claude-code", Provider: "claude_code", AuthFile: authFile})
 	}
 

@@ -483,17 +483,10 @@ func (s *Server) handleProvider(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := s.modify(func(cfg *config.Config) {
 		if op == "delete" {
-			drop := func(a core.AccountConfig) bool { return a.ID == id }
-			cfg.Accounts, cfg.AutoDetectedAccounts = slices.DeleteFunc(cfg.Accounts, drop), slices.DeleteFunc(cfg.AutoDetectedAccounts, drop)
+			cfg.RemoveAccount(id)
+			return
 		}
-		// A removed account stays hidden, or detection would bring it back.
-		entry := config.DashboardProviderConfig{AccountID: id, Enabled: op == "show"}
-		list := cfg.Dashboard.Providers
-		if i := slices.IndexFunc(list, func(p config.DashboardProviderConfig) bool { return p.AccountID == id }); i >= 0 {
-			list[i] = entry
-		} else {
-			cfg.Dashboard.Providers = append(list, entry)
-		}
+		cfg.SetAccountVisibility(id, op == "show")
 	}); err != nil {
 		return err
 	}

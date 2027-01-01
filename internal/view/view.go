@@ -72,11 +72,15 @@ type Reset struct {
 // Accounts builds the accounts that aren't hidden, grouped by provider, both
 // in the order the user chose.
 func Accounts(cfg config.Config, snaps []core.UsageSnapshot) []Account {
+	out := AllAccounts(cfg, snaps)
+	return slices.DeleteFunc(out, func(a Account) bool { return cfg.Hidden(a.AccountID) })
+}
+
+// AllAccounts builds every account, hidden or not, in the user's order.
+func AllAccounts(cfg config.Config, snaps []core.UsageSnapshot) []Account {
 	out := []Account{} // "[]" in JSON, not null
 	for _, snap := range snaps {
-		if !cfg.Hidden(snap.AccountID) {
-			out = append(out, Build(cfg, snap))
-		}
+		out = append(out, Build(cfg, snap))
 	}
 	var order []string
 	for _, p := range cfg.Dashboard.Providers {
@@ -85,6 +89,18 @@ func Accounts(cfg config.Config, snaps []core.UsageSnapshot) []Account {
 	SortBy(out, order, func(a Account) string { return a.AccountID })
 	SortBy(out, cfg.Dashboard.ProviderOrder, func(a Account) string { return a.ProviderID })
 	return out
+}
+
+// ShortLabel returns a compact label for plain-text lists.
+func (g Gauge) ShortLabel() string {
+	t := strings.TrimSpace(strings.TrimSuffix(g.Title, " Usage"))
+	if g.Window != "" && (t == "" || t == "Usage" || t == "Quota") {
+		return g.Window
+	}
+	if t != "" && g.Window != "" {
+		return t + " " + g.Window
+	}
+	return g.Label
 }
 
 // SortBy sorts items by the place of their key in order. Keys that aren't in

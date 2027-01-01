@@ -1,20 +1,13 @@
 package providers
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -31,138 +24,63 @@ var claude = core.Provider{
 		{"usage_seven_day_opus", "Opus Usage"},
 		{"usage_seven_day_cowork", "Team Usage"},
 	},
-	MinInterval: time.Minute, // the usage API turns away more frequent polls
+	MinInterval: 2 * time.Minute, // the usage API allows about 30 requests an hour
 	Fetch:       fetchClaude,
 }
 
 // Variables so tests can point them at their own server.
 var (
-	claudeUsageURL = "https://api.anthropic.com/api/oauth/usage"
-	claudeTokenURL = "https://platform.claude.com/v1/oauth/token"
+	claudeUsageURL   = "https://api.anthropic.com/api/oauth/usage"
+	claudeProfileURL = "https://api.anthropic.com/api/oauth/profile"
+	claudeTokenURL   = "https://platform.claude.com/v1/oauth/token"
 )
 
 func fetchClaude(ctx context.Context, acct core.AccountConfig, last core.UsageSnapshot) (core.UsageSnapshot, error) {
 	snap := core.NewUsageSnapshot(acct.Provider, acct.ID)
-	home, _ := os.UserHomeDir()
-	var who claudeAccount
-	if err := readJSON(cmp.Or(acct.ProviderPaths["account_config"], filepath.Join(home, ".claude.json")), &who); err != nil {
-		snap.Message = "No Claude Code stats data accessible"
-		return snap, err
-	}
 	snap.Status, snap.Message = core.StatusOK, "Claude Code CLI"
-	snap.SetAttribute("plan_type", who.plan())
-	if who.OAuthAccount.OrganizationUUID == "" {
-		return snap, nil
-	}
-
-	// A token source that worked is used alone until it fails, so that a dead
-	// sign-in isn't retried on every poll.
-	const source = "quota_source"
-	var errs []error
-	for _, src := range claudeTokenSources {
-		if known := last.Attributes[source]; known != "" && known != src.name {
-			continue
+	headers := map[string]string{"anthropic-beta": "oauth-2025-04-20"}
+	var usage object
+	err := claudeApp.call(ctx, ClaudeSignIn, claudeCLIToken, func(token string) error {
+		if err := request(ctx, claudeUsageURL, token, headers, nil, &usage); err != nil {
+			return explain(err)
 		}
-		usage, err := src.usage(ctx)
-		if err == nil {
-			snap.SetAttribute(source, src.name)
-			for _, w := range [][2]string{
-				{"five_hour", "5h"}, {"seven_day", "7d"}, {"seven_day_sonnet", "7d-sonnet"},
-				{"seven_day_opus", "7d-opus"}, {"seven_day_cowork", "7d-cowork"},
-			} {
-				bucket := usage.obj(w[0])
-				if used, ok := bucket.num("utilization"); ok {
-					snap.SetQuota("usage_"+w[0], w[1], 100-used, bucket.time("resets_at"))
-				}
+		// Plans rarely change, and the usage API allows few requests.
+		const plan, checkedAt = "plan_type", "plan_checked_at"
+		snap.SetAttribute(plan, last.Attributes[plan])
+		snap.SetAttribute(checkedAt, last.Attributes[checkedAt])
+		if checked, _ := time.Parse(time.RFC3339, last.Attributes[checkedAt]); time.Since(checked) > time.Hour {
+			var profile object
+			if err := request(ctx, claudeProfileURL, token, headers, nil, &profile); err != nil {
+				snap.Diagnostics["profile_error"] = err.Error()
+				return nil
 			}
-			return snap, nil
+			// "claude_pro", "claude_max", ...
+			name, _ := strings.CutPrefix(profile.obj("organization").str("organization_type"), "claude_")
+			snap.Attributes[plan], snap.Attributes[checkedAt] = name, time.Now().UTC().Format(time.RFC3339)
 		}
-		errs = append(errs, fmt.Errorf("%s: %w", src.name, err))
-		// Another token won't help against a network failure or rate limit.
-		if netErr := (*url.Error)(nil); errors.As(err, &netErr) || httpStatus(err) == http.StatusTooManyRequests {
-			break
-		}
-	}
-	err := errors.Join(errs...)
-	snap.Attributes[source] = "" // try them all next time
-	if needed := signInError(""); errors.As(err, &needed) {
+		return nil
+	})
+	if needsSignIn(err) {
 		snap.Message += " · live 5h/7d quota unavailable — run `agentusage login claude`"
 	}
-	return snap, err
-}
-
-// claudeAccount is the part of ~/.claude.json that says who is signed in.
-type claudeAccount struct {
-	HasAvailableSubscription bool `json:"hasAvailableSubscription"`
-	OAuthAccount             struct {
-		OrganizationUUID string `json:"organizationUuid"`
-		OrganizationType string `json:"organizationType"` // "claude_pro", "claude_max", ...
-		BillingType      string `json:"billingType"`
-	} `json:"oauthAccount"`
-}
-
-// plan reads organizationType, or the subscription flag of older builds.
-func (c claudeAccount) plan() string {
-	billing := strings.ToLower(c.OAuthAccount.BillingType)
-	if plan, ok := strings.CutPrefix(strings.ToLower(c.OAuthAccount.OrganizationType), "claude_"); ok && plan != "" {
-		return plan
+	if err != nil {
+		return snap, err
 	}
-	switch {
-	case c.HasAvailableSubscription && strings.HasPrefix(billing, "stripe") && !strings.Contains(billing, "subscription"):
-		return "pro"
-	case c.HasAvailableSubscription, strings.Contains(billing, "subscription"):
-		return "subscription"
-	}
-	return ""
-}
-
-// claudeTokenSource is one way to get an access token for the usage API. renew
-// asks for a new one after the API refused the last.
-type claudeTokenSource struct {
-	name  string
-	token func(ctx context.Context, renew bool) (string, error)
-}
-
-// agentusage's own sign-in comes first because it renews itself.
-var claudeTokenSources = []claudeTokenSource{{"agent-oauth", claudeAgentToken}, {"oauth", claudeCLIToken}}
-
-func (src claudeTokenSource) usage(ctx context.Context) (usage object, err error) {
-	for _, renew := range []bool{false, true} {
-		token, tokenErr := src.token(ctx, renew)
-		if tokenErr != nil {
-			return nil, errors.Join(tokenErr, err)
-		}
-		err = explain(request(ctx, claudeUsageURL, token, map[string]string{"anthropic-beta": "oauth-2025-04-20"}, nil, &usage))
-		if httpStatus(err) != http.StatusUnauthorized {
-			break
+	for _, w := range [][2]string{
+		{"five_hour", "5h"}, {"seven_day", "7d"}, {"seven_day_sonnet", "7d-sonnet"},
+		{"seven_day_opus", "7d-opus"}, {"seven_day_cowork", "7d-cowork"},
+	} {
+		bucket := usage.obj(w[0])
+		if used, ok := bucket.num("utilization"); ok {
+			snap.SetQuota("usage_"+w[0], w[1], 100-used, bucket.time("resets_at"))
 		}
 	}
-	return usage, err
+	return snap, nil
 }
 
-// claudeCLIToken borrows the Claude Code CLI's token. An expired or refused
-// one is renewed by the CLI itself: its refresh tokens work only once, so
-// using them here would sign it out.
-func claudeCLIToken(ctx context.Context, renew bool) (string, error) {
-	token, expired, err := readClaudeCLIToken()
-	if renew || expired {
-		// Not cut short with ctx, which could lose the CLI's new token.
-		renewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		// `claude auth status` renews the token as a side effect.
-		runErr := exec.CommandContext(renewCtx, cmp.Or(FindBinary("claude"), "claude"), "auth", "status").Run()
-		if runErr != nil && renew {
-			return "", fmt.Errorf("claude auth status: %w", runErr)
-		}
-		token, expired, err = readClaudeCLIToken()
-	}
-	if err == nil && expired {
-		err = errors.New("the Claude Code sign-in has expired (using Claude Code renews it)")
-	}
-	return token, err
-}
-
-func readClaudeCLIToken() (token string, expired bool, err error) {
+// claudeCLIToken borrows the Claude Code CLI's token, which works until it
+// expires or the CLI replaces it.
+func claudeCLIToken() (string, error) {
 	home, _ := os.UserHomeDir()
 	var creds struct {
 		ClaudeAiOauth struct {
@@ -170,19 +88,22 @@ func readClaudeCLIToken() (token string, expired bool, err error) {
 			ExpiresAt   int64  `json:"expiresAt"` // unix millis
 		} `json:"claudeAiOauth"`
 	}
-	if err := readJSON(filepath.Join(home, ".claude", ".credentials.json"), &creds); err != nil {
-		return "", false, fmt.Errorf("reading the Claude Code sign-in: %w", err)
+	err := readJSON(filepath.Join(home, ".claude", ".credentials.json"), &creds)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("reading the Claude Code sign-in: %w", err)
 	}
 	oauth := creds.ClaudeAiOauth
 	if oauth.AccessToken == "" {
-		return "", false, errors.New("not signed in to Claude Code")
+		return "", signInError("not signed in")
 	}
-	return oauth.AccessToken, oauth.ExpiresAt > 0 && time.Now().UnixMilli() >= oauth.ExpiresAt, nil
+	if oauth.ExpiresAt > 0 && time.Now().UnixMilli() >= oauth.ExpiresAt {
+		return "", signInError("the Claude Code sign-in has expired (using Claude Code renews it)")
+	}
+	return oauth.AccessToken, nil
 }
 
 // agentusage's own sign-in, made by `agentusage login claude` with the public
-// Claude Code client ID. It asks only for the scope the usage API needs and is
-// kept in credentials.json, where it can be renewed without the CLI.
+// Claude Code client ID. It asks only for the scope the usage API needs.
 
 const (
 	// ClaudeSignIn is the key of the sign-in in credentials.json.
@@ -191,6 +112,9 @@ const (
 	claudeClientID    = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 	claudeScope       = "user:profile"
 	claudeRedirectURI = "https://platform.claude.com/oauth/code/callback"
+
+	// Cloudflare answers other user agents with 429 on the token endpoint.
+	claudeUserAgent = "claude-cli/2.1.358 (external, cli)"
 )
 
 // ClaudeSignedIn reports whether agentusage has its own Claude sign-in.
@@ -199,84 +123,20 @@ func ClaudeSignedIn() bool {
 	return creds.OAuth[ClaudeSignIn].AccessToken != ""
 }
 
-func claudeAgentToken(ctx context.Context, renew bool) (string, error) {
-	load := func() (config.OAuthToken, error) {
-		creds, err := config.LoadCredentials()
-		if err == nil && creds.OAuth[ClaudeSignIn].AccessToken == "" {
-			err = signInError("not signed in (run `agentusage login claude`)")
-		}
-		return creds.OAuth[ClaudeSignIn], err
-	}
-	old, err := load()
-	usable := func(t config.OAuthToken) bool {
-		// A token without a known expiry is used until the API refuses it.
-		expires, err := time.Parse(time.RFC3339, t.ExpiresAt)
-		live := t.ExpiresAt == "" || err == nil && time.Until(expires) > 5*time.Minute
-		return live && (!renew || t.AccessToken != old.AccessToken)
-	}
-	if err != nil || usable(old) {
-		return old.AccessToken, err
-	}
-
-	lock, err := core.Lock(ctx, config.CredentialsPath()+".claude-oauth.lock")
-	if err != nil {
-		return "", err
-	}
-	defer lock.Close()
-	current, err := load()
-	if err != nil || usable(current) { // renewed by another process meanwhile
-		return current.AccessToken, err
-	}
-	if current.RefreshToken == "" {
-		return "", signInError("Claude sign-in expired (run `agentusage login claude`)")
-	}
-	// Not cut short with ctx: the old refresh token stops working as soon as
-	// the server answers, so the answer has to be saved.
-	renewed, err := requestClaudeToken(context.WithoutCancel(ctx), map[string]string{
-		"grant_type":    "refresh_token",
-		"refresh_token": current.RefreshToken,
-		"client_id":     claudeClientID,
-		"scope":         claudeScope,
-	})
-	if err != nil {
-		return "", err
-	}
-	renewed.RefreshToken = cmp.Or(renewed.RefreshToken, current.RefreshToken)
-	renewed.Scope = cmp.Or(renewed.Scope, current.Scope)
-	return renewed.AccessToken, config.SaveOAuthToken(ClaudeSignIn, renewed)
+var claudeApp = oauthApp{
+	lead: 5 * time.Minute,
+	renew: func(ctx context.Context, refreshToken string) (config.OAuthToken, error) {
+		return requestClaudeToken(ctx, map[string]string{
+			"grant_type":    "refresh_token",
+			"refresh_token": refreshToken,
+			"client_id":     claudeClientID,
+			"scope":         claudeScope,
+		})
+	},
 }
 
-func requestClaudeToken(ctx context.Context, fields map[string]string) (token config.OAuthToken, err error) {
-	var reply struct {
-		AccessToken  string  `json:"access_token"`
-		RefreshToken string  `json:"refresh_token"`
-		Scope        string  `json:"scope"`
-		ExpiresIn    float64 `json:"expires_in"`
-	}
-	err = request(ctx, claudeTokenURL, "", nil, fields, &reply)
-	if he := (*httpError)(nil); errors.As(err, &he) {
-		// The error is a code or an object with one.
-		var flat struct{ Error string }
-		var nested struct{ Error struct{ Type, Code string } }
-		_ = json.Unmarshal([]byte(he.body), &flat)
-		_ = json.Unmarshal([]byte(he.body), &nested)
-		code := cmp.Or(flat.Error, nested.Error.Code, nested.Error.Type)
-		if slices.Contains([]string{"invalid_grant", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated"}, code) &&
-			fields["grant_type"] == "refresh_token" {
-			return token, signInError("Claude sign-in expired (run `agentusage login claude`)")
-		}
-	}
-	if err == nil && reply.AccessToken == "" {
-		err = errors.New("no access token in the answer")
-	}
-	if err != nil {
-		return token, fmt.Errorf("claude_code: token endpoint: %w", explain(err))
-	}
-	token = config.OAuthToken{AccessToken: reply.AccessToken, RefreshToken: reply.RefreshToken, Scope: reply.Scope}
-	if reply.ExpiresIn > 0 {
-		token.ExpiresAt = time.Now().Add(time.Duration(reply.ExpiresIn * float64(time.Second))).UTC().Format(time.RFC3339)
-	}
-	return token, nil
+func requestClaudeToken(ctx context.Context, fields map[string]string) (config.OAuthToken, error) {
+	return requestToken(ctx, claudeTokenURL, map[string]string{"User-Agent": claudeUserAgent}, fields)
 }
 
 // ClaudeLogin is a sign-in in progress: the page to open, and what is needed
@@ -287,16 +147,16 @@ type ClaudeLogin struct {
 }
 
 func NewClaudeLogin() *ClaudeLogin {
-	// PKCE wants a verifier of 43-128 characters; one rand.Text is 26.
-	l := &ClaudeLogin{state: rand.Text(), verifier: rand.Text() + rand.Text()}
-	challenge := sha256.Sum256([]byte(l.verifier))
+	// Claude Code sends a state of 43 characters; claude.ai rejected links with 26.
+	// PKCE wants a verifier of 43-128 characters. One rand.Text is 26.
+	l := &ClaudeLogin{state: (rand.Text() + rand.Text())[:43], verifier: rand.Text() + rand.Text()}
 	l.URL = "https://claude.ai/oauth/authorize?" + url.Values{
 		"code":                  {"true"},
 		"client_id":             {claudeClientID},
 		"response_type":         {"code"},
 		"redirect_uri":          {claudeRedirectURI},
 		"scope":                 {claudeScope},
-		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
+		"code_challenge":        {pkceChallenge(l.verifier)},
 		"code_challenge_method": {"S256"},
 		"state":                 {l.state},
 	}.Encode()

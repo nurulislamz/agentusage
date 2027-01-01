@@ -36,11 +36,19 @@ type Provider struct {
 	Quotas [][2]string
 	// MinInterval is the least time between polls of one account.
 	MinInterval time.Duration
+	// Timeout is how long Fetch may take, if more than the usual 8 seconds.
+	Timeout time.Duration
 	// Fetch reads one account's quota; last is its previous reading. With an
 	// error, the previous numbers stay on show next to the returned status
 	// (ERROR if empty) and message (the error if empty).
 	Fetch func(ctx context.Context, acct AccountConfig, last UsageSnapshot) (UsageSnapshot, error)
 }
+
+// RateLimited is wrapped by the error of a Fetch that was turned away for
+// asking too often. Wait is how long the provider said to wait, if it did.
+type RateLimited struct{ Wait time.Duration }
+
+func (e *RateLimited) Error() string { return "rate limited" }
 
 type Status string
 

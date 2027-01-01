@@ -3,6 +3,7 @@ package webserve
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/providers"
 	"github.com/nurulislamz/agentusage/internal/view"
 )
 
@@ -458,19 +460,16 @@ func TestServe(t *testing.T) {
 	}
 }
 
-// signIn returns a server with a box per provider, whose tools are scripts.
-func signIn(t *testing.T, agy, codex, cursor string) (s *Server, home string) {
+// signIn returns a server with a box per provider. agy is a script.
+func signIn(t *testing.T, agy string) (s *Server, home string) {
 	t.Helper()
 	s = start(t, Options{}, func(*config.Config) {})
 	home = os.Getenv("HOME")
 	for path, text := range map[string]string{
-		"bin/agy":   "#!/bin/sh\n" + agy,
-		"bin/codex": "#!/bin/sh\n" + codex,
-		".local/share/cursor-agent/versions/2026.01.01-a/cursor-agent": "#!/bin/sh\nexit 9",
-		".local/share/cursor-agent/versions/2026.02.01-b/cursor-agent": "#!/bin/sh\n" + cursor,
-		".agy-containers/work/.gemini/antigravity-cli/token":           "old",
-		".codex-containers/work/.codex/auth.json":                      "old",
-		".agent-containers/work/.cursor/cli-config.json":               "{}",
+		"bin/agy": "#!/bin/sh\n" + agy,
+		".agy-containers/work/.gemini/antigravity-cli/token": "old",
+		".codex-containers/work/.codex/auth.json":            "old",
+		".agent-containers/work/.cursor/cli-config.json":     "{}",
 	} {
 		path = filepath.Join(home, path)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -500,7 +499,7 @@ good) printf 'Select a plan:\n  1. pro\nEnter plan number (1-1, or q to cancel):
 two) printf 'Select a plan:\n  1. pro\n  2. work\nEnter plan number (1-2, or q to cancel): '; read plan ;;
 *) echo "Error: token exchange failed"; exit 1 ;;
 esac
-echo "new $plan" > "$HOME/.gemini/antigravity-cli/token"`, "", "")
+echo "new $plan" > "$HOME/.gemini/antigravity-cli/token"`)
 	box := filepath.Join(home, ".agy-containers/work/.gemini/antigravity-cli/token")
 	const begin, finish, account = "/actions/auth/start", "/actions/auth/finish", "account_id=antigravity-work"
 
@@ -543,7 +542,7 @@ echo "new $plan" > "$HOME/.gemini/antigravity-cli/token"`, "", "")
 }
 
 func TestClosingEndsTheChildrenOfASignIn(t *testing.T) {
-	s, _ := signIn(t, `/bin/sleep 9 & echo "https://accounts.google.com/"; wait`, "", "")
+	s, _ := signIn(t, `/bin/sleep 9 & echo "https://accounts.google.com/"; wait`)
 	want(t, s, "POST", "/actions/auth/start", "account_id=antigravity-work", 200)
 	started := time.Now()
 	if s.Close(); time.Since(started) > 3*time.Second {
@@ -551,43 +550,47 @@ func TestClosingEndsTheChildrenOfASignIn(t *testing.T) {
 	}
 }
 
-func TestSignInToCodexKeepsTheOldLogin(t *testing.T) {
-	s, home := signIn(t, "", `printf 'open \033[94mhttps://auth.openai.com/codex/device\033[0m\n   \033[94mABCD-12345\033[0m\n'
-while [ ! -e "$HOME/approve" ]; do sleep 0.02; done
-[ "$(cat "$HOME/approve")" = yes ] || { echo denied; exit 1; }
-echo new > "$CODEX_HOME/auth.json"`, "")
-	dir := filepath.Join(home, ".codex-containers/work/.codex")
-	for _, tc := range []struct {
-		approve, answer, auth string
-		status                int
-	}{{"no", "denied", "old", 502}, {"yes", "signed_in", "new", 200}} {
-		_ = os.Remove(filepath.Join(home, "approve"))
-		want(t, s, "POST", "/actions/auth/start", "account_id=codex-work", 200, `"code":"ABCD-12345"`, `"url":"https://auth.openai.com/codex/device"`)
-		if got := contents(t, dir, "auth.json"); got != "old" {
-			t.Errorf("auth.json during the sign-in: %q", got)
-		}
-		if err := os.WriteFile(filepath.Join(home, "approve"), []byte(tc.approve), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		want(t, s, "POST", "/actions/auth/finish", "account_id=codex-work", tc.status, tc.answer)
-		if got := contents(t, dir, "auth.json"); got != tc.auth {
-			t.Errorf("auth.json after %q: %q, want %q", tc.approve, got, tc.auth)
+func TestWebSignIn(t *testing.T) {
+	s, home := signIn(t, "")
+	const begin, finish, account = "/actions/auth/start", "/actions/auth/finish", "account_id=codex-work"
+	var failure error
+	set := startWebLogin
+	t.Cleanup(func() { startWebLogin = set })
+	startWebLogin = func(_ context.Context, acct core.AccountConfig) (providers.WebLogin, error) {
+		return providers.WebLogin{URL: "https://example.com/" + acct.ID, Code: "ABCD-12345"}, failure
+	}
+	approve := make(chan error, 1)
+	wait := waitWebLogin
+	t.Cleanup(func() { waitWebLogin = wait })
+	waitWebLogin = func(ctx context.Context, _ providers.WebLogin) error {
+		select {
+		case err := <-approve:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
-	if left, _ := filepath.Glob(filepath.Join(dir, ".reauth-*")); len(left) > 0 {
-		t.Errorf("left behind: %v", left)
+	want(t, s, "POST", begin, account, 200, `"code":"ABCD-12345"`, `"url":"https://example.com/codex-work"`, `"paste":false`)
+	approve <- errors.New("denied")
+	want(t, s, "POST", finish, account, 502, "denied")
+	want(t, s, "POST", begin, account, 200)
+	approve <- nil
+	want(t, s, "POST", finish, account, 200, "signed_in")
+	want(t, s, "POST", begin, "account_id=cursor-work", 200, "https://example.com/cursor-work")
+	running := s.logins["cursor-work"]
+	s.Close()
+	if running.err == nil || !strings.Contains(running.err.Error(), "replaced") {
+		t.Errorf("Close left the sign-in waiting: %v", running.err)
 	}
-}
-
-func TestSignInToCursorUsesNewestInstallAndBoxHome(t *testing.T) {
-	s, home := signIn(t, "", "", `echo "link: https://cursor.com/loginDeepControl?uuid=1"; echo done > "$HOME/.cursor/signed-in"`)
-	want(t, s, "POST", "/actions/auth/start", "account_id=cursor-work", 200, `"url":"https://cursor.com/loginDeepControl?uuid=1"`, `"paste":false`)
-	want(t, s, "POST", "/actions/auth/finish", "account_id=cursor-work", 200, "signed_in")
-	contents(t, home, ".agent-containers/work/.cursor/signed-in")
+	if got := contents(t, home, ".codex-containers/work/.codex/auth.json"); got != "old" {
+		t.Errorf("the CLI's own login: %q", got)
+	}
+	failure = errors.New("no network")
+	want(t, s, "POST", begin, account, 502, "no network")
 }
 
 func TestSignInRefuses(t *testing.T) {
-	s, home := signIn(t, `echo "https://evil.example/login"; echo nope`, "", "")
+	s, home := signIn(t, `echo "https://evil.example/login"; echo nope`)
 	for path, text := range map[string]string{".claude.json": "{}", "bin/claude": "#!/bin/sh\n"} {
 		if err := os.WriteFile(filepath.Join(home, path), []byte(text), 0o755); err != nil {
 			t.Fatal(err)
@@ -601,8 +604,5 @@ func TestSignInRefuses(t *testing.T) {
 	want(t, s, "POST", finish, "account_id=claude-code&code=", 400, "paste the code")
 	s.logins["claude-code"].started = time.Now().Add(-loginTTL - time.Second)
 	want(t, s, "POST", finish, "account_id=claude-code&code=x", 400, "expired")
-	if _, err := loginCommandFor(core.AccountConfig{ID: "x", Provider: "cursor", ConfigDir: "/elsewhere"}); err == nil || !strings.Contains(err.Error(), "can't tell") {
-		t.Errorf("unknown folder: %v", err)
-	}
 	want(t, start(t, Options{Demo: true}, nil), "POST", begin, "account_id=codex-cli", 400, "demo mode")
 }
