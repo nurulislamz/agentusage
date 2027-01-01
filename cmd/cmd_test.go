@@ -21,6 +21,7 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/testutil"
 )
 
 // This binary is also agentusage itself, for tests that need it to run.
@@ -34,38 +35,12 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// newHome makes an empty home folder, where only scripts are found as tools.
-func newHome(t *testing.T, scripts map[string]string) string {
-	t.Helper()
-	home := t.TempDir()
-	bin := filepath.Join(home, "bin")
-	for name, value := range map[string]string{
-		"HOME": home, "XDG_STATE_HOME": home + "/state", "PATH": bin + ":/usr/bin:/bin", "AGENTUSAGE_DETECT_BIN_DIRS": bin,
-		"CODEX_CONFIG_DIR": "", "CURSOR_CONFIG_DIR": "", "ANTIGRAVITY_CONFIG_DIR": "", "AGENTUSAGE_SERVE_TOKEN": "", "AGENTUSAGE_SERVE_BASE_PATH": "",
-	} {
-		t.Setenv(name, value)
-	}
-	for name, script := range scripts {
-		write(t, filepath.Join(bin, name), "#!/bin/sh\n"+script+"\n")
-	}
-	return home
-}
-
-func write(t *testing.T, path, text string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func run(args ...string) (string, error) {
 	var out bytes.Buffer
 	root := NewRootCommand()
 	root.SetOut(&out)
 	root.SetErr(io.Discard)
+	root.SetIn(strings.NewReader(""))
 	root.SetArgs(args)
 	err := root.Execute()
 	return out.String(), err
@@ -78,12 +53,16 @@ func want(t *testing.T, args string, texts ...string) string {
 	if err != nil {
 		t.Fatalf("%s: %v", args, err)
 	}
-	for _, text := range texts {
-		if !strings.Contains(out, text) {
-			t.Errorf("%s: no %q in\n%s", args, text, out)
-		}
-	}
+	testutil.Contains(t, out, texts...)
 	return out
+}
+
+// wantExact runs a command that works, and compares all of its output.
+func wantExact(t *testing.T, args, text string) {
+	t.Helper()
+	if got := want(t, args); got != text {
+		t.Errorf("%s: %q, want %q", args, got, text)
+	}
 }
 
 func wantError(t *testing.T, args, text string) {
@@ -94,7 +73,7 @@ func wantError(t *testing.T, args, text string) {
 }
 
 func TestCommands(t *testing.T) {
-	newHome(t, nil)
+	testutil.Home(t)
 	help := want(t, "--help", "Everyday Commands:", "Advanced Service Administration:")
 	var names []string
 	for _, m := range regexp.MustCompile(`(?m)^  (\w+)  +[A-Z]`).FindAllStringSubmatch(help, -1) {
@@ -111,18 +90,20 @@ func TestCommands(t *testing.T) {
 	wantError(t, "logout", "accepts 1 arg")
 	wantError(t, "serve --detach --stop", "none of the others can be")
 
-	write(t, config.Path(), "{")
+	testutil.Write(t, "{", config.Path())
 	wantError(t, "", config.Path())
 	want(t, "list -q")
 	want(t, "doctor", "[FAIL] Config: "+config.Path())
 }
 
 func TestList(t *testing.T) {
-	home := newHome(t, map[string]string{"claude": "", "codex": ""})
-	write(t, home+"/.claude/.credentials.json", `{"claudeAiOauth":{"accessToken":"x"}}`)
-	write(t, home+"/.codex-containers/work/.codex/auth.json", "{}")
-	write(t, home+"/.agent-containers/work/.cursor/x", "")
-	write(t, config.Path(), `{"accounts":[{"id":"extra","provider":"codex","auth":"oauth"}]}`)
+	home := testutil.Home(t)
+	testutil.Write(t, "", home, "bin", "claude")
+	testutil.Write(t, "", home, "bin", "codex")
+	testutil.Write(t, `{"claudeAiOauth":{"accessToken":"x"}}`, home+"/.claude/.credentials.json")
+	testutil.Write(t, "{}", home+"/.codex-containers/work/.codex/auth.json")
+	testutil.Write(t, "", home+"/.agent-containers/work/.cursor/x")
+	testutil.Write(t, `{"accounts":[{"id":"extra","provider":"codex","auth":"oauth"}]}`, config.Path())
 	var items []listItem
 	if err := json.Unmarshal([]byte(want(t, "list")), &items); err != nil {
 		t.Fatal(err)
@@ -135,19 +116,15 @@ func TestList(t *testing.T) {
 	}) {
 		t.Errorf("accounts: %+v", items)
 	}
-	if got := want(t, "ls -q"); got != "claude-code\ncodex-work\nextra\ncursor-work\n" {
-		t.Errorf("IDs: %q", got)
+	for _, args := range []string{"ls -q", "list --format ids"} {
+		wantExact(t, args, "claude-code\ncodex-work\nextra\ncursor-work\n")
 	}
-	if want(t, "list --format JSON") != want(t, "list --json -q") || want(t, "list --format ids") != want(t, "list -q") {
-		t.Error("the flags for a format don't match the format")
-	}
+	wantExact(t, "list --format JSON", want(t, "list --json -q"))
 	want(t, "list --format table", "ID           PROVIDER     AUTH   STATUS\n", "\nextra        codex        oauth  Configured\n")
 	wantError(t, "list --format xml", `unknown format "xml"`)
 
-	newHome(t, nil)
-	if got := want(t, "list --json"); got != "[]\n" {
-		t.Errorf("without accounts: %q", got)
-	}
+	testutil.Home(t)
+	wantExact(t, "list --json", "[]\n")
 }
 
 func TestFindAccount(t *testing.T) {
@@ -222,7 +199,7 @@ func TestGetPicksAWindow(t *testing.T) {
 }
 
 func TestGet(t *testing.T) {
-	home := newHome(t, nil)
+	home := testutil.Home(t)
 	var mu sync.Mutex
 	polls := map[string]int{}
 	slow := make(chan struct{})
@@ -241,14 +218,14 @@ func TestGet(t *testing.T) {
 	cfg.AutoDetect = false
 	for _, id := range []string{"one", "other", "slow"} {
 		dir := filepath.Join(home, id)
-		write(t, dir+"/auth.json", `{"accessToken":"`+id+`"}`)
+		testutil.Write(t, `{"accessToken":"`+id+`"}`, dir+"/auth.json")
 		cfg.Accounts = append(cfg.Accounts, core.AccountConfig{ID: "cursor-" + id, Provider: "cursor", BaseURL: api.URL, ProviderPaths: map[string]string{"config_dir": dir, "auth_file": dir + "/auth.json"}})
 	}
 	cfg.Accounts = append(cfg.Accounts, core.AccountConfig{ID: "old", Provider: "gone"})
 	data, _ := json.Marshal(cfg)
-	write(t, config.Path(), string(data))
+	testutil.Write(t, string(data), config.Path())
 
-	if got := want(t, "get one -w all"); got != `{
+	wantExact(t, "get one -w all", `{
   "id": "cursor-one",
   "provider": "cursor",
   "status": "OK",
@@ -267,45 +244,36 @@ func TestGet(t *testing.T) {
     }
   }
 }
-` {
-		t.Errorf("get: %s", got)
-	}
-	if got := want(t, "get cursor/one -w monthly --plain"); got != "62%\n" {
-		t.Errorf("--plain: %q", got)
-	}
+`)
+	wantExact(t, "get cursor/one -w monthly --plain", "62%\n")
 	mu.Lock()
 	if polls["Bearer one"] != 4 || polls["Bearer other"] != 0 { // each reads two things
 		t.Errorf("polls: %v", polls)
 	}
 	mu.Unlock()
 	want(t, "get one --window monthly --format table", "Account ID:  cursor-one\n", "Remaining:   62.4%\nUsed:        37.6%\n", "\nPools:\n  plan_percent_used:  62.4% remaining  (resets in unknown)\n")
-	if got := want(t, "get one -p"); got != "unknown\n" {
-		t.Errorf("without a 5h quota: %q", got)
-	}
-	if got := want(t, "get old --format PLAIN"); got != "unsupported provider gone\n" {
-		t.Errorf("of an unknown provider: %q", got)
-	}
-	if got := want(t, "get old"); strings.Contains(got, "remaining") || strings.Contains(got, "pools") {
-		t.Errorf("made up a reading: %s", got)
-	}
+	wantExact(t, "get one -p", "unknown\n") // it has no 5h quota
+	wantExact(t, "get old --format PLAIN", "unsupported provider gone\n")
+	want(t, "get old", "!remaining", "!pools")
 	wantError(t, "get slow --timeout 50ms", "fetch usage for cursor-slow (cursor): context deadline exceeded")
 	wantError(t, "get nobody", `unknown account or box "nobody"`)
 	wantError(t, "get one --format yaml", `unknown format "yaml"`)
 }
 
 func TestDoctor(t *testing.T) {
-	home := newHome(t, map[string]string{"codex": ""})
+	home := testutil.Home(t)
+	testutil.Write(t, "", home, "bin", "codex")
 	t.Setenv("COLORTERM", "")
 	t.Setenv("TERM", "dumb")
 	want(t, "doctor", "[ OK ] System: linux/", "(dev (unknown) built unknown)", "[ OK ] Binary: ", "[WARN] Terminal: standard ANSI", "[INFO] Config: "+config.Path(), "[INFO] Credentials: ",
 		"[INFO] Daemon Service: not installed", "[INFO] Daemon Runtime: not running", "[INFO] Snapshots File: ", "[ OK ] Detected Tools (1): Codex", "[WARN] Active Accounts: no", "Result: Healthy with 2 warning(s) (3 passed).")
 
 	t.Setenv("TERM", "xterm-256color")
-	write(t, home+"/.codex/auth.json", "{}")
-	write(t, config.Path(), `{"theme":"Nord","accounts":[{"id":"a","provider":"codex"}]}`)
-	write(t, config.CredentialsPath(), `{"oauth":{"x":{}}}`)
-	write(t, config.SnapshotsPath(), "nonsense")
-	write(t, unitPath(), "")
+	testutil.Write(t, "{}", home+"/.codex/auth.json")
+	testutil.Write(t, `{"theme":"Nord","accounts":[{"id":"a","provider":"codex"}]}`, config.Path())
+	testutil.Write(t, `{"oauth":{"x":{}}}`, config.CredentialsPath())
+	testutil.Write(t, "nonsense", config.SnapshotsPath())
+	testutil.Write(t, "", unitPath())
 	want(t, "doctor", "[INFO] Terminal: 256-color mode", "(1 configured accounts, theme: Nord, 0.1 KB)", "(1 OAuth tokens, 0.0 KB)", "has mode 0755 (recommended: 0600)",
 		"[ OK ] Daemon Service: installed", "[WARN] Daemon Runtime: service installed but not running", "[FAIL] Snapshots File: ", "[ OK ] Active Accounts (1 across 1 providers): codex", "Result: Issues detected (1 failed, 2 warning(s), ")
 
@@ -325,7 +293,7 @@ func TestDashboardURL(t *testing.T) {
 }
 
 func TestServeInTheBackground(t *testing.T) {
-	newHome(t, nil)
+	testutil.Home(t)
 	t.Setenv("AGENTUSAGE_SERVE_BASE_PATH", "/usage")
 	args := os.Args
 	defer func() { os.Args = args }()
@@ -366,9 +334,9 @@ func TestServeInTheBackground(t *testing.T) {
 }
 
 func TestRunningPID(t *testing.T) {
-	newHome(t, nil)
+	testutil.Home(t)
 	for _, text := range []string{"", "x", "0", "-1", "999999999", strconv.Itoa(os.Getpid())} { // the last is no server
-		write(t, pidPath("serve"), text)
+		testutil.Write(t, text, pidPath("serve"))
 		if pid, _ := runningPID("serve"); pid != 0 {
 			t.Errorf("%q: running as %d", text, pid)
 		}
@@ -376,8 +344,8 @@ func TestRunningPID(t *testing.T) {
 }
 
 func TestDaemonRuns(t *testing.T) {
-	home := newHome(t, nil)
-	write(t, config.Path(), `{"auto_detect":false,"accounts":[{"id":"a","provider":"gone"}]}`)
+	home := testutil.Home(t)
+	testutil.Write(t, `{"auto_detect":false,"accounts":[{"id":"a","provider":"gone"}]}`, config.Path())
 	// The service that earlier versions installed passes a socket.
 	daemon := exec.Command(os.Args[0], "daemon", "run", "--socket-path", home+"/sock", "--snapshots-path", home+"/readings.json", "--verbose")
 	var logs bytes.Buffer
@@ -401,10 +369,10 @@ func TestDaemonRuns(t *testing.T) {
 }
 
 func TestDaemonService(t *testing.T) {
-	home := newHome(t, map[string]string{
-		"systemctl":  `echo "$@" >> "$HOME/calls"; [ ! -e "$HOME/broken" ] || { echo oops; exit 1; }; [ "$2" != status ] || echo active`,
-		"journalctl": "echo a log line",
-	})
+	home := testutil.Home(t)
+	testutil.Write(t, `#!/bin/sh
+echo "$@" >> "$HOME/calls"; [ ! -e "$HOME/broken" ] || { echo oops; exit 1; }; [ "$2" != status ] || echo active`, home, "bin", "systemctl")
+	testutil.Write(t, "#!/bin/sh\necho a log line", home, "bin", "journalctl")
 	want(t, "daemon status", "Installed: no", "Running: no", "updated never", "Rerun with --details")
 	wantError(t, "daemon install", "a temporary build") // this test
 	if err := installDaemon("/opt/agentusage"); err != nil {
@@ -414,7 +382,7 @@ func TestDaemonService(t *testing.T) {
 	if err != nil || !strings.Contains(string(unit), "\nExecStart=/opt/agentusage daemon run\n") {
 		t.Errorf("unit: %s, %v", unit, err)
 	}
-	write(t, config.SnapshotsPath(), "{}")
+	testutil.Write(t, "{}", config.SnapshotsPath())
 	want(t, "daemon status --details", "Installed: yes ("+unitPath()+")", "updated 0s ago", "\nactive\n", "a log line")
 	want(t, "daemon uninstall", "daemon service uninstalled")
 	want(t, "daemon uninstall", "daemon service uninstalled")
@@ -425,22 +393,16 @@ func TestDaemonService(t *testing.T) {
 	if core.FileExists(unitPath()) {
 		t.Error("the unit is still there")
 	}
-	write(t, home+"/broken", "")
+	testutil.Write(t, "", home+"/broken")
 	if err := installDaemon("/opt/agentusage"); err == nil || !strings.Contains(err.Error(), "systemctl --user daemon-reload: exit status 1 (oops)") {
 		t.Errorf("a failing systemctl: %v", err)
 	}
 }
 
 func TestLoginAsksForACode(t *testing.T) {
-	newHome(t, nil)
-	root := NewRootCommand()
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(io.Discard)
-	root.SetIn(strings.NewReader(""))
-	root.SetArgs([]string{"login", "claude"})
-	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "reading code") || !strings.Contains(out.String(), "https://claude.ai/oauth/authorize?") {
-		t.Errorf("login: %v\n%s", err, &out)
+	testutil.Home(t)
+	if out, err := run("login", "claude"); err == nil || !strings.Contains(err.Error(), "reading code") || !strings.Contains(out, "https://claude.ai/oauth/authorize?") {
+		t.Errorf("login: %v\n%s", err, out)
 	}
 	if err := config.SaveOAuthToken("claude-code", config.OAuthToken{AccessToken: "x"}); err != nil {
 		t.Fatal(err)

@@ -1,23 +1,19 @@
 package theme
 
 import (
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/nurulislamz/agentusage/internal/testutil"
 )
 
 func addTheme(t *testing.T, dir, file, name, accent string) {
 	t.Helper()
 	text := `{"name":"` + name + `","base":"#111111","mantle":"#161616","surface0":"#232323","surface1":"#303030","surface2":"#424242",` +
 		`"text":"#E8E8E8","subtext":"#BDBDBD","dim":"#7F7F7F","accent":"` + accent + `","green":"#ABABAB","yellow":"#9A9A9A","red":"#878787"}`
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Write(t, text, dir, file)
 }
 
 func TestBundledThemes(t *testing.T) {

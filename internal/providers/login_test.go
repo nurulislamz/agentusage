@@ -3,9 +3,11 @@ package providers
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/testutil"
 )
 
 // jwt returns a token that expires after a duration, with other claims.
@@ -24,149 +27,138 @@ func jwt(name string, expires time.Duration, claims string) string {
 	return "x." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".x"
 }
 
-func stored(t *testing.T, id string) config.OAuthToken {
-	t.Helper()
-	creds, err := config.LoadCredentials()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return creds.OAuth[id]
-}
+var uuid4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-func TestCodexLoginAndRenewal(t *testing.T) {
-	newHome(t)
+// Each path of the fake servers gives its replies in turn, and a renewal after
+// the last one is refused.
+func TestLoginAndRenewal(t *testing.T) {
 	const account = `,"https://api.openai.com/auth":{"chatgpt_account_id":"acct"}`
-	first, second := jwt("first", time.Minute, account), jwt("second", time.Hour, account)
-	polls, refusal := 0, ""
-	var mu sync.Mutex
-	var asked []string
-	set(t, &codexAuthURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch r.URL.Path {
-		case "/api/accounts/deviceauth/usercode":
-			answer(w, `{"device_auth_id":"id","user_code":"ABCD-12345","interval":"0.01"}`)
-		case "/api/accounts/deviceauth/token":
-			if polls++; polls < 3 {
-				answer(w, []any{403, 503}[polls-1])
-				return
-			}
-			answer(w, `{"authorization_code":"code","code_verifier":"v"}`)
-		case "/oauth/token":
-			_ = r.ParseForm()
-			asked = append(asked, r.Form.Get("grant_type")+" "+r.Form.Get("code")+r.Form.Get("refresh_token"))
-			if refusal != "" {
-				w.WriteHeader(http.StatusUnauthorized)
-				io.WriteString(w, refusal)
-			} else if r.Form.Get("code") != "" {
-				answer(w, `{"access_token":"`+first+`","refresh_token":"r1"}`)
-			} else {
-				answer(w, `{"access_token":"`+second+`","refresh_token":"r2"}`)
-			}
-		}
-	}))
-	usage := handle(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+second || r.Header.Get("ChatGPT-Account-Id") != "acct" {
-			answer(w, 401)
-			return
-		}
-		answer(w, `{"rate_limit":{"primary_window":{"used_percent":10}}}`)
-	})
-	// The CLI's own login must be left alone.
-	dir := t.TempDir()
-	file := write(t, `{"tokens":{"access_token":"cli","refresh_token":"cli-refresh"}}`, dir, "auth.json")
-	acct := core.AccountConfig{ID: "codex-work", Provider: "codex", ConfigDir: dir, AuthFile: file, BaseURL: usage}
-
-	login, err := StartWebLogin(t.Context(), acct)
-	if err != nil || login.Code != "ABCD-12345" || login.URL != "https://auth.openai.com/codex/device" {
-		t.Fatalf("login = %+v, %v", login, err)
-	}
-	if err := login.Wait(t.Context()); err != nil || stored(t, acct.ID).AccessToken != first || stored(t, acct.ID).ExpiresAt == "" {
-		t.Fatalf("saved %+v, %v", stored(t, acct.ID), err)
-	}
-
-	// Concurrent polls renew the token once.
-	var wg sync.WaitGroup
-	for range 5 {
-		wg.Go(func() {
-			if snap, err := fetchCodex(t.Context(), acct, core.UsageSnapshot{}); err != nil || snap.Metrics["rate_limit_primary"].Left() != 90 {
-				t.Errorf("%+v, %v", snap, err)
-			}
-		})
-	}
-	wg.Wait()
-	if want := []string{"authorization_code code", "refresh_token r1"}; !slices.Equal(asked, want) || stored(t, acct.ID).RefreshToken != "r2" {
-		t.Errorf("asked %q, saved %+v", asked, stored(t, acct.ID))
-	}
-
-	refusal = `{"error":{"code":"refresh_token_reused"}}`
-	_ = config.SaveOAuthToken(acct.ID, config.OAuthToken{AccessToken: first, RefreshToken: "r1", ExpiresAt: time.Now().Format(time.RFC3339)})
-	if snap, err := fetchCodex(t.Context(), acct, core.UsageSnapshot{}); err == nil || snap.Status != core.StatusAuth {
-		t.Errorf("revoked: %q, %v", snap.Status, err)
-	}
-}
-
-func TestCursorLoginAndRenewal(t *testing.T) {
-	newHome(t)
 	day := 24 * time.Hour
-	first, second := jwt("first", 3*day, ""), jwt("second", 60*day, "")
-	approved, logout, renewals := false, false, 0
-	uuid := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	set(t, &cursorURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
-		switch filepath.Base(r.URL.Path) {
-		case "poll":
-			if !uuid.MatchString(r.URL.Query().Get("uuid")) || len(r.URL.Query().Get("verifier")) != 43 || !approved {
-				answer(w, 400)
-				return
-			}
-			answer(w, `{"accessToken":"`+first+`","refreshToken":"`+first+`"}`)
-		case "token":
-			renewals++
-			if logout {
-				answer(w, `{"access_token":"","shouldLogout":true}`)
-				return
-			}
-			answer(w, `{"access_token":"`+second+`"}`)
-		default:
-			if r.Header.Get("Authorization") != "Bearer "+second {
-				answer(w, 401)
-				return
-			}
-			answer(w, `{"planUsage":{"totalPercentUsed":10}}`)
-		}
-	}))
-	acct := core.AccountConfig{ID: "cursor-work", Provider: "cursor", ConfigDir: "/nowhere/.cursor"}
-	login, err := StartWebLogin(t.Context(), acct)
-	if err != nil || !strings.HasPrefix(login.URL, "https://cursor.com/loginDeepControl?challenge=") {
-		t.Fatalf("login = %+v, %v", login, err)
-	}
-	if err := login.Wait(t.Context()); err == nil || stored(t, acct.ID).AccessToken != "" {
-		t.Errorf("a refused sign-in: %v", err)
-	}
-	approved = true
-	if err := login.Wait(t.Context()); err != nil || stored(t, acct.ID).RefreshToken != first {
-		t.Fatalf("saved %+v, %v", stored(t, acct.ID), err)
-	}
+	codex, codexNext := jwt("first", time.Minute, account), jwt("second", time.Hour, account)
+	cursor, cursorNext := jwt("first", 3*day, ""), jwt("second", 60*day, "") // renewed a week early
+	for provider, tc := range map[string]struct {
+		api     *string
+		replies map[string][]any
+		usage   string
 
-	// It is renewed a week early, and the new token is the next refresh token.
-	for range 2 {
-		if snap, err := fetchCursor(t.Context(), acct, core.UsageSnapshot{}); err != nil || snap.Metrics["plan_percent_used"].Left() != 90 {
-			t.Errorf("%+v, %v", snap, err)
-		}
-	}
-	if renewals != 1 || stored(t, acct.ID).RefreshToken != second {
-		t.Errorf("%d renewals, saved %+v", renewals, stored(t, acct.ID))
-	}
+		url, code     string
+		metric        string
+		first, second config.OAuthToken
+		asked         []string // of the token endpoint
+	}{
+		"codex": {
+			api: &codexAuthURL,
+			replies: map[string][]any{
+				"/api/accounts/deviceauth/usercode": {`{"device_auth_id":"id","user_code":"ABCD-12345","interval":"0.01"}`},
+				"/api/accounts/deviceauth/token":    {400, 403, 503, `{"authorization_code":"code","code_verifier":"v"}`},
+				"/oauth/token": {`{"access_token":"` + codex + `","refresh_token":"r1"}`, `{"access_token":"` + codexNext + `","refresh_token":"r2"}`,
+					`{"error":{"code":"refresh_token_reused"}}`},
+			},
+			usage: `{"rate_limit":{"primary_window":{"used_percent":10}}}`,
+			url:   "https://auth.openai.com/codex/device", code: "ABCD-12345", metric: "rate_limit_primary",
+			first: config.OAuthToken{AccessToken: codex, RefreshToken: "r1"}, second: config.OAuthToken{AccessToken: codexNext, RefreshToken: "r2"},
+			asked: []string{"authorization_code code", "refresh_token r1"},
+		},
+		"cursor": {
+			api: &cursorURL,
+			replies: map[string][]any{
+				"/auth/poll":   {400, `{"accessToken":"` + cursor + `","refreshToken":"` + cursor + `"}`},
+				"/oauth/token": {`{"access_token":"` + cursorNext + `"}`, `{"access_token":"","shouldLogout":true}`},
+			},
+			usage: `{"planUsage":{"totalPercentUsed":10}}`,
+			url:   "https://cursor.com/loginDeepControl?challenge=", metric: "plan_percent_used",
+			// The new token is the next refresh token.
+			first: config.OAuthToken{AccessToken: cursor, RefreshToken: cursor}, second: config.OAuthToken{AccessToken: cursorNext, RefreshToken: cursorNext},
+			asked: []string{"refresh_token " + cursor},
+		},
+	} {
+		t.Run(provider, func(t *testing.T) {
+			home := testutil.Home(t)
+			var mu sync.Mutex
+			var asked []string
+			testutil.Set(t, tc.api, handle(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if q := r.URL.Query(); r.URL.Path == "/auth/poll" && (!uuid4.MatchString(q.Get("uuid")) || len(q.Get("verifier")) != 43) {
+					t.Errorf("polled with %v", q)
+				}
+				if r.URL.Path == "/oauth/token" {
+					body, _ := io.ReadAll(r.Body)
+					fields, _ := url.ParseQuery(string(body))
+					get := fields.Get
+					if sent := map[string]string{}; json.Unmarshal(body, &sent) == nil {
+						get = func(key string) string { return sent[key] }
+					}
+					asked = append(asked, get("grant_type")+" "+get("code")+get("refresh_token"))
+				}
+				left := tc.replies[r.URL.Path]
+				if len(left) == 0 {
+					t.Errorf("one request too many: %s", r.URL.Path)
+					return
+				}
+				tc.replies[r.URL.Path] = left[1:]
+				answer(w, left[0])
+			}))
+			usage := handle(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+tc.second.AccessToken || provider == "codex" && r.Header.Get("ChatGPT-Account-Id") != "acct" {
+					answer(w, 401)
+					return
+				}
+				answer(w, tc.usage)
+			})
+			// The CLI's own login must be left alone.
+			file := testutil.Write(t, `{"accessToken":"cli","tokens":{"access_token":"cli","refresh_token":"cli-refresh"}}`, home, "cli", "auth.json")
+			acct := core.AccountConfig{ID: provider + "-work", Provider: provider, ConfigDir: filepath.Dir(file), AuthFile: file, BaseURL: usage}
+			p, _ := Get(provider)
+			saved := func(want config.OAuthToken) {
+				t.Helper()
+				creds, err := config.LoadCredentials()
+				got := creds.OAuth[acct.ID]
+				if (got.ExpiresAt == "") != (want.AccessToken == "") {
+					t.Errorf("expires at %q", got.ExpiresAt)
+				}
+				if got.ExpiresAt = ""; err != nil || got != want {
+					t.Errorf("saved %+v, %v; want %+v", got, err, want)
+				}
+			}
 
-	logout = true
-	_ = config.SaveOAuthToken(acct.ID, config.OAuthToken{AccessToken: first, RefreshToken: first})
-	if snap, err := fetchCursor(t.Context(), acct, core.UsageSnapshot{}); err == nil || snap.Status != core.StatusAuth {
-		t.Errorf("session ended by Cursor: %q, %v", snap.Status, err)
+			login, err := StartWebLogin(t.Context(), acct)
+			if err != nil || login.Code != tc.code || !strings.HasPrefix(login.URL, tc.url) {
+				t.Fatalf("login = %+v, %v", login, err)
+			}
+			if err := login.Wait(t.Context()); err == nil {
+				t.Error("signed in though it was refused")
+			}
+			saved(config.OAuthToken{})
+			if err := login.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			saved(tc.first)
+
+			// Concurrent polls renew the token once.
+			var wg sync.WaitGroup
+			for range 5 {
+				wg.Go(func() {
+					snap, err := p.Fetch(t.Context(), acct, core.UsageSnapshot{})
+					check(t, snap, err, core.StatusOK, map[string]float64{tc.metric: 90}, "")
+				})
+			}
+			wg.Wait()
+			saved(tc.second)
+			if !slices.Equal(asked, tc.asked) {
+				t.Errorf("asked %q, want %q", asked, tc.asked)
+			}
+
+			tc.first.ExpiresAt = time.Now().Format(time.RFC3339)
+			_ = config.SaveOAuthToken(acct.ID, tc.first)
+			snap, err := p.Fetch(t.Context(), acct, core.UsageSnapshot{})
+			check(t, snap, err, core.StatusAuth, nil, "agentusage login "+acct.ID)
+		})
 	}
 }
 
 func TestWebLoginEndsWithItsContext(t *testing.T) {
-	set(t, &cursorURL, handle(t, func(w http.ResponseWriter, _ *http.Request) { answer(w, 404) }))
+	testutil.Set(t, &cursorURL, handle(t, func(w http.ResponseWriter, _ *http.Request) { answer(w, 404) }))
 	login, _ := StartWebLogin(t.Context(), core.AccountConfig{Provider: "cursor"})
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
@@ -189,22 +181,16 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
-func TestAntigravityLoginSetsRealBin(t *testing.T) {
-	home := t.TempDir()
-	bin := filepath.Join(home, "bin")
-	real := write(t, "#!/bin/sh\n", bin, "agy-real")
-	t.Setenv("AGENTUSAGE_DETECT_BIN_DIRS", bin)
-	t.Setenv("AGY_REAL_BIN", "")
-	boxHome := filepath.Join(home, ".agy-containers", "work")
-	acct := core.AccountConfig{ID: "antigravity-work", ConfigDir: filepath.Join(boxHome, ".gemini", "antigravity-cli")}
-	spec, err := AntigravityLogin(acct)
-	if err != nil || !slices.Contains(spec.Env, "HOME="+boxHome) || !slices.Contains(spec.Env, "AGY_REAL_BIN="+real) {
-		t.Fatalf("env = %v, %v", spec.Env, err)
-	}
-	// An AGY_REAL_BIN of the user's own stays.
-	t.Setenv("AGY_REAL_BIN", "/custom/agy-real")
-	if spec, err = AntigravityLogin(acct); err != nil || slices.Contains(spec.Env, "AGY_REAL_BIN="+real) {
-		t.Fatalf("env = %v, %v", spec.Env, err)
+func TestAntigravityLogin(t *testing.T) {
+	home := testutil.Home(t)
+	found := "AGY_REAL_BIN=" + testutil.Write(t, "", home, "bin", "agy-real")
+	box := filepath.Join(home, ".agy-containers", "work")
+	for own, set := range map[string]bool{"": true, "/custom/agy-real": false} { // the user's own stays
+		t.Setenv("AGY_REAL_BIN", own)
+		spec, err := AntigravityLogin(core.AccountConfig{ConfigDir: filepath.Join(box, ".gemini", "antigravity-cli")})
+		if err != nil || !slices.Contains(spec.Env, "HOME="+box) || slices.Contains(spec.Env, found) != set {
+			t.Errorf("AGY_REAL_BIN=%s: env = %v, %v", own, spec.Env, err)
+		}
 	}
 	if _, err := AntigravityLogin(core.AccountConfig{ID: "x", ConfigDir: "/elsewhere"}); err == nil || !strings.Contains(err.Error(), "can't tell") {
 		t.Errorf("unknown folder: %v", err)

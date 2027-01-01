@@ -9,15 +9,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nurulislamz/agentusage/internal/testutil"
 )
 
 // settings gives the test its own home with these settings.
 func settings(t *testing.T, content string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	if err := errors.Join(os.MkdirAll(Dir(), 0o755), os.WriteFile(Path(), []byte(content), 0o644)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Write(t, content, Path())
 }
 
 func TestLoad(t *testing.T) {
@@ -102,9 +102,7 @@ func TestModify(t *testing.T) {
 
 func TestCredentials(t *testing.T) {
 	settings(t, "{}")
-	if err := os.WriteFile(CredentialsPath(), []byte(`{"keys":{"old":"key"},"oauth":null}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Write(t, `{"keys":{"old":"key"},"oauth":null}`, CredentialsPath())
 	token := OAuthToken{AccessToken: "a", RefreshToken: "r", ExpiresAt: "2030-01-01T00:00:00Z", Scope: "s"}
 	if err := errors.Join(SaveOAuthToken("x", token), SaveOAuthToken("y", token), DeleteOAuthToken("y"), DeleteOAuthToken("z")); err != nil {
 		t.Fatal(err)

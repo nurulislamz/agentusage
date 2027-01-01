@@ -2,7 +2,6 @@ package tui
 
 import (
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/testutil"
 )
 
 type source struct {
@@ -33,7 +33,7 @@ func (s *source) add(provider, id string, left float64) *core.UsageSnapshot {
 
 func start(t *testing.T) (Model, *source) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	testutil.Home(t)
 	s := &source{cfg: config.DefaultConfig()}
 	s.add("claude_code", "claude-a", 70)
 	s.add("claude_code", "claude-b", 4)
@@ -74,6 +74,12 @@ func press(m Model, keys ...string) Model {
 
 func plain(m Model) string { return ansi.Strip(m.View()) }
 
+// shows checks that the screen has each text, or doesn't after "!".
+func shows(t *testing.T, m Model, texts ...string) {
+	t.Helper()
+	testutil.Contains(t, plain(m), texts...)
+}
+
 func click(t *testing.T, m Model, target string) (Model, tea.Cmd) {
 	t.Helper()
 	for y, line := range strings.Split(plain(m), "\n") {
@@ -89,35 +95,23 @@ func click(t *testing.T, m Model, target string) (Model, tea.Cmd) {
 func TestNavigationAndPlainList(t *testing.T) {
 	m, s := start(t)
 	s.snaps[0].Resets["other_limit"], s.snaps[0].Metrics["other_limit"] = time.Now().Add(30*time.Minute+time.Second), core.Metric{Window: "7d"}
-	out := plain(send(m, tickMsg{}))
-	for _, want := range []string{"agentUsage · 2 accounts · left", "updated 0s ago", "● CLAUDE CODE", "ATTENTION", "ACCOUNT", "STATUS", "QUOTAS", "UPDATED",
-		"▸ claude-a", "● OK", "5h", "70%", "resets 1h 30m", "Sonnet 7d", "7d", "  claude-b", "● CRIT", "[refresh]", "[re-auth]", "[hide]", "[delete]", "╰─"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q in:\n%s", want, out)
-		}
-	}
-	for _, bad := range []string{"━", "▌", "CLAUDE CODE CLI", "5h          resets"} {
-		if strings.Contains(out, bad) {
-			t.Errorf("unexpected %q in:\n%s", bad, out)
-		}
-	}
+	shows(t, send(m, tickMsg{}), "agentUsage · 2 accounts · left", "updated 0s ago", "● CLAUDE CODE", "ATTENTION", "ACCOUNT", "STATUS", "QUOTAS", "UPDATED",
+		"▸ claude-a", "● OK", "5h", "70%", "resets 1h 30m", "Sonnet 7d", "7d", "  claude-b", "● CRIT", "[refresh]", "[re-auth]", "[hide]", "[delete]", "╰─",
+		"!━", "!▌", "!CLAUDE CODE CLI", "!5h          resets")
 	// Note: when both accounts are under the same provider, displayID strips "claude-code-"/"claude-";
 	// here "claude-a" stays "claude-a" because provider ID is "claude_code" (prefix "claude-code-" / "claude_code-").
 	s.add("codex", "codex-c", 50)
 	m = send(m, tickMsg{})
-	if !strings.Contains(plain(m), "All (3)") || !strings.Contains(plain(m), "Codex (1)") {
-		t.Fatalf("missing provider tabs:\n%s", plain(m))
-	}
-	if m = press(m, "2"); len(m.accounts) != 1 || m.selected != "codex-c" {
-		t.Fatalf("provider tab '2' failed: %d accounts, selected=%q", len(m.accounts), m.selected)
-	}
-	if m = press(m, "0"); len(m.accounts) != 3 {
-		t.Fatalf("provider tab '0' failed: %d accounts", len(m.accounts))
-	}
-	m = press(m, "g")
-	for _, step := range [][2]string{{"k", "claude-a"}, {"j", "claude-b"}, {"down", "codex-c"}, {"up", "claude-b"}, {"g", "claude-a"}, {"G", "codex-c"}} {
-		if m = press(m, step[0]); m.selected != step[1] {
-			t.Fatalf("after %s: %q, want %q", step[0], m.selected, step[1])
+	shows(t, m, "All (3)", "Codex (1)")
+	for _, step := range []struct {
+		key, selected string
+		accounts      int
+	}{
+		{"2", "codex-c", 1}, {"0", "codex-c", 3}, {"g", "claude-a", 3}, {"k", "claude-a", 3}, {"j", "claude-b", 3},
+		{"down", "codex-c", 3}, {"up", "claude-b", 3}, {"g", "claude-a", 3}, {"G", "codex-c", 3},
+	} {
+		if m = press(m, step.key); m.selected != step.selected || len(m.accounts) != step.accounts {
+			t.Fatalf("after %s: %q of %d accounts, want %+v", step.key, m.selected, len(m.accounts), step)
 		}
 	}
 	s.snaps = s.snaps[:2]
@@ -125,16 +119,13 @@ func TestNavigationAndPlainList(t *testing.T) {
 		t.Errorf("selected %q after account removed", m.selected)
 	}
 	for _, msg := range []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("q")}, {Type: tea.KeyCtrlC}} {
-		if _, cmd := m.Update(msg); cmd == nil {
-			t.Fatalf("%s doesn't quit", msg)
-		} else if _, quit := cmd().(tea.QuitMsg); !quit {
+		_, cmd := m.Update(msg)
+		if cmd == nil || cmd() != (tea.QuitMsg{}) {
 			t.Fatalf("%s doesn't quit", msg)
 		}
 	}
 	s.snaps = nil
-	if !strings.Contains(plain(send(m, tickMsg{})), "No accounts to show") {
-		t.Errorf("missing empty message:\n%s", plain(m))
-	}
+	shows(t, send(m, tickMsg{}), "No accounts to show")
 }
 
 func TestButtonsMouseAndActions(t *testing.T) {
@@ -153,31 +144,33 @@ func TestButtonsMouseAndActions(t *testing.T) {
 	if m = press(m, "h"); m.btnIdx != 0 {
 		t.Fatalf("expected h to move button focus left: btnIdx=%d\n%s", m.btnIdx, plain(m))
 	}
-	if next, cmd = m.Update(ReauthDoneMsg{AccountID: "claude-a", Err: errors.New("boom")}); cmd != nil || !strings.Contains(plain(next.(Model)), "boom") {
-		t.Errorf("failed re-auth:\n%s", plain(next.(Model)))
+	if next, cmd = m.Update(ReauthDoneMsg{AccountID: "claude-a", Err: errors.New("boom")}); cmd != nil {
+		t.Error("polled after a failed re-auth")
 	}
+	shows(t, next.(Model), "boom")
 	m, _ = click(t, m, "claude-b")
 	m, cmd = click(t, m, "[refresh]")
 	m = send(m, cmd(), tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp})
 	if m.selected != "claude-a" || s.polled[len(s.polled)-1] != "claude-b" {
 		t.Errorf("mouse: selected=%q polled=%v", m.selected, s.polled)
 	}
-	if m = press(m, "s"); strings.Contains(plain(m), "▸ claude-a") || !strings.Contains(plain(m), "▸ claude-b") {
-		t.Fatalf("hide failed:\n%s", plain(m))
-	}
+	m = press(m, "s")
+	shows(t, m, "!▸ claude-a", "▸ claude-b")
 	m, _ = click(t, press(m, "H"), "claude-a")
 	m, cmd = click(t, m, "[show]")
 	m = send(m, cmd())
 	m, _ = click(t, m, "claude-b")
-	if m = press(m, "d"); !strings.Contains(plain(m), "Delete claude-b?") || m.btnIdx != 1 {
-		t.Fatalf("missing confirm:\n%s", plain(m))
+	m = press(m, "d")
+	shows(t, m, "Delete claude-b?")
+	if cancel := m.btnIdx; cancel != 1 {
+		t.Fatalf("button %d has the focus, want cancel", cancel)
 	}
 	if m = press(m, "enter"); m.confirm != "" || len(m.accounts) != 2 {
 		t.Fatalf("cancel failed: confirm=%q accounts=%d", m.confirm, len(m.accounts))
 	}
-	if m = press(m, "d", "y"); !strings.Contains(plain(m), "● CRIT") || !strings.Contains(plain(m), "hidden") || strings.Contains(plain(press(m, "H")), "claude-b") {
-		t.Fatalf("delete/hide mismatch:\n%s", plain(m))
-	}
+	m = press(m, "d", "y")
+	shows(t, m, "● CRIT", "hidden")
+	shows(t, press(m, "H"), "!claude-b")
 	cfg, _ := config.Load()
 	creds, _ := config.LoadCredentials()
 	if !cfg.Hidden("claude-b") || len(cfg.Accounts) != 1 || creds.OAuth["claude-b"].AccessToken != "" {
@@ -188,27 +181,24 @@ func TestButtonsMouseAndActions(t *testing.T) {
 func TestFilterRefreshModeAndFit(t *testing.T) {
 	m, s := start(t)
 	m = press(m, "/", "b", "x", "back")
-	if len(m.accounts) != 1 || m.selected != "claude-b" || !strings.Contains(plain(press(m, "enter")), "filter: b") {
+	if shows(t, press(m, "enter"), "filter: b"); len(m.accounts) != 1 || m.selected != "claude-b" {
 		t.Fatalf("filter:\n%s", plain(m))
 	}
-	if m = press(m, "esc"); len(m.accounts) != 2 || !strings.Contains(plain(press(m, "/", "q", "enter")), "No accounts match") {
-		t.Errorf("clear / no match:\n%s", plain(m))
+	if m = press(m, "esc"); len(m.accounts) != 2 {
+		t.Errorf("clear:\n%s", plain(m))
 	}
+	shows(t, press(m, "/", "q", "enter"), "No accounts match")
 	m = press(m, "/", "q", "esc")
 	for _, key := range []string{"r", "R"} {
 		next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 		s.snaps[0].SetQuota("usage_five_hour", "5h", 33, time.Time{})
-		if m = send(next.(Model), cmd()); !strings.Contains(plain(m), "33%") {
-			t.Errorf("after %s:\n%s", key, plain(m))
-		}
+		m = send(next.(Model), cmd())
+		shows(t, m, "33%")
 	}
-	if m = press(m, "u"); !strings.Contains(plain(m), "· used") || !strings.Contains(plain(m), "67%") {
-		t.Errorf("used mode:\n%s", plain(m))
-	}
-	_ = os.WriteFile(config.Path(), []byte("{"), 0o600)
-	if out := plain(send(press(m, "u"), tickMsg{})); !strings.Contains(out, "33%") || !strings.Contains(out, "not saved") {
-		t.Errorf("unsaved mode:\n%s", out)
-	}
+	m = press(m, "u")
+	shows(t, m, "· used", "67%")
+	testutil.Write(t, "{", config.Path())
+	shows(t, send(press(m, "u"), tickMsg{}), "33%", "not saved")
 	bad := s.add("claude_code", "claude-with-a-very-long-name-that-does-not-fit", 50)
 	bad.Status, bad.Message = core.StatusError, "token expired "+strings.Repeat("x ", 60)
 	for _, w := range []int{40, 80, 200} {
@@ -221,13 +211,5 @@ func TestFilterRefreshModeAndFit(t *testing.T) {
 	}
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	defer lipgloss.SetColorProfile(termenv.Ascii)
-	raw := m.View()
-	if strings.Contains(raw, "48;2;") {
-		t.Errorf("unexpected truecolor background paint:\n%q", raw)
-	}
-	for _, want := range []string{"\x1b[1;32m● OK\x1b[0m", "\x1b[1;31m● CRIT\x1b[0m", "\x1b[1;31m● ERROR\x1b[0m"} {
-		if !strings.Contains(raw, want) {
-			t.Errorf("missing styled badge %q in:\n%q", want, raw)
-		}
-	}
+	testutil.Contains(t, m.View(), "!48;2;", "\x1b[1;32m● OK\x1b[0m", "\x1b[1;31m● CRIT\x1b[0m", "\x1b[1;31m● ERROR\x1b[0m") // no painted background
 }

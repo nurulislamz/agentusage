@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -21,6 +20,7 @@ import (
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
 	"github.com/nurulislamz/agentusage/internal/providers"
+	"github.com/nurulislamz/agentusage/internal/testutil"
 	"github.com/nurulislamz/agentusage/internal/view"
 )
 
@@ -28,14 +28,8 @@ import (
 func start(t *testing.T, opts Options, change func(*config.Config)) *Server {
 	t.Helper()
 	log.SetOutput(io.Discard)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("PATH", filepath.Join(home, "bin")+":/usr/bin:/bin")
-	t.Setenv("AGENTUSAGE_DETECT_BIN_DIRS", filepath.Join(home, "bin"))
-	for _, name := range []string{"CODEX_CONFIG_DIR", "CURSOR_CONFIG_DIR", "ANTIGRAVITY_CONFIG_DIR", "AGENTUSAGE_THEME_DIR"} {
-		t.Setenv(name, "")
-	}
+	testutil.Home(t)
+	t.Setenv("PATH", os.Getenv("PATH")+":/usr/bin:/bin")
 	opts.Config = config.DefaultConfig()
 	if change != nil {
 		if err := config.Modify(change); err != nil {
@@ -82,11 +76,7 @@ func want(t *testing.T, s *Server, method, path, body string, status int, texts 
 	if w.Code != status {
 		t.Fatalf("%s %s %s: status %d, want %d: %s", method, path, body, w.Code, status, w.Body)
 	}
-	for _, text := range texts {
-		if text, not := strings.CutPrefix(text, "!"); strings.Contains(w.Body.String(), text) == not {
-			t.Errorf("%s %s %s: contains %q = %v in\n%s", method, path, body, text, not, w.Body)
-		}
-	}
+	testutil.Contains(t, w.Body.String(), texts...)
 	return w.Body.String()
 }
 
@@ -259,37 +249,33 @@ func TestPollsWhenNeeded(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	readings := func() (out []string) {
-		for _, snap := range s.engine.Snapshots(s.settings()) {
-			out = append(out, fmt.Sprintf("%s:%s:%d", snap.AccountID, snap.Status, snap.Timestamp.UnixNano()))
-		}
-		return out
-	}
 	// Accounts without a reading are polled before the first answer.
 	if env := envelope(t, s, "/api/v1/snapshots"); ids(env.Views) != "a b" || env.Views[0].Badge != "ERROR" || env.Views[0].Error != "unsupported provider old" {
 		t.Fatalf("first answer: %+v", env.Views)
 	}
-	first := readings()
+	last := s.engine.Snapshots(s.settings())
+	if last[2].AccountID != "hidden" || last[2].Status != core.StatusUnknown {
+		t.Errorf("polled a hidden account: %+v", last[2])
+	}
+	for _, step := range []struct{ method, path, body, polled string }{
+		{"GET", "/partial/app", "", ""},
+		{"GET", "/partial/app?refresh=1&account_id=b", "", "b"},
+		{"GET", "/api/v1/snapshots?refresh=1", "", "a b"},
+		{"POST", "/actions/providers", "op=show&account_id=b", "b"}, // its reading may be old
+	} {
+		want(t, s, step.method, step.path, step.body, 200)
+		var polled []string
+		now := s.engine.Snapshots(s.settings())
+		for i, snap := range now {
+			if !snap.Timestamp.Equal(last[i].Timestamp) {
+				polled = append(polled, snap.AccountID)
+			}
+		}
+		if last = now; strings.Join(polled, " ") != step.polled {
+			t.Errorf("%s %s polled %q, want %q", step.path, step.body, polled, step.polled)
+		}
+	}
 	want(t, s, "GET", "/partial/app", "", 200, ">a<", ">ATTENTION<", "2 accounts · 2 need attention")
-	if again := readings(); !slices.Equal(again, first) || !strings.HasPrefix(again[2], "hidden:UNKNOWN:") {
-		t.Errorf("polled without a reason: %v, then %v", first, again)
-	}
-	// A refresh polls one account, or all.
-	want(t, s, "GET", "/partial/app?refresh=1&account_id=b", "", 200)
-	second := readings()
-	if second[0] != first[0] || second[1] == first[1] || second[2] != first[2] {
-		t.Errorf("refresh of b: %v, then %v", first, second)
-	}
-	envelope(t, s, "/api/v1/snapshots?refresh=1")
-	third := readings()
-	if third[0] == second[0] || third[1] == second[1] || third[2] != second[2] {
-		t.Errorf("refresh of all: %v, then %v", second, third)
-	}
-	// Showing an account polls it, because its reading may be old.
-	want(t, s, "POST", "/actions/providers", "op=show&account_id=b", 200)
-	if fourth := readings(); fourth[0] != third[0] || fourth[1] == third[1] {
-		t.Errorf("show: %v, then %v", third, fourth)
-	}
 	// Other processes see the readings, unless the source is "direct".
 	if _, err := os.Stat(config.SnapshotsPath()); err != nil {
 		t.Error(err)
@@ -343,30 +329,25 @@ func TestProvidersPanel(t *testing.T) {
 	if err := config.SaveOAuthToken("box-c", config.OAuthToken{AccessToken: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	row := func(page, id string) string {
+	row := func(page, id string, texts ...string) {
+		t.Helper()
 		_, rest, _ := strings.Cut(page, `<span class="panel-name">`+id+`</span>`)
-		out, _, _ := strings.Cut(rest, `class="panel-name"`)
-		return out
+		rest, _, _ = strings.Cut(rest, `class="panel-name"`)
+		testutil.Contains(t, rest, texts...)
 	}
 	page := want(t, s, "GET", "/partial/providers", "", 200, `id="providers-content" hx-swap-oob="true"`, `class="handle"`)
-	if r := row(page, "box-b"); !strings.Contains(r, `value="hide" hx-post="actions/providers?account_id=box-b"`) || !strings.Contains(r, ">Refresh<") || !strings.Contains(r, ">ERROR<") || strings.Contains(r, "Re-Auth") {
-		t.Errorf("box-b: %s", r)
-	}
-	if r := row(page, "box-a"); !strings.Contains(r, `value="show"`) || !strings.Contains(r, ">HIDDEN<") || strings.Contains(r, ">Refresh<") {
-		t.Errorf("box-a: %s", r)
-	}
-	if r := row(page, "cur"); !strings.Contains(r, `data-reauth="cursor"`) || !strings.Contains(r, `class="signin small" data-account="cur" hidden`) {
-		t.Errorf("cur: %s", r)
-	}
+	row(page, "box-b", `value="hide" hx-post="actions/providers?account_id=box-b"`, ">Refresh<", ">ERROR<", "!Re-Auth")
+	row(page, "box-a", `value="show"`, ">HIDDEN<", "!>Refresh<")
+	row(page, "cur", `data-reauth="cursor"`, `class="signin small" data-account="cur" hidden`)
 	places := func(page string, texts ...string) {
 		t.Helper()
 		last := -1
 		for _, text := range texts {
-			if at := strings.Index(page, text); at <= last {
+			at := strings.Index(page, text)
+			if at <= last {
 				t.Errorf("%q at %d, not after %d", text, at, last)
-			} else {
-				last = at
 			}
+			last = at
 		}
 	}
 	// Fully shown providers come first, and shown accounts in them.
@@ -379,9 +360,7 @@ func TestProvidersPanel(t *testing.T) {
 	// Hide, show and remove change both the dashboard and the open panel.
 	want(t, s, "POST", "/actions/providers?account_id=box-b", "op=hide", 200, ">Hidden: box-b<", `id="providers-content"`, `!data-account="box-b"`)
 	page = want(t, s, "POST", "/actions/providers?account_id=box-a", "op=show", 200, ">Visible: box-a<", `data-account="box-a"`)
-	if r := row(page, "box-a"); !strings.Contains(r, ">ERROR<") {
-		t.Errorf("box-a wasn't polled when it was shown: %s", r)
-	}
+	row(page, "box-a", ">ERROR<") // polled when it was shown
 	want(t, s, "POST", "/actions/providers?account_id=box-c", "op=delete", 200, ">Removed: box-c<", "!>box-c<")
 	cfg, err := config.Load()
 	if err != nil || slices.ContainsFunc(cfg.Accounts, func(a core.AccountConfig) bool { return a.ID == "box-c" }) || !cfg.Hidden("box-c") || !cfg.Hidden("box-b") || cfg.Hidden("box-a") || len(cfg.Dashboard.Providers) != 3 {
@@ -416,47 +395,44 @@ func TestClaudeNote(t *testing.T) {
 }
 
 func TestServe(t *testing.T) {
-	s := start(t, Options{}, unsupported("a"))
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- s.Serve(ctx, ln) }()
-	resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if string(body) != `{"source":"auto","status":"ok"}`+"\n" {
-		t.Errorf("healthz: %s", body)
-	}
-	for deadline := time.Now().Add(5 * time.Second); s.engine.Snapshots(s.settings())[0].Timestamp.IsZero(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("no polls in the background")
-		}
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Error(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("still serving")
-	}
-
 	// "daemon" leaves polling to others.
-	s = start(t, Options{Source: "daemon"}, unsupported("a"))
-	if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	if err := s.Serve(ctx, ln); err != nil || !s.engine.Snapshots(s.settings())[0].Timestamp.IsZero() {
-		t.Errorf("source daemon: %v, or it polled", err)
+	for source, polls := range map[string]bool{"auto": true, "daemon": false} {
+		s := start(t, Options{Source: source}, unsupported("a"))
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- s.Serve(ctx, ln) }()
+		resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if string(body) != `{"source":"`+source+`","status":"ok"}`+"\n" {
+			t.Errorf("healthz: %s", body)
+		}
+		polled, wait := false, 100*time.Millisecond
+		if polls {
+			wait = 5 * time.Second
+		}
+		for deadline := time.Now().Add(wait); !polled && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			polled = !s.engine.Snapshots(s.settings())[0].Timestamp.IsZero()
+		}
+		if polled != polls {
+			t.Errorf("source %s: polled = %v", source, polled)
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("still serving")
+		}
 	}
 }
 
@@ -471,13 +447,7 @@ func signIn(t *testing.T, agy string) (s *Server, home string) {
 		".codex-containers/work/.codex/auth.json":            "old",
 		".agent-containers/work/.cursor/cli-config.json":     "{}",
 	} {
-		path = filepath.Join(home, path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(text+"\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Write(t, text+"\n", home, path)
 	}
 	return s, home
 }
@@ -554,22 +524,18 @@ func TestWebSignIn(t *testing.T) {
 	s, home := signIn(t, "")
 	const begin, finish, account = "/actions/auth/start", "/actions/auth/finish", "account_id=codex-work"
 	var failure error
-	set := startWebLogin
-	t.Cleanup(func() { startWebLogin = set })
-	startWebLogin = func(_ context.Context, acct core.AccountConfig) (providers.WebLogin, error) {
+	testutil.Set(t, &startWebLogin, func(_ context.Context, acct core.AccountConfig) (providers.WebLogin, error) {
 		return providers.WebLogin{URL: "https://example.com/" + acct.ID, Code: "ABCD-12345"}, failure
-	}
+	})
 	approve := make(chan error, 1)
-	wait := waitWebLogin
-	t.Cleanup(func() { waitWebLogin = wait })
-	waitWebLogin = func(ctx context.Context, _ providers.WebLogin) error {
+	testutil.Set(t, &waitWebLogin, func(ctx context.Context, _ providers.WebLogin) error {
 		select {
 		case err := <-approve:
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-	}
+	})
 	want(t, s, "POST", begin, account, 200, `"code":"ABCD-12345"`, `"url":"https://example.com/codex-work"`, `"paste":false`)
 	approve <- errors.New("denied")
 	want(t, s, "POST", finish, account, 502, "denied")
@@ -591,11 +557,8 @@ func TestWebSignIn(t *testing.T) {
 
 func TestSignInRefuses(t *testing.T) {
 	s, home := signIn(t, `echo "https://evil.example/login"; echo nope`)
-	for path, text := range map[string]string{".claude.json": "{}", "bin/claude": "#!/bin/sh\n"} {
-		if err := os.WriteFile(filepath.Join(home, path), []byte(text), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	testutil.Write(t, "{}", home, ".claude.json")
+	testutil.Write(t, "#!/bin/sh\n", home, "bin", "claude")
 	const begin, finish = "/actions/auth/start", "/actions/auth/finish"
 	want(t, s, "POST", begin, "account_id=antigravity-work", 502, "without a link: no output")
 	want(t, s, "POST", begin, "account_id=nope", 400, "no browser sign-in")

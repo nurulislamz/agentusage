@@ -21,47 +21,13 @@ import (
 
 	"github.com/nurulislamz/agentusage/internal/config"
 	"github.com/nurulislamz/agentusage/internal/core"
+	"github.com/nurulislamz/agentusage/internal/testutil"
 )
 
-// TestMain keeps the tests away from the real sign-ins and CLIs.
+// TestMain makes a test without its own home fail instead of using the real sign-ins.
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "agentusage-test-")
-	if err != nil {
-		panic(err)
-	}
-	for _, key := range []string{"CODEX_CONFIG_DIR", "CURSOR_CONFIG_DIR", "ANTIGRAVITY_CONFIG_DIR"} {
-		os.Unsetenv(key)
-	}
-	for key, value := range map[string]string{"HOME": dir, "XDG_STATE_HOME": dir, "PATH": "", "AGENTUSAGE_DETECT_BIN_DIRS": ""} {
-		os.Setenv(key, value)
-	}
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
-}
-
-func newHome(t *testing.T) string {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	return home
-}
-
-func write(t *testing.T, content string, path ...string) string {
-	t.Helper()
-	file := filepath.Join(path...)
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte(content), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return file
-}
-
-func set[T any](t *testing.T, variable *T, value T) {
-	old := *variable
-	*variable = value
-	t.Cleanup(func() { *variable = old })
+	os.Setenv("HOME", "/nowhere")
+	os.Exit(m.Run())
 }
 
 func handle(t *testing.T, h http.HandlerFunc) string {
@@ -70,17 +36,22 @@ func handle(t *testing.T, h http.HandlerFunc) string {
 	return srv.URL
 }
 
-// answer replies with a JSON text, or fails with a status code.
+// answer replies with a JSON text, with status 400 if it is an error, or fails
+// with a status code.
 func answer(w http.ResponseWriter, reply any) {
 	if status, ok := reply.(int); ok {
 		http.Error(w, "SECRET", status)
 		return
 	}
+	if strings.Contains(reply.(string), `"error"`) {
+		w.WriteHeader(http.StatusBadRequest)
+	}
 	io.WriteString(w, cmp.Or(reply.(string), "{}"))
 }
 
-// check compares a reading with the expected status and percentages left.
-func check(t *testing.T, snap core.UsageSnapshot, status core.Status, want map[string]float64) {
+// check compares a reading with the expected status, percentages left (nil if
+// it fails) and part of the message or error.
+func check(t *testing.T, snap core.UsageSnapshot, err error, status core.Status, want map[string]float64, message string) {
 	t.Helper()
 	got := map[string]float64{}
 	for key, m := range snap.Metrics {
@@ -89,13 +60,15 @@ func check(t *testing.T, snap core.UsageSnapshot, status core.Status, want map[s
 	if snap.Status != status || !maps.EqualFunc(got, want, func(a, b float64) bool { return a-b < 0.01 && b-a < 0.01 }) {
 		t.Errorf("got %q (%s) %v\nwant %q %v", snap.Status, snap.Message, got, status, want)
 	}
+	if text := snap.Message + fmt.Sprint(err); (err != nil) != (want == nil) || !strings.Contains(text, message) || strings.Contains(snap.Message, "SECRET") {
+		t.Errorf("message = %q, error = %v, want %q", snap.Message, err, message)
+	}
 }
 
 // fakeAgy installs a script as agy and returns an account it can use.
 func fakeAgy(t *testing.T, script string) core.AccountConfig {
-	bin, home := t.TempDir(), t.TempDir()
-	write(t, "#!/bin/sh\n"+script, bin, "agy")
-	t.Setenv("AGENTUSAGE_DETECT_BIN_DIRS", bin)
+	home := testutil.Home(t)
+	testutil.Write(t, "#!/bin/sh\n"+script, home, "bin", "agy")
 	return core.AccountConfig{ID: "a", Provider: "antigravity", ConfigDir: filepath.Join(home, ".gemini", "antigravity-cli")}
 }
 
@@ -144,9 +117,9 @@ func TestAntigravityQuota(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			acct := fakeAgy(t, tc.script)
 			snap, err := fetchAntigravity(t.Context(), acct, core.UsageSnapshot{})
-			check(t, snap, tc.status, tc.left)
-			if text := snap.Message + fmt.Sprint(err); (err != nil) != (tc.left == nil) || !strings.Contains(text, tc.message) || strings.Contains(text, "SECRET") {
-				t.Errorf("message = %q, error = %v", snap.Message, err)
+			check(t, snap, err, tc.status, tc.left, tc.message)
+			if strings.Contains(fmt.Sprint(err), "SECRET") {
+				t.Errorf("error = %v", err)
 			}
 		})
 	}
@@ -168,17 +141,16 @@ func TestAntigravityQuota(t *testing.T) {
 	}
 	wg.Wait()
 
-	t.Setenv("AGENTUSAGE_DETECT_BIN_DIRS", "")
-	if _, err := fetchAntigravity(t.Context(), acct, core.UsageSnapshot{}); err == nil || !strings.Contains(err.Error(), "isn't installed") {
-		t.Errorf("without agy: %v", err)
-	}
+	testutil.Home(t)
+	snap, err := fetchAntigravity(t.Context(), acct, core.UsageSnapshot{})
+	check(t, snap, err, "", nil, "isn't installed")
 }
 
 // claudeAPI serves the usage and token endpoints. Each access token gets its
-// reply, and a renewal answers with renewal.
-func claudeAPI(t *testing.T, usage map[string]any, renewal func() any) (asked *[]string) {
+// reply, and the token endpoint answers with renewal.
+func claudeAPI(t *testing.T, usage map[string]any, renewal any) (asked *[]string) {
 	asked = &[]string{}
-	set(t, &claudeUsageURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
+	testutil.Set(t, &claudeUsageURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		*asked = append(*asked, token)
 		if r.Header.Get("anthropic-beta") == "" {
@@ -186,18 +158,14 @@ func claudeAPI(t *testing.T, usage map[string]any, renewal func() any) (asked *[
 		}
 		answer(w, cmp.Or(usage[token], any(401)))
 	}))
-	set(t, &claudeProfileURL, handle(t, func(w http.ResponseWriter, _ *http.Request) {
+	testutil.Set(t, &claudeProfileURL, handle(t, func(w http.ResponseWriter, _ *http.Request) {
 		answer(w, `{"organization":{"organization_type":"claude_max"}}`)
 	}))
-	set(t, &claudeTokenURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
+	testutil.Set(t, &claudeTokenURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
 		var fields map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&fields)
 		*asked = append(*asked, fields["grant_type"]+" "+fields["refresh_token"]+fields["code"])
-		reply := renewal()
-		if text, ok := reply.(string); ok && strings.Contains(text, "error") {
-			w.WriteHeader(http.StatusBadRequest)
-		}
-		answer(w, reply)
+		answer(w, renewal)
 	}))
 	return asked
 }
@@ -247,22 +215,19 @@ func TestClaudeUsage(t *testing.T) {
 		"rate limited":            {own: &config.OAuthToken{AccessToken: "own"}, cli: inAnHour, usage: map[string]any{"own": 429, "cli": usage}, message: "Claude Code CLI", asked: []string{"own"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			home := newHome(t)
+			home := testutil.Home(t)
 			if tc.own != nil {
 				if err := config.SaveOAuthToken(ClaudeSignIn, *tc.own); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if !tc.cli.IsZero() {
-				write(t, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"cli","expiresAt":%d}}`, tc.cli.UnixMilli()), home, ".claude", ".credentials.json")
+				testutil.Write(t, fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"cli","expiresAt":%d}}`, tc.cli.UnixMilli()), home, ".claude", ".credentials.json")
 			}
-			asked := claudeAPI(t, tc.usage, func() any { return tc.renewal })
+			asked := claudeAPI(t, tc.usage, tc.renewal)
 			snap, err := fetchClaude(t.Context(), core.AccountConfig{Provider: "claude_code"}, core.UsageSnapshot{})
-			check(t, snap, core.StatusOK, tc.left)
-			if (err == nil) != (tc.left != nil) {
-				t.Errorf("error = %v", err)
-			}
-			if !strings.Contains(snap.Message, tc.message) || tc.message != signIn && strings.Contains(snap.Message, signIn) {
+			check(t, snap, err, core.StatusOK, tc.left, tc.message)
+			if tc.message != signIn && strings.Contains(snap.Message, signIn) {
 				t.Errorf("message = %q", snap.Message)
 			}
 			if !slices.Equal(*asked, tc.asked) || tc.left != nil && snap.Attributes["plan_type"] != "max" {
@@ -283,10 +248,10 @@ func TestClaudeUsage(t *testing.T) {
 	}
 
 	// The plan is asked for once an hour, and may fail.
-	newHome(t)
+	testutil.Home(t)
 	_ = config.SaveOAuthToken(ClaudeSignIn, config.OAuthToken{AccessToken: "own"})
 	claudeAPI(t, map[string]any{"own": usage}, nil)
-	set(t, &claudeProfileURL, handle(t, func(w http.ResponseWriter, _ *http.Request) { answer(w, 500) }))
+	testutil.Set(t, &claudeProfileURL, handle(t, func(w http.ResponseWriter, _ *http.Request) { answer(w, 500) }))
 	for age, failed := range map[time.Duration]bool{time.Minute: false, 2 * time.Hour: true} {
 		last := core.UsageSnapshot{Attributes: map[string]string{"plan_type": "pro", "plan_checked_at": now.Add(-age).Format(time.RFC3339)}}
 		snap, err := fetchClaude(t.Context(), core.AccountConfig{}, last)
@@ -297,8 +262,8 @@ func TestClaudeUsage(t *testing.T) {
 }
 
 func TestClaudeLogin(t *testing.T) {
-	newHome(t)
-	asked := claudeAPI(t, nil, func() any { return `{"access_token":"new","refresh_token":"r","expires_in":3600}` })
+	testutil.Home(t)
+	asked := claudeAPI(t, nil, `{"access_token":"new","refresh_token":"r","expires_in":3600}`)
 	login := NewClaudeLogin()
 	if u, err := url.Parse(login.URL); err != nil || u.Query().Get("state") != login.state || len(login.state) != 43 || u.Query().Get("code_challenge") == "" || u.Query().Get("scope") != claudeScope {
 		t.Errorf("URL = %s, %v", login.URL, err)
@@ -325,33 +290,35 @@ func TestCodexUsage(t *testing.T) {
 	limits := func(primary, secondary any) string {
 		return fmt.Sprintf(`{"plan_type":"team","rate_limit":{"primary_window":`+window+`,"secondary_window":`+window+`}}`, primary, 18000, secondary, 604800)
 	}
+	const signIn = "agentusage login codex-work"
 	signedIn := `{"account_id":"acct","tokens":{"access_token":"token"}}`
 	for name, tc := range map[string]struct {
 		auth string
 		live any
 
-		status core.Status
-		left   map[string]float64
+		status  core.Status
+		left    map[string]float64
+		message string
 	}{
-		"live":           {signedIn, limits(3, 33), core.StatusOK, map[string]float64{"rate_limit_primary": 97, "rate_limit_secondary": 67}},
-		"near the limit": {signedIn, limits(3, 92), core.StatusNearLimit, map[string]float64{"rate_limit_primary": 97, "rate_limit_secondary": 8}},
-		"at the limit":   {signedIn, limits(100, 5), core.StatusLimited, map[string]float64{"rate_limit_primary": 0, "rate_limit_secondary": 95}},
+		"live":           {signedIn, limits(3, 33), core.StatusOK, map[string]float64{"rate_limit_primary": 97, "rate_limit_secondary": 67}, ""},
+		"near the limit": {signedIn, limits(3, 92), core.StatusNearLimit, map[string]float64{"rate_limit_primary": 97, "rate_limit_secondary": 8}, ""},
+		"at the limit":   {signedIn, limits(100, 5), core.StatusLimited, map[string]float64{"rate_limit_primary": 0, "rate_limit_secondary": 95}, ""},
 		"other limits": {signedIn, `{"plan_type":"team","rate_limit_status":{"code_review_rate_limit":{"primary":{"remaining_percent":40}},"additional_rate_limits":[
 				{"limit_name":"Codex-Other","rate_limit":{"primary_window":{"used_percent":55}}},{"metered_feature":"codex","rate_limit":{"primary_window":{"used_percent":9}}}]}}`,
-			core.StatusOK, map[string]float64{"rate_limit_code_review_primary": 40, "rate_limit_codex_other_primary": 45}},
+			core.StatusOK, map[string]float64{"rate_limit_code_review_primary": 40, "rate_limit_codex_other_primary": 45}, ""},
 		"credits": {signedIn, `{"plan_type":"team","spend_control":{"individual_limit":{"limit":"200","used":"50","reset_at":1893456000}}}`,
-			core.StatusOK, map[string]float64{"codex_credit_limit": 150, "codex_credit_percent_used": 75}},
-		"no limits":  {signedIn, `{"plan_type":"team"}`, core.StatusOK, nil},
-		"rejected":   {signedIn, 401, core.StatusAuth, nil},
-		"forbidden":  {signedIn, 403, core.StatusAuth, nil},
-		"outage":     {signedIn, 500, "", nil},
-		"signed out": {"", nil, core.StatusAuth, nil},
+			core.StatusOK, map[string]float64{"codex_credit_limit": 150, "codex_credit_percent_used": 75}, ""},
+		"no limits":  {signedIn, `{"plan_type":"team"}`, core.StatusOK, map[string]float64{}, ""},
+		"rejected":   {signedIn, 401, core.StatusAuth, nil, signIn},
+		"forbidden":  {signedIn, 403, core.StatusAuth, nil, signIn},
+		"outage":     {signedIn, 500, "", nil, ""},
+		"signed out": {"", nil, core.StatusAuth, nil, signIn},
 	} {
 		t.Run(name, func(t *testing.T) {
-			newHome(t)
+			testutil.Home(t)
 			dir := t.TempDir()
 			if tc.auth != "" {
-				write(t, tc.auth, dir, "auth.json")
+				testutil.Write(t, tc.auth, dir, "auth.json")
 			}
 			api := handle(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/backend-api/wham/usage" || r.Header.Get("Authorization") != "Bearer token" || r.Header.Get("ChatGPT-Account-Id") != "acct" || r.UserAgent() != "codex-cli" {
@@ -359,12 +326,9 @@ func TestCodexUsage(t *testing.T) {
 				}
 				answer(w, tc.live)
 			})
-			write(t, "# comment\nchatgpt_base_url = \""+api+"/backend-api/\" # x\n", dir, "config.toml")
+			testutil.Write(t, "# comment\nchatgpt_base_url = \""+api+"/backend-api/\" # x\n", dir, "config.toml")
 			snap, err := fetchCodex(t.Context(), core.AccountConfig{ID: "codex-work", Provider: "codex", ConfigDir: dir}, core.UsageSnapshot{})
-			check(t, snap, tc.status, tc.left)
-			if (err != nil) != (tc.status == core.StatusAuth || tc.status == "") || tc.status == core.StatusAuth && !strings.Contains(snap.Message, "agentusage login codex-work") {
-				t.Errorf("message = %q, error = %v", snap.Message, err)
-			}
+			check(t, snap, err, tc.status, tc.left, tc.message)
 			if err == nil && snap.Attributes["plan_type"] != "team" {
 				t.Errorf("attributes = %v", snap.Attributes)
 			}
@@ -408,9 +372,9 @@ func TestCursorUsage(t *testing.T) {
 		"signed out":      {"", nil, nil, core.StatusAuth, nil, "Re-Auth"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			newHome(t)
+			testutil.Home(t)
 			box := t.TempDir()
-			write(t, `{"accessToken":"`+tc.auth+`"}`, box, ".config", "cursor", "auth.json")
+			testutil.Write(t, `{"accessToken":"`+tc.auth+`"}`, box, ".config", "cursor", "auth.json")
 			api := handle(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer token" || r.Header.Get("Connect-Protocol-Version") != "1" {
 					t.Errorf("%s %v", r.Method, r.Header)
@@ -418,10 +382,7 @@ func TestCursorUsage(t *testing.T) {
 				answer(w, map[string]any{"GetCurrentPeriodUsage": tc.period, "GetPlanInfo": tc.plan}[filepath.Base(r.URL.Path)])
 			})
 			snap, err := fetchCursor(t.Context(), core.AccountConfig{ConfigDir: filepath.Join(box, ".cursor"), BaseURL: api}, core.UsageSnapshot{})
-			check(t, snap, tc.status, tc.left)
-			if (err != nil) != (tc.left == nil) || !strings.Contains(snap.Message, tc.message) {
-				t.Errorf("message = %q, error = %v", snap.Message, err)
-			}
+			check(t, snap, err, tc.status, tc.left, tc.message)
 			if tc.left != nil && (snap.Attributes["plan_tier"] != "Pro" || snap.Resets["plan_percent_used"].Unix() != 1893456000) {
 				t.Errorf("attributes = %v, resets = %v", snap.Attributes, snap.Resets)
 			}
@@ -430,34 +391,35 @@ func TestCursorUsage(t *testing.T) {
 }
 
 func TestAccounts(t *testing.T) {
-	home := newHome(t)
-	bin := filepath.Join(home, "bin")
-	t.Setenv("AGENTUSAGE_DETECT_BIN_DIRS", bin)
+	home := testutil.Home(t)
 	if tools, accounts := Detect(); len(tools)+len(accounts) != 0 {
 		t.Fatalf("detected %v %v on an empty machine", tools, accounts)
 	}
 	for _, name := range []string{"agy", "claude", "codex", "cursor"} {
-		write(t, "", bin, name)
+		testutil.Write(t, "", home, "bin", name)
 	}
-	write(t, "{}", home, ".claude.json")
-	write(t, "{not json", home, ".codex", "auth.json")
-	write(t, "", home, ".codex-containers", "work", ".codex", "auth.json")
-	write(t, "", home, ".codex-containers", "flat", "auth.json")
-	write(t, "", home, ".agent-containers", "a", ".cursor", "cli-config.json")
-	write(t, "", home, ".cursor-containers", "a", ".cursor", "cli-config.json")
-	write(t, "", home, ".cursor-containers", "b", ".cursor", "cli-config.json")
-	write(t, `{"token":{"access_token":"x"}}`, home, ".agy-containers", "ready", ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	write(t, "", home, ".agy-containers", "half", ".gemini", "oauth_creds.json")
-	write(t, "", home, ".agy-containers", "new", "x")
+	testutil.Write(t, "{}", home, ".claude.json")
+	testutil.Write(t, "{not json", home, ".codex", "auth.json")
+	testutil.Write(t, "", home, ".codex-containers", "work", ".codex", "auth.json")
+	testutil.Write(t, "", home, ".codex-containers", "flat", "auth.json")
+	testutil.Write(t, "", home, ".agent-containers", "a", ".cursor", "cli-config.json")
+	testutil.Write(t, "", home, ".cursor-containers", "a", ".cursor", "cli-config.json")
+	testutil.Write(t, "", home, ".cursor-containers", "b", ".cursor", "cli-config.json")
+	testutil.Write(t, `{"token":{"access_token":"x"}}`, home, ".agy-containers", "ready", ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	testutil.Write(t, "", home, ".agy-containers", "half", ".gemini", "oauth_creds.json")
+	testutil.Write(t, "", home, ".agy-containers", "new", "x")
 
-	list := func(cfg config.Config) (out []string) {
+	check := func(cfg config.Config, want ...string) {
+		t.Helper()
+		var out []string
 		for _, a := range Accounts(cfg) {
-			line := strings.Join([]string{a.ID, a.Box, strings.ReplaceAll(a.ConfigDir, home, "~"), strings.ReplaceAll(a.AuthFile, home, "~"), AccountStatus(a)}, " ")
-			out = append(out, line)
+			out = append(out, strings.ReplaceAll(strings.Join([]string{a.ID, a.Box, a.ConfigDir, a.AuthFile, AccountStatus(a)}, " "), home, "~"))
 		}
-		return out
+		if !slices.Equal(out, want) {
+			t.Errorf("accounts:\n%s", strings.Join(out, "\n"))
+		}
 	}
-	want := []string{
+	check(config.Config{AutoDetect: true},
 		"cursor-a a ~/.agent-containers/a/.cursor ~/.agent-containers/a/.config/cursor/auth.json Ready",
 		"cursor-b b ~/.cursor-containers/b/.cursor ~/.cursor-containers/b/.config/cursor/auth.json Ready",
 		"claude-code    Configured",
@@ -467,43 +429,39 @@ func TestAccounts(t *testing.T) {
 		"antigravity-half half ~/.agy-containers/half/.gemini/antigravity-cli  Authenticated",
 		"antigravity-new new ~/.agy-containers/new/.gemini/antigravity-cli  Initialized",
 		"antigravity-ready ready ~/.agy-containers/ready/.gemini/antigravity-cli  Ready",
-	}
-	if got := list(config.Config{AutoDetect: true}); !slices.Equal(got, want) {
-		t.Errorf("accounts:\n%s", strings.Join(got, "\n"))
-	}
+	)
 
 	// Settings come first and win. What isn't found gets the default folder.
-	write(t, `{"claudeAiOauth":{"accessToken":"x"}}`, home, ".claude", ".credentials.json")
-	cfg := config.Config{
+	testutil.Write(t, `{"claudeAiOauth":{"accessToken":"x"}}`, home, ".claude", ".credentials.json")
+	check(config.Config{
 		Accounts: []core.AccountConfig{
 			{ID: "cursor-b", Provider: "cursor", ProviderPaths: map[string]string{"config_dir": "/elsewhere/.cursor"}},
 			{ID: "mine", Provider: "codex", Binary: "my-codex"},
 		},
 		AutoDetectedAccounts: []core.AccountConfig{{ID: "codex-work", Provider: "codex"}, {ID: "claude-code", Provider: "claude_code"}, {ID: "mine", Provider: "codex"}},
-	}
-	want = []string{
+	},
 		"cursor-b b /elsewhere/.cursor  Ready",
 		"mine  ~/.codex  Ready",
 		"codex-work work ~/.codex-containers/work/.codex ~/.codex-containers/work/.codex/auth.json Ready",
 		"claude-code   ~/.claude/.credentials.json Ready",
-	}
-	if got := list(cfg); !slices.Equal(got, want) {
-		t.Errorf("accounts:\n%s", strings.Join(got, "\n"))
-	}
+	)
 
 	// The folders can be moved, and a tool without a box has a default account.
 	t.Setenv("CURSOR_CONFIG_DIR", "/moved")
 	for _, dir := range []string{".agent-containers", ".cursor-containers", ".agy-containers"} {
 		_ = os.RemoveAll(filepath.Join(home, dir))
 	}
-	got := list(config.Config{AutoDetect: true})
-	if got[0] != "cursor  /moved ~/.config/cursor/auth.json Ready" || got[len(got)-1] != "antigravity  ~/.gemini/antigravity-cli  Ready" {
-		t.Errorf("accounts:\n%s", strings.Join(got, "\n"))
-	}
-	if p, ok := Get("codex"); !ok || p.Name != "Codex" {
-		t.Errorf("Get(codex) = %+v", p)
-	}
-	if p, ok := Get("gone"); ok || p.Name != "gone" {
-		t.Errorf("Get(gone) = %+v", p)
+	check(config.Config{AutoDetect: true},
+		"cursor  /moved ~/.config/cursor/auth.json Ready",
+		"claude-code   ~/.claude/.credentials.json Ready",
+		"codex-flat flat ~/.codex-containers/flat ~/.codex-containers/flat/auth.json Ready",
+		"codex-work work ~/.codex-containers/work/.codex ~/.codex-containers/work/.codex/auth.json Ready",
+		"codex-cli  ~/.codex ~/.codex/auth.json Ready",
+		"antigravity  ~/.gemini/antigravity-cli  Ready",
+	)
+	for id, name := range map[string]string{"codex": "Codex", "gone": "gone"} {
+		if p, ok := Get(id); ok != (id == "codex") || p.Name != name {
+			t.Errorf("Get(%s) = %+v, %v", id, p, ok)
+		}
 	}
 }
