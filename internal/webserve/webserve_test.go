@@ -493,7 +493,8 @@ func contents(t *testing.T, elem ...string) string {
 }
 
 func TestSignInWithPastedCode(t *testing.T) {
-	s, home := signIn(t, `echo "Open: https://accounts.google.com/o/oauth2/auth?state=x"
+	s, home := signIn(t, `case "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in true|TRUE|1) ;; *) echo "Error: file token storage unset"; exit 1 ;; esac
+echo "Open: https://accounts.google.com/o/oauth2/auth?state=x"
 read code
 case "$code" in
 good) printf 'Select a plan:\n  1. pro\nEnter plan number (1-1, or q to cancel): '; read plan ;;
@@ -584,6 +585,22 @@ func TestSignInToCursorUsesNewestInstallAndBoxHome(t *testing.T) {
 	want(t, s, "POST", "/actions/auth/start", "account_id=cursor-work", 200, `"url":"https://cursor.com/loginDeepControl?uuid=1"`, `"paste":false`)
 	want(t, s, "POST", "/actions/auth/finish", "account_id=cursor-work", 200, "signed_in")
 	contents(t, home, ".agent-containers/work/.cursor/signed-in")
+}
+
+func TestAntigravitySignInForcesFileTokenStorage(t *testing.T) {
+	spec, err := loginCommandFor(core.AccountConfig{
+		ID: "antigravity-work", Provider: "antigravity",
+		ConfigDir: "/tmp/boxes/work/.gemini/antigravity-cli",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(spec.env, "HOME=/tmp/boxes/work") {
+		t.Errorf("HOME: %v", spec.env)
+	}
+	if !slices.Contains(spec.env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true") {
+		t.Errorf("missing file-token force: %v", spec.env)
+	}
 }
 
 func TestSignInRefuses(t *testing.T) {

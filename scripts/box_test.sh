@@ -81,7 +81,7 @@ check 0 "[--ro-bind][/][/][--dev][/dev]" "$home" "[--bind][$HOME/.agent-containe
   "[--setenv][AGENT_CLI_CREDENTIAL_STORE][file]" "[CURSOR_ACCOUNT][physics]" "[--chdir][$PWD][$work/tools/agent][--auto-review][--trust][--approve-mcps][-p][two words]" -- agent-box physics -p "two words"
 check 0 "[AGENT_ACCOUNT][physics]" -- cursor-box physics
 check 0 "[--dev-bind][/dev][/dev]" "![--dev][/dev]" "$home[--bind][$XDG_RUNTIME_DIR][$XDG_RUNTIME_DIR]" "[--bind][$HOME/.agy-containers/second/.gemini][$HOME/.gemini]" \
-  "[AGY_ACCOUNT][second]" "[$work/tools/agy][--dangerously-skip-permissions][go]" -- agy-box second go
+  "[--setenv][AGY_CLI_FORCE_FILE_TOKEN_STORAGE][true]" "[AGY_ACCOUNT][second]" "[$work/tools/agy][--dangerously-skip-permissions][go]" -- agy-box second go
 check 0 $'own\nnew' -- cat "$HOME"/.agy-containers/second/.gemini/config/skills/{a,b}
 check 0 "[--bind][$HOME/.codex-containers/env/.codex][$HOME/.codex][--setenv][CODEX_ACCOUNT][env][--ro-bind][$HOME/.codex/packages][$HOME/.codex/packages]" "[$work/tools/codex][login][--device]" -- codex-box login env --device
 check 0 "rule" "agents" -- cat "$HOME"/.codex-containers/env/.codex/{rules/r,AGENTS.md}

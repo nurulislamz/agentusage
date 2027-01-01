@@ -74,7 +74,11 @@ func loginCommandFor(acct core.AccountConfig) (loginCommand, error) {
 	}
 	switch acct.Provider {
 	case "antigravity":
-		return loginCommand{name: "agy", args: []string{"login", "--no-browser"}, env: []string{"HOME=" + home},
+		// agy defaults to the process-global OS keyring. HOME alone does not
+		// isolate a box: a successful Re-Auth would overwrite the host/sibling
+		// Gemini keyring slot. Force the same file store Fetch reads.
+		return loginCommand{name: "agy", args: []string{"login", "--no-browser"},
+			env: []string{"HOME=" + home, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true"},
 			link: "https://accounts.google.com/", paste: true}, nil
 	case "cursor":
 		// Prefer Cursor's own install folder: other tools (Grok) also install

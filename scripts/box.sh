@@ -180,7 +180,9 @@ case $label in
     ;;
   Antigravity)
     bind .gemini
-    mounts+=(--setenv AGY_ACCOUNT "$name")
+    # Keep tokens in the bound ~/.gemini tree. Without this, agy prefers the
+    # shared OS keyring and every box (and the host) share one login.
+    mounts+=(--setenv AGY_CLI_FORCE_FILE_TOKEN_STORAGE true --setenv AGY_ACCOUNT "$name")
     set -- --dangerously-skip-permissions "$@"
     ;;
   Codex)
