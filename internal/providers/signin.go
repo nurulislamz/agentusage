@@ -92,7 +92,33 @@ func (app oauthApp) token(ctx context.Context, id string, refused bool) (string,
 	}
 	renewed.RefreshToken = cmp.Or(renewed.RefreshToken, current.RefreshToken)
 	renewed.Scope = cmp.Or(renewed.Scope, current.Scope)
-	return renewed.AccessToken, config.SaveOAuthToken(id, renewed)
+	// Persist under the credentials lock, but only if this refresh token is
+	// still the one on disk. A login or logout that finished during renew must
+	// win; overwriting it would discard the new sign-in or undo the logout.
+	// Retry briefly: after rotation the old refresh token is already dead.
+	var saved config.OAuthToken
+	var replaced bool
+	for attempt := 0; attempt < 4; attempt++ {
+		saved, replaced, err = config.ReplaceOAuthToken(id, current, renewed)
+		if err == nil {
+			break
+		}
+		// Keep trying: renew already invalidated the previous refresh token.
+		time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
+	}
+	if err != nil {
+		// Not signInError: the renewal worked; a disk/lock failure must not wipe
+		// last-good quotas as AUTH. The next poll may still need a re-login if
+		// the provider rotated the refresh token and this write never landed.
+		return "", fmt.Errorf("saving renewed sign-in: %w", err)
+	}
+	if !replaced {
+		if saved.AccessToken == "" {
+			return "", signInError("sign-in expired")
+		}
+		return saved.AccessToken, nil
+	}
+	return renewed.AccessToken, nil
 }
 
 // oauthErrorCode reads why a token endpoint refused: "error" is a code or an

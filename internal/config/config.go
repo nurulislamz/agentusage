@@ -219,6 +219,30 @@ func DeleteOAuthToken(accountID string) error {
 	return modifyOAuth(func(oauth map[string]OAuthToken) { delete(oauth, accountID) })
 }
 
+// ReplaceOAuthToken writes next only when the account still holds previous's
+// refresh token (the one a renewal just used). If a login or logout won the
+// race, credentials are left alone and replaced is false.
+func ReplaceOAuthToken(accountID string, previous, next OAuthToken) (current OAuthToken, replaced bool, err error) {
+	err = locked(func() error {
+		creds, err := LoadCredentials()
+		if err != nil {
+			return err
+		}
+		cur := creds.OAuth[accountID]
+		if cur.RefreshToken != previous.RefreshToken {
+			current, replaced = cur, false
+			return nil
+		}
+		creds.OAuth[accountID] = next
+		if err := writeJSON(CredentialsPath(), creds); err != nil {
+			return err
+		}
+		current, replaced = next, true
+		return nil
+	})
+	return current, replaced, err
+}
+
 func modifyOAuth(change func(map[string]OAuthToken)) error {
 	return locked(func() error {
 		creds, err := LoadCredentials()

@@ -124,11 +124,23 @@ func TestAntigravityQuota(t *testing.T) {
 		})
 	}
 
-	// agy runs in the account's own profile, one at a time.
-	acct := fakeAgy(t, `[ "$*" = "usage --json" ] && [ -n "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" ] && [ "$BROWSER" = true ] || exit 1
+	// Host accounts leave the keyring preference alone; boxes force file storage.
+	host := fakeAgy(t, `[ "$*" = "usage --json" ] && [ -z "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" ] && [ "$BROWSER" = true ] || exit 1
+`+report(`{"id":"gemini-weekly","remaining_fraction":0.5}`))
+	snap, err := fetchAntigravity(t.Context(), host, core.UsageSnapshot{})
+	check(t, snap, err, core.StatusOK, map[string]float64{"quota": 50, "quota_gemini_weekly": 50, "quota_gemini_5h": 100}, "")
+
+	home := testutil.Home(t)
+	testutil.Write(t, "#!/bin/sh\n"+`[ "$*" = "usage --json" ] && [ -n "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" ] && [ "$BROWSER" = true ] || exit 1
 /bin/mkdir "$HOME/running" || exit 1
 /bin/sleep 0.05; /bin/rmdir "$HOME/running"
-`+report(`{"id":"gemini-weekly","remaining_fraction":0.5}`))
+`+report(`{"id":"gemini-weekly","remaining_fraction":0.5}`), home, "bin", "agy")
+	box := filepath.Join(home, ".agy-containers", "work")
+	if err := os.MkdirAll(box, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	acct := core.AccountConfig{ID: "box", Provider: "antigravity", Box: "work",
+		ConfigDir: filepath.Join(box, ".gemini", "antigravity-cli")}
 	reset := time.Now().Add(48 * time.Hour)
 	var wg sync.WaitGroup
 	for range 3 {
@@ -142,7 +154,7 @@ func TestAntigravityQuota(t *testing.T) {
 	wg.Wait()
 
 	testutil.Home(t)
-	snap, err := fetchAntigravity(t.Context(), acct, core.UsageSnapshot{})
+	snap, err = fetchAntigravity(t.Context(), acct, core.UsageSnapshot{})
 	check(t, snap, err, "", nil, "isn't installed")
 }
 

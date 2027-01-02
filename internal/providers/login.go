@@ -94,8 +94,13 @@ func agyEnv(acct core.AccountConfig) ([]string, error) {
 	if !filepath.IsAbs(acct.ConfigDir) || !ok {
 		return nil, fmt.Errorf("can't tell which profile folder %s uses", acct.ID)
 	}
-	// The system keyring is shared by all profiles, so keep sign-ins in files.
-	env := []string{"HOME=" + home, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", "AGY_CLI_DISABLE_AUTO_UPDATE=true"}
+	env := []string{"HOME=" + home, "AGY_CLI_DISABLE_AUTO_UPDATE=true"}
+	// Boxes must keep tokens in files: the OS keyring is shared by every profile
+	// and the host. The host account leaves agy's normal keyring preference alone,
+	// or a desktop sign-in that never wrote files looks signed-out on every poll.
+	if host, _ := os.UserHomeDir(); home != filepath.Clean(host) {
+		env = append(env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
+	}
 	// Wrapper scripts often locate agy-real via $HOME, which points at the box folder here.
 	if os.Getenv("AGY_REAL_BIN") == "" {
 		if real := FindBinary("agy-real"); real != "" {
