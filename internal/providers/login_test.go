@@ -157,6 +157,75 @@ func TestLoginAndRenewal(t *testing.T) {
 	}
 }
 
+func TestRenewDoesNotClobberLoginOrLogout(t *testing.T) {
+	home := testutil.Home(t)
+	file := testutil.Write(t, `{"tokens":{"access_token":"cli"}}`, home, "cli", "auth.json")
+	usage := handle(t, func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, `{"rate_limit":{"primary_window":{"used_percent":10}}}`)
+	})
+	acct := core.AccountConfig{ID: "codex-work", Provider: "codex", ConfigDir: filepath.Dir(file), AuthFile: file, BaseURL: usage}
+	expired := config.OAuthToken{AccessToken: jwt("old", -time.Minute, ""), RefreshToken: "r-old", ExpiresAt: time.Now().Add(-time.Minute).Format(time.RFC3339)}
+	account := `,"https://api.openai.com/auth":{"chatgpt_account_id":"acct"}`
+
+	blockRenew := func(release <-chan struct{}) {
+		testutil.Set(t, &codexAuthURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/oauth/token" {
+				http.NotFound(w, r)
+				return
+			}
+			<-release
+			answer(w, `{"access_token":"`+jwt("renewed", time.Hour, account)+`","refresh_token":"r-renewed"}`)
+		}))
+	}
+
+	release := make(chan struct{})
+	blockRenew(release)
+	if err := config.SaveOAuthToken(acct.ID, expired); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := fetchCodex(context.Background(), acct, core.UsageSnapshot{})
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	login := config.OAuthToken{AccessToken: jwt("login", time.Hour, account), RefreshToken: "r-login"}
+	if err := config.SaveOAuthToken(acct.ID, login); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("fetch after login: %v", err)
+	}
+	creds, err := config.LoadCredentials()
+	if err != nil || creds.OAuth[acct.ID] != login {
+		t.Fatalf("login overwritten: %+v, %v", creds.OAuth[acct.ID], err)
+	}
+
+	release = make(chan struct{})
+	blockRenew(release)
+	if err := config.SaveOAuthToken(acct.ID, expired); err != nil {
+		t.Fatal(err)
+	}
+	done = make(chan error, 1)
+	go func() {
+		_, err := fetchCodex(context.Background(), acct, core.UsageSnapshot{})
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if err := config.DeleteOAuthToken(acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("expected sign-in error after logout won")
+	}
+	creds, err = config.LoadCredentials()
+	if err != nil || creds.OAuth[acct.ID] != (config.OAuthToken{}) {
+		t.Fatalf("logout undone: %+v, %v", creds.OAuth[acct.ID], err)
+	}
+}
+
 func TestWebLoginEndsWithItsContext(t *testing.T) {
 	testutil.Set(t, &cursorURL, handle(t, func(w http.ResponseWriter, _ *http.Request) { answer(w, 404) }))
 	login, _ := StartWebLogin(t.Context(), core.AccountConfig{Provider: "cursor"})
@@ -185,12 +254,17 @@ func TestAntigravityLogin(t *testing.T) {
 	home := testutil.Home(t)
 	found := "AGY_REAL_BIN=" + testutil.Write(t, "", home, "bin", "agy-real")
 	box := filepath.Join(home, ".agy-containers", "work")
+	forceFile := "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"
 	for own, set := range map[string]bool{"": true, "/custom/agy-real": false} { // the user's own stays
 		t.Setenv("AGY_REAL_BIN", own)
 		spec, err := AntigravityLogin(core.AccountConfig{ConfigDir: filepath.Join(box, ".gemini", "antigravity-cli")})
-		if err != nil || !slices.Contains(spec.Env, "HOME="+box) || slices.Contains(spec.Env, found) != set {
+		if err != nil || !slices.Contains(spec.Env, "HOME="+box) || !slices.Contains(spec.Env, forceFile) || slices.Contains(spec.Env, found) != set {
 			t.Errorf("AGY_REAL_BIN=%s: env = %v, %v", own, spec.Env, err)
 		}
+	}
+	host, err := AntigravityLogin(core.AccountConfig{ConfigDir: filepath.Join(home, ".gemini", "antigravity-cli")})
+	if err != nil || !slices.Contains(host.Env, "HOME="+home) || slices.Contains(host.Env, forceFile) {
+		t.Errorf("host env = %v, %v", host.Env, err)
 	}
 	if _, err := AntigravityLogin(core.AccountConfig{ID: "x", ConfigDir: "/elsewhere"}); err == nil || !strings.Contains(err.Error(), "can't tell") {
 		t.Errorf("unknown folder: %v", err)

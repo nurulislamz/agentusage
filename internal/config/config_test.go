@@ -120,6 +120,34 @@ func TestCredentials(t *testing.T) {
 	}
 }
 
+func TestReplaceOAuthToken(t *testing.T) {
+	settings(t, "{}")
+	old := OAuthToken{AccessToken: "a1", RefreshToken: "r1"}
+	next := OAuthToken{AccessToken: "a2", RefreshToken: "r2"}
+	if err := SaveOAuthToken("work", old); err != nil {
+		t.Fatal(err)
+	}
+	got, replaced, err := ReplaceOAuthToken("work", old, next)
+	if err != nil || !replaced || got != next {
+		t.Fatalf("replace matching: %+v replaced=%v err=%v", got, replaced, err)
+	}
+	newer := OAuthToken{AccessToken: "login", RefreshToken: "r-new"}
+	if err := SaveOAuthToken("work", newer); err != nil {
+		t.Fatal(err)
+	}
+	got, replaced, err = ReplaceOAuthToken("work", old, next)
+	if err != nil || replaced || got != newer {
+		t.Fatalf("stale renew after login: %+v replaced=%v err=%v", got, replaced, err)
+	}
+	if err := DeleteOAuthToken("work"); err != nil {
+		t.Fatal(err)
+	}
+	got, replaced, err = ReplaceOAuthToken("work", newer, next)
+	if err != nil || replaced || got != (OAuthToken{}) {
+		t.Fatalf("stale renew after logout: %+v replaced=%v err=%v", got, replaced, err)
+	}
+}
+
 func TestStateDir(t *testing.T) {
 	t.Setenv("HOME", "/home/me")
 	for given, want := range map[string]string{"": "/home/me/.local/state/agentusage/snapshots.json", "/state": "/state/agentusage/snapshots.json"} {
