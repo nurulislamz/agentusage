@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -148,6 +149,9 @@ func TestLoginAndRenewal(t *testing.T) {
 			if !slices.Equal(asked, tc.asked) {
 				t.Errorf("asked %q, want %q", asked, tc.asked)
 			}
+			if got, err := os.ReadFile(file); err != nil || !strings.Contains(string(got), "cli-refresh") {
+				t.Errorf("CLI login changed: %s, %v", got, err)
+			}
 
 			tc.first.ExpiresAt = time.Now().Format(time.RFC3339)
 			_ = config.SaveOAuthToken(acct.ID, tc.first)
@@ -181,6 +185,69 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
+func TestPollLogin(t *testing.T) {
+	pending := []error{
+		&httpError{http.StatusNotFound, "", 0},
+		&httpError{http.StatusTooManyRequests, "", 0},
+		&url.Error{Op: "Get", URL: "https://example", Err: io.EOF},
+		nil,
+	}
+	for name, tc := range map[string]struct {
+		replies []error
+		ok      bool
+	}{
+		"waits through 404, 429 and a network error": {pending, true},
+		"401 ends it": {[]error{&httpError{http.StatusUnauthorized, "no", 0}}, false},
+		"400 ends it": {[]error{&httpError{http.StatusBadRequest, "no", 0}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := 0
+			err := pollLogin(t.Context(), time.Millisecond, func() error {
+				e := tc.replies[i]
+				i++
+				return e
+			})
+			if (err == nil) != tc.ok {
+				t.Errorf("err = %v", err)
+			}
+			if i != len(tc.replies) {
+				t.Errorf("asked %d times, want %d", i, len(tc.replies))
+			}
+		})
+	}
+}
+
+func TestCLISignInIsNotRefreshed(t *testing.T) {
+	home := testutil.Home(t)
+	tokens := 0
+	testutil.Set(t, &codexAuthURL, handle(t, func(http.ResponseWriter, *http.Request) { t.Error("token endpoint") }))
+	testutil.Set(t, &cursorURL, handle(t, func(http.ResponseWriter, *http.Request) { t.Error("token endpoint") }))
+	file := testutil.Write(t, `{"accessToken":"cli","refreshToken":"cli-refresh","tokens":{"access_token":"cli","refresh_token":"cli-refresh","account_id":"acct"}}`, home, "cli", "auth.json")
+	before, _ := os.ReadFile(file)
+	usage := handle(t, func(w http.ResponseWriter, r *http.Request) {
+		tokens++
+		if r.Header.Get("Authorization") != "Bearer cli" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		answer(w, 401)
+	})
+
+	codex := core.AccountConfig{ID: "codex-work", Provider: "codex", ConfigDir: filepath.Dir(file), AuthFile: file, BaseURL: usage}
+	snap, err := fetchCodex(t.Context(), codex, core.UsageSnapshot{})
+	check(t, snap, err, core.StatusAuth, nil, "agentusage login codex-work")
+
+	cursor := core.AccountConfig{ID: "cursor-work", Provider: "cursor", ConfigDir: filepath.Join(home, ".cursor"), AuthFile: file, BaseURL: usage}
+	snap, err = fetchCursor(t.Context(), cursor, core.UsageSnapshot{})
+	check(t, snap, err, core.StatusAuth, nil, "Re-Auth")
+
+	if tokens != 2 {
+		t.Errorf("usage called %d times", tokens)
+	}
+	if got, _ := os.ReadFile(file); string(got) != string(before) {
+		t.Errorf("CLI login changed: %s", got)
+	}
+}
+
 func TestAntigravityLogin(t *testing.T) {
 	home := testutil.Home(t)
 	found := "AGY_REAL_BIN=" + testutil.Write(t, "", home, "bin", "agy-real")
@@ -190,6 +257,9 @@ func TestAntigravityLogin(t *testing.T) {
 		spec, err := AntigravityLogin(core.AccountConfig{ConfigDir: filepath.Join(box, ".gemini", "antigravity-cli")})
 		if err != nil || !slices.Contains(spec.Env, "HOME="+box) || slices.Contains(spec.Env, found) != set {
 			t.Errorf("AGY_REAL_BIN=%s: env = %v, %v", own, spec.Env, err)
+		}
+		if !slices.Contains(spec.Env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1") || !slices.Contains(spec.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true") {
+			t.Errorf("file-token env = %v", spec.Env)
 		}
 	}
 	if _, err := AntigravityLogin(core.AccountConfig{ID: "x", ConfigDir: "/elsewhere"}); err == nil || !strings.Contains(err.Error(), "can't tell") {

@@ -99,6 +99,10 @@ func TestAntigravityQuota(t *testing.T) {
 			report(bucket("gemini-weekly", 0, 50*time.Hour), `{"id":"gemini-5h","remaining_fraction":1,"disabled":true}`),
 			core.StatusLimited, map[string]float64{"quota": 0, "quota_gemini_weekly": 0, "quota_gemini_5h": 0}, "",
 		},
+		"weekly report alone is unused 5h": {
+			report(bucket("gemini-weekly", 0.5, 50*time.Hour)),
+			core.StatusOK, map[string]float64{"quota": 50, "quota_gemini_weekly": 50, "quota_gemini_5h": 100}, "",
+		},
 		"a passed reset": {
 			report(bucket("gemini-5h", 0.1, -time.Minute)),
 			core.StatusOK, map[string]float64{"quota": 100, "quota_gemini_5h": 100}, "",
@@ -144,6 +148,9 @@ func TestAntigravityQuota(t *testing.T) {
 	testutil.Home(t)
 	snap, err := fetchAntigravity(t.Context(), acct, core.UsageSnapshot{})
 	check(t, snap, err, "", nil, "isn't installed")
+	if antigravity.Timeout != time.Minute {
+		t.Errorf("agy timeout = %s", antigravity.Timeout)
+	}
 }
 
 // claudeAPI serves the usage and token endpoints. Each access token gets its
@@ -162,9 +169,15 @@ func claudeAPI(t *testing.T, usage map[string]any, renewal any) (asked *[]string
 		answer(w, `{"organization":{"organization_type":"claude_max"}}`)
 	}))
 	testutil.Set(t, &claudeTokenURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != claudeUserAgent {
+			t.Errorf("User-Agent = %q", r.UserAgent())
+		}
 		var fields map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&fields)
 		*asked = append(*asked, fields["grant_type"]+" "+fields["refresh_token"]+fields["code"])
+		if fields["grant_type"] == "authorization_code" && (fields["state"] == "" || fields["code_verifier"] == "") {
+			t.Errorf("redeemed without state or verifier: %v", fields)
+		}
 		answer(w, renewal)
 	}))
 	return asked
@@ -203,6 +216,14 @@ func TestClaudeUsage(t *testing.T) {
 		"own sign-in revoked": {
 			own:     &config.OAuthToken{AccessToken: "own", RefreshToken: "r"},
 			renewal: `{"error":{"type":"invalid_grant"}}`, message: signIn, asked: []string{"own", "refresh_token r"},
+		},
+		"own sign-in revoked by code": {
+			own: &config.OAuthToken{AccessToken: "own", RefreshToken: "r"},
+			cli: inAnHour, renewal: `{"error":"invalid_grant"}`, message: signIn, asked: []string{"own", "refresh_token r"},
+		},
+		"own sign-in expired with no refresh": {
+			own: &config.OAuthToken{AccessToken: "own", ExpiresAt: anHourAgo.Format(time.RFC3339)},
+			cli: inAnHour, message: signIn,
 		},
 		"own sign-in can't be renewed right now": {
 			own:     &config.OAuthToken{AccessToken: "own", RefreshToken: "r"},
@@ -244,6 +265,15 @@ func TestClaudeUsage(t *testing.T) {
 					t.Errorf("saved sign-in = %+v", creds.OAuth)
 				}
 			}
+			if tc.own != nil && slices.Contains(*asked, "cli") {
+				t.Errorf("CLI token used with own sign-in: asked %q", *asked)
+			}
+			if !tc.cli.IsZero() {
+				got, _ := os.ReadFile(filepath.Join(home, ".claude", ".credentials.json"))
+				if !strings.Contains(string(got), `"accessToken":"cli"`) {
+					t.Errorf("CLI login changed: %s", got)
+				}
+			}
 		})
 	}
 
@@ -282,6 +312,61 @@ func TestClaudeLogin(t *testing.T) {
 		if _, err := login.Complete(t.Context(), good); err != nil || !slices.Equal(*asked, []string{"authorization_code code"}) || !ClaudeSignedIn() {
 			t.Errorf("%q: %v, asked %q", good, err, *asked)
 		}
+	}
+}
+
+func TestClaudeRenewalSavesAfterCancel(t *testing.T) {
+	testutil.Home(t)
+	now := time.Now()
+	if err := config.SaveOAuthToken(ClaudeSignIn, config.OAuthToken{
+		AccessToken: "own", RefreshToken: "r", ExpiresAt: now.Add(time.Minute).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	testutil.Set(t, &claudeTokenURL, handle(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != claudeUserAgent {
+			t.Errorf("User-Agent = %q", r.UserAgent())
+		}
+		close(started)
+		<-release
+		answer(w, `{"access_token":"renewed","refresh_token":"r2","expires_in":3600}`)
+	}))
+	testutil.Set(t, &claudeUsageURL, handle(t, func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, `{"five_hour":{"utilization":0}}`)
+	}))
+	testutil.Set(t, &claudeProfileURL, handle(t, func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, `{"organization":{"organization_type":"claude_max"}}`)
+	}))
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		<-started
+		cancel()
+		close(release)
+	}()
+	_, err := fetchClaude(ctx, core.AccountConfig{Provider: "claude_code"}, core.UsageSnapshot{})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v", err)
+	}
+	creds, _ := config.LoadCredentials()
+	if creds.OAuth[ClaudeSignIn].AccessToken != "renewed" || creds.OAuth[ClaudeSignIn].RefreshToken != "r2" {
+		t.Errorf("saved sign-in = %+v", creds.OAuth[ClaudeSignIn])
+	}
+}
+
+func TestClaudeRetryAfter(t *testing.T) {
+	testutil.Home(t)
+	if err := config.SaveOAuthToken(ClaudeSignIn, config.OAuthToken{AccessToken: "own"}); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Set(t, &claudeUsageURL, handle(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "90")
+		http.Error(w, "slow", http.StatusTooManyRequests)
+	}))
+	_, err := fetchClaude(t.Context(), core.AccountConfig{Provider: "claude_code"}, core.UsageSnapshot{})
+	limited := (*core.RateLimited)(nil)
+	if !errors.As(err, &limited) || limited.Wait != 90*time.Second {
+		t.Errorf("error = %v", err)
 	}
 }
 
